@@ -1,0 +1,74 @@
+name: 发布扩展
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 检查版本号
+        id: version
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          TAG_VERSION="${TAG#v}"
+          if [ ! -f manifest.json ]; then
+            echo "::error::找不到 manifest.json"
+            exit 1
+          fi
+          MANIFEST_VERSION="$(jq -r '.version' manifest.json)"
+          if [ "$TAG_VERSION" != "$MANIFEST_VERSION" ]; then
+            echo "::error::标签版本 ${TAG_VERSION} 与 manifest.json 中的 version ${MANIFEST_VERSION} 不一致"
+            exit 1
+          fi
+          echo "version=${TAG_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: 提取更新日志
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          awk -v ver="$VERSION" '
+            index($0, "## [" ver "]") == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ -z "$(tr -d '[:space:]' < release-notes.md)" ]; then
+            echo "::error::CHANGELOG.md 中找不到版本 [${VERSION}] 的内容"
+            exit 1
+          fi
+          cat release-notes.md
+
+      - name: 打包扩展
+        id: pack
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ZIP="whatsapp-outreach-extension-${VERSION}.zip"
+          # 只打包扩展运行需要的文件（白名单），不包含 .git、.github、docs 等开发文件
+          FILES="manifest.json"
+          for dir in background datasource data content sidepanel options shared icons _locales; do
+            if [ -d "$dir" ]; then FILES="$FILES $dir"; fi
+          done
+          echo "打包内容：$FILES"
+          zip -r -X "$ZIP" $FILES -x "*.DS_Store" "*.csv" ".env*"
+          unzip -l "$ZIP"
+          echo "zip=${ZIP}" >> "$GITHUB_OUTPUT"
+
+      - name: 创建 Release 并上传 zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" "${{ steps.pack.outputs.zip }}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file release-notes.md

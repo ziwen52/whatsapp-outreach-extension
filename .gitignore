@@ -1,0 +1,15 @@
+# 依赖与构建产物
+node_modules/
+dist/
+*.zip
+
+# 客户数据（导入导出的表格），绝不提交
+*.csv
+
+# 凭证与环境变量
+.env
+.env.*
+
+# 系统文件
+.DS_Store
+Thumbs.db

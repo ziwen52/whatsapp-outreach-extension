@@ -1,0 +1,81 @@
+# CLAUDE.md — WhatsApp 建联助手
+
+本文件是项目的固定说明，每个开发阶段都必须遵守。
+
+## 项目概述
+
+- 名称：WhatsApp 建联助手（Chrome 扩展，Manifest V3）
+- 用途：从数据表读取客户号码，在 WhatsApp Web（https://web.whatsapp.com）上逐个打开对话、发送开场白，并把结果写回数据表。
+- 数据源：第一版使用插件内置的本地数据表（`chrome.storage.local`）。以后会接入飞书电子表格，因此现在就通过统一的数据源接口读写。
+
+## 技术约束
+
+1. **运行方式**：Manifest V3，原生 JavaScript（ES modules），不使用任何打包工具；以「加载已解压的扩展程序」的方式运行。
+2. **权限最小化**：
+   - `permissions`：只有 `storage`、`unlimitedStorage`、`alarms`、`tabs`、`sidePanel`。
+   - `host_permissions`：目前只有 `https://web.whatsapp.com/*`。
+   - 不得擅自新增权限；确需新增时先说明理由。
+3. **统一数据源接口**：所有数据读写必须经过 `datasource/index.js`，接口固定为：
+   - `listAll()`
+   - `listPending()`
+   - `addRecords(rows)`
+   - `updateRecord(id, fields)`
+   - `deleteRecords(ids)`
+
+   业务代码（background、data、sidepanel、content 等）不能直接访问存储中的数据表。现在只实现 `datasource/local.js`；以后新增 `datasource/feishu-sheet.js` 时，其他代码无需修改。
+4. **选择器集中管理**：WhatsApp 页面元素的定位只写在 `content/selectors.js` 一个文件里。
+   - 优先使用 `aria-label`、`data-testid`、`role`、`contenteditable` 等属性，不依赖混淆过的 class 名。
+   - 每个元素准备 2~3 个备选选择器，按顺序尝试。
+5. **状态可恢复**：所有运行状态（队列、当前进度、今日已发数量）都存放在 `chrome.storage.local`；service worker 被回收或页面重新加载后能恢复继续。不要把关键状态只放在内存变量里。
+6. **串行写入**：数据写入必须串行执行（例如通过写入队列 / Promise 链），避免并发写入互相覆盖。
+7. **界面语言**：所有界面文字、提示、错误信息一律使用中文。
+
+## 数据表列名（固定）
+
+以后飞书表头也使用这些列名，不得更改、不得改用英文键名对外展示：
+
+| 列名 | 说明 |
+|---|---|
+| 手机号 | 客户号码 |
+| 客户名 | |
+| 公司 | |
+| 国家 | |
+| 话术模板 | 开场白模板 |
+| 状态 | 取值只能是：待发送 / 发送中 / 已发送 / 失败 / 已回复 / 跳过 |
+| 发送时间 | |
+| 已发内容 | 实际发送出去的文本 |
+| 失败原因 | |
+| 最后回复时间 | |
+| 备注 | |
+
+## 目录结构
+
+```
+manifest.json
+background/   service-worker.js, queue.js, scheduler.js
+datasource/   index.js, local.js（以后加 feishu-sheet.js）
+data/         data.html, data.js, data.css（数据表页面）
+content/      selectors.js, whatsapp-driver.js, content.js
+sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css
+options/      options.html, options.js
+shared/       phone.js, template.js, csv.js, storage.js, logger.js
+```
+
+新增文件必须放在上述对应目录中；如需新增目录，先说明理由。
+
+## 开发流程
+
+- 按阶段开发。每完成一个阶段：
+  1. 列出本阶段新增 / 修改了哪些文件；
+  2. 给出手动测试步骤（如何加载扩展、点哪里、预期看到什么）；
+  3. **停下来，不要自行进入下一阶段**，等待确认。
+- 只做当前阶段要求的内容，不提前实现后续功能。
+
+## Git 与发布
+
+- 仓库：https://github.com/ziwen52/whatsapp-outreach-extension（公开），默认分支 `main`。
+- 每完成一个阶段：提交代码（提交信息用中文写清楚做了什么），并推送到 GitHub。
+- **绝不提交任何凭证或客户数据**：不提交 `.env`、令牌、密钥、真实手机号、导出的 CSV 等。测试数据只用明显虚构的号码。提交前检查 `git status` / `git diff --staged`。
+- 每个阶段在 `CHANGELOG.md` 的「未发布」小节记录改动。
+- 发版：把「未发布」内容移到 `## [x.y.z] - YYYY-MM-DD` 小节，把 `manifest.json` 的 `version` 改为同一版本号，提交后推送 `vx.y.z` 标签。`.github/workflows/release.yml` 会校验版本号、打包运行所需文件并创建 Release。
+- 新增扩展运行所需的顶层目录时，要同步加入 `release.yml` 的打包白名单。
