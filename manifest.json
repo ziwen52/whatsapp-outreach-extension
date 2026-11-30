@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "WhatsApp 建联助手",
+  "version": "0.1.0",
+  "description": "从数据表读取客户号码，在 WhatsApp Web 上逐个发送开场白，并把结果写回数据表。",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "unlimitedStorage", "alarms", "tabs", "sidePanel"],
+  "host_permissions": ["https://web.whatsapp.com/*"],
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "打开 WhatsApp 建联助手"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
+  }
+}

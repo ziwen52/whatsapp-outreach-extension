@@ -22,12 +22,15 @@
    - `updateRecord(id, fields)`
    - `deleteRecords(ids)`
 
-   业务代码（background、data、sidepanel、content 等）不能直接访问存储中的数据表。现在只实现 `datasource/local.js`；以后新增 `datasource/feishu-sheet.js` 时，其他代码无需修改。
+   业务代码（background、data、sidepanel、content 等）不能直接访问存储中的数据表。现在只实现 `datasource/local.js`；以后新增 `datasource/feishu-sheet.js` 时，只需在 `index.js` 的 `IMPLEMENTATIONS` 里登记，其他代码无需修改。
+   - 列名和状态常量在 `datasource/schema.js`，通过 `index.js` 再导出（`COLUMNS`、`STATUS`、`STATUS_LIST`）。
+   - 辅助接口 `onChange(callback)`：数据变化时回调，用于界面自动刷新；不支持推送的数据源用轮询实现。
+   - 记录结构：`{ id, createdAt, ...11 个固定列 }`，列值一律是字符串；手机号存清洗后的纯数字。
 4. **选择器集中管理**：WhatsApp 页面元素的定位只写在 `content/selectors.js` 一个文件里。
    - 优先使用 `aria-label`、`data-testid`、`role`、`contenteditable` 等属性，不依赖混淆过的 class 名。
    - 每个元素准备 2~3 个备选选择器，按顺序尝试。
 5. **状态可恢复**：所有运行状态（队列、当前进度、今日已发数量）都存放在 `chrome.storage.local`；service worker 被回收或页面重新加载后能恢复继续。不要把关键状态只放在内存变量里。
-6. **串行写入**：数据写入必须串行执行（例如通过写入队列 / Promise 链），避免并发写入互相覆盖。
+6. **串行写入**：数据写入必须串行执行，避免并发写入互相覆盖。统一使用 `shared/storage.js` 的 `set()` / `update()`，它们通过 Web Locks（`navigator.locks`）在所有扩展页面和 service worker 之间串行；不要在 `update()` 的回调里再调用 `set()` / `update()`（会死锁）。
 7. **界面语言**：所有界面文字、提示、错误信息一律使用中文。
 
 ## 数据表列名（固定）
@@ -70,6 +73,9 @@ shared/       phone.js, template.js, csv.js, storage.js, logger.js
   2. 给出手动测试步骤（如何加载扩展、点哪里、预期看到什么）；
   3. **停下来，不要自行进入下一阶段**，等待确认。
 - 只做当前阶段要求的内容，不提前实现后续功能。
+- 自测（Node 22+，在项目根目录运行）：
+  - `node -e "import('./shared/phone.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/csv.js').then(m => m.runSelfTests())"`
 
 ## Git 与发布
 

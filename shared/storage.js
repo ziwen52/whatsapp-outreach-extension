@@ -1,0 +1,74 @@
+// chrome.storage.local 的统一封装。
+// - 所有写入都经过 withWriteLock 串行执行。锁优先使用 Web Locks API（navigator.locks），
+//   它在同一扩展的所有页面和 service worker 之间共享，因此数据表页、侧边栏、后台同时写入也不会互相覆盖。
+// - 注意：在 update() 的回调里不要再调用 set()/update()，否则会等待自己持有的锁而卡住。
+// - 业务代码不要直接用本文件读写数据表记录，记录必须经过 datasource/index.js。
+
+export const KEYS = Object.freeze({
+  SETTINGS: 'settings',
+  LOCAL_RECORDS: 'ds_local_records',
+});
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  dataSource: 'local',
+});
+
+const LOCK_NAME = 'wa-outreach:storage-write';
+let fallbackChain = Promise.resolve();
+
+/** 串行执行 fn（跨页面 / service worker 共享同一把锁）。 */
+export function withWriteLock(fn) {
+  if (globalThis.navigator?.locks?.request) {
+    return navigator.locks.request(LOCK_NAME, () => fn());
+  }
+  // 没有 Web Locks 时退化为本上下文内的 Promise 链。
+  const run = fallbackChain.then(() => fn());
+  fallbackChain = run.catch(() => {});
+  return run;
+}
+
+export async function get(key, fallback) {
+  const res = await chrome.storage.local.get(key);
+  return res[key] === undefined ? fallback : res[key];
+}
+
+export function set(key, value) {
+  return withWriteLock(() => chrome.storage.local.set({ [key]: value }));
+}
+
+/**
+ * 读-改-写，整个过程在锁内完成。
+ * updater(current) 返回 { value, result }：value 写回存储，result 作为本函数的返回值。
+ * updater 抛错时不写入。
+ */
+export function update(key, fallback, updater) {
+  return withWriteLock(async () => {
+    const current = await get(key, fallback);
+    const { value, result } = await updater(current);
+    await chrome.storage.local.set({ [key]: value });
+    return result;
+  });
+}
+
+/** 监听某个键的变化，返回取消监听的函数。 */
+export function onKeyChanged(key, callback) {
+  const listener = (changes, area) => {
+    if (area === 'local' && Object.hasOwn(changes, key)) {
+      callback(changes[key].newValue, changes[key].oldValue);
+    }
+  };
+  chrome.storage.onChanged.addListener(listener);
+  return () => chrome.storage.onChanged.removeListener(listener);
+}
+
+export async function getSettings() {
+  const saved = await get(KEYS.SETTINGS, {});
+  return { ...DEFAULT_SETTINGS, ...saved };
+}
+
+export function saveSettings(patch) {
+  return update(KEYS.SETTINGS, {}, (current) => {
+    const value = { ...current, ...patch };
+    return { value, result: { ...DEFAULT_SETTINGS, ...value } };
+  });
+}

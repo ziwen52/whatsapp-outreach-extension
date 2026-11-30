@@ -1,0 +1,551 @@
+// 数据表页面：导入（粘贴 / CSV）、导出、筛选、搜索、单元格编辑、批量删除和改回待发送。
+// 所有数据读写都通过 datasource/index.js。
+import * as ds from '../datasource/index.js';
+import { COLUMNS, STATUS, STATUS_LIST } from '../datasource/index.js';
+import { normalizePhone } from '../shared/phone.js';
+import { parseCSV, toCSV } from '../shared/csv.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('数据表');
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  records: [],
+  selected: new Set(),
+  filterStatus: '',
+  search: '',
+  dirty: false, // 编辑单元格期间收到数据变化，等编辑结束再刷新
+};
+
+init().catch((err) => {
+  log.error(err);
+  toast(`页面初始化失败：${err.message}`, 'error');
+});
+
+async function init() {
+  buildHeader();
+  buildStatusFilter();
+  bindEvents();
+  ds.onChange(scheduleReload);
+  await reload();
+}
+
+// ---------- 加载与渲染 ----------
+
+let reloadTimer = null;
+function scheduleReload() {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(reload, 150);
+}
+
+async function reload() {
+  if (isEditing()) {
+    state.dirty = true;
+    return;
+  }
+  state.dirty = false;
+  state.records = await ds.listAll();
+  const ids = new Set(state.records.map((r) => r.id));
+  for (const id of state.selected) if (!ids.has(id)) state.selected.delete(id);
+  render();
+}
+
+function isEditing() {
+  const el = document.activeElement;
+  return Boolean(el && el.closest?.('#tbody') && (el.isContentEditable || el.tagName === 'SELECT'));
+}
+
+function buildHeader() {
+  const tr = $('theadRow');
+  const th = document.createElement('th');
+  th.className = 'check';
+  const all = document.createElement('input');
+  all.type = 'checkbox';
+  all.id = 'checkAll';
+  all.title = '全选当前列表';
+  th.append(all);
+  tr.append(th);
+  const idx = document.createElement('th');
+  idx.textContent = '#';
+  tr.append(idx);
+  for (const col of COLUMNS) {
+    const h = document.createElement('th');
+    h.textContent = col;
+    tr.append(h);
+  }
+}
+
+function buildStatusFilter() {
+  const sel = $('filterStatus');
+  sel.append(new Option('全部', ''));
+  for (const s of STATUS_LIST) sel.append(new Option(s, s));
+}
+
+function visibleRecords() {
+  const query = state.search.trim();
+  const digits = query.replace(/\D/g, '');
+  return state.records.filter((r) => {
+    if (state.filterStatus && r.状态 !== state.filterStatus) return false;
+    if (query && !(digits && String(r.手机号).includes(digits))) return false;
+    return true;
+  });
+}
+
+function render() {
+  renderStats();
+  const rows = visibleRecords();
+  const tbody = $('tbody');
+  const frag = document.createDocumentFragment();
+  rows.forEach((record, i) => frag.append(renderRow(record, i + 1)));
+  tbody.replaceChildren(frag);
+
+  const empty = $('emptyHint');
+  if (state.records.length === 0) {
+    empty.textContent = '数据表还是空的，点击「粘贴导入」或「导入 CSV」添加客户。';
+    empty.hidden = false;
+  } else if (rows.length === 0) {
+    empty.textContent = '没有符合条件的记录。';
+    empty.hidden = false;
+  } else {
+    empty.hidden = true;
+  }
+  renderSelection();
+}
+
+function renderRow(record, index) {
+  const tr = document.createElement('tr');
+  tr.dataset.id = record.id;
+  tr.dataset.status = record.状态;
+  if (state.selected.has(record.id)) tr.classList.add('selected');
+
+  const tdCheck = document.createElement('td');
+  tdCheck.className = 'check';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.className = 'row-check';
+  cb.checked = state.selected.has(record.id);
+  tdCheck.append(cb);
+
+  const tdIdx = document.createElement('td');
+  tdIdx.className = 'idx';
+  tdIdx.textContent = index;
+  tr.append(tdCheck, tdIdx);
+
+  for (const col of COLUMNS) {
+    const td = document.createElement('td');
+    td.classList.add(`col-${col}`);
+    if (col === '状态') {
+      const sel = document.createElement('select');
+      sel.className = 'status-select';
+      for (const s of STATUS_LIST) sel.append(new Option(s, s));
+      sel.value = record.状态;
+      td.append(sel);
+    } else {
+      td.classList.add('cell');
+      td.dataset.col = col;
+      td.contentEditable = 'plaintext-only';
+      td.textContent = record[col] ?? '';
+    }
+    tr.append(td);
+  }
+  return tr;
+}
+
+function renderStats() {
+  const counts = Object.fromEntries(STATUS_LIST.map((s) => [s, 0]));
+  for (const r of state.records) if (r.状态 in counts) counts[r.状态] += 1;
+  const parts = STATUS_LIST.filter((s) => counts[s] > 0).map((s) => `${s} ${counts[s]}`);
+  $('stats').textContent = `共 ${state.records.length} 条` + (parts.length ? ` · ${parts.join(' · ')}` : '');
+}
+
+function renderSelection() {
+  const n = state.selected.size;
+  $('selectedInfo').textContent = n ? `已选 ${n} 条` : '';
+  $('btnDelete').disabled = n === 0;
+  $('btnResetPending').disabled = n === 0;
+  const visible = visibleRecords();
+  const checkAll = $('checkAll');
+  const selectedVisible = visible.filter((r) => state.selected.has(r.id)).length;
+  checkAll.checked = visible.length > 0 && selectedVisible === visible.length;
+  checkAll.indeterminate = selectedVisible > 0 && selectedVisible < visible.length;
+}
+
+// ---------- 事件 ----------
+
+function bindEvents() {
+  $('filterStatus').addEventListener('change', (e) => {
+    state.filterStatus = e.target.value;
+    state.selected.clear();
+    render();
+  });
+
+  let searchTimer = null;
+  $('search').addEventListener('input', (e) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.search = e.target.value;
+      state.selected.clear();
+      render();
+    }, 200);
+  });
+
+  $('checkAll').addEventListener('change', (e) => {
+    for (const r of visibleRecords()) {
+      if (e.target.checked) state.selected.add(r.id);
+      else state.selected.delete(r.id);
+    }
+    render();
+  });
+
+  const tbody = $('tbody');
+  tbody.addEventListener('change', onTableChange);
+  tbody.addEventListener('focusin', (e) => {
+    const td = e.target.closest?.('td[data-col]');
+    if (td && td.dataset.orig === undefined) td.dataset.orig = td.textContent;
+  });
+  tbody.addEventListener('keydown', (e) => {
+    const td = e.target.closest?.('td[data-col]');
+    if (!td) return;
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      td.blur();
+    } else if (e.key === 'Escape') {
+      td.textContent = td.dataset.orig ?? td.textContent;
+      td.blur();
+    }
+  });
+  tbody.addEventListener('focusout', (e) => {
+    const td = e.target.closest?.('td[data-col]');
+    if (td) commitCell(td);
+    // 编辑结束后，如果期间数据有变化，补一次刷新。
+    setTimeout(() => {
+      if (state.dirty && !isEditing()) reload();
+    }, 0);
+  });
+
+  $('btnPaste').addEventListener('click', () => {
+    $('pastePanel').hidden = !$('pastePanel').hidden;
+    if (!$('pastePanel').hidden) $('pasteText').focus();
+  });
+  $('btnPasteCancel').addEventListener('click', () => {
+    $('pastePanel').hidden = true;
+  });
+  $('btnPasteImport').addEventListener('click', onPasteImport);
+
+  $('btnCsvImport').addEventListener('click', () => $('fileCsv').click());
+  $('fileCsv').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (file) await withBusy($('btnCsvImport'), () => onCsvImport(file));
+  });
+  $('btnCsvExport').addEventListener('click', exportCsv);
+
+  $('btnDelete').addEventListener('click', () => withBusy($('btnDelete'), deleteSelected));
+  $('btnResetPending').addEventListener('click', () => withBusy($('btnResetPending'), resetSelectedToPending));
+}
+
+async function onTableChange(e) {
+  const tr = e.target.closest('tr');
+  if (!tr) return;
+  const id = tr.dataset.id;
+  if (e.target.classList.contains('row-check')) {
+    if (e.target.checked) state.selected.add(id);
+    else state.selected.delete(id);
+    tr.classList.toggle('selected', e.target.checked);
+    renderSelection();
+  } else if (e.target.classList.contains('status-select')) {
+    const value = e.target.value;
+    try {
+      await ds.updateRecord(id, { 状态: value });
+      tr.dataset.status = value;
+      toast(`状态已改为「${value}」`);
+    } catch (err) {
+      toast(`保存失败：${err.message}`, 'error');
+    }
+    e.target.blur();
+  }
+}
+
+async function commitCell(td) {
+  const id = td.closest('tr').dataset.id;
+  const col = td.dataset.col;
+  const orig = td.dataset.orig ?? '';
+  delete td.dataset.orig;
+  let value = td.innerText.trim();
+  if (value === orig.trim()) {
+    td.textContent = orig;
+    return;
+  }
+
+  if (col === '手机号') {
+    const { phone, valid, reason } = normalizePhone(value);
+    if (!valid) {
+      td.textContent = orig;
+      toast(`号码不合格，未保存：${reason}`, 'error');
+      return;
+    }
+    if (state.records.some((r) => r.id !== id && r.手机号 === phone)) {
+      td.textContent = orig;
+      toast(`号码 ${phone} 已存在于表中，未保存`, 'error');
+      return;
+    }
+    value = phone;
+  }
+
+  td.textContent = value;
+  try {
+    await ds.updateRecord(id, { [col]: value });
+    const rec = state.records.find((r) => r.id === id);
+    if (rec) rec[col] = value;
+    toast('已保存');
+  } catch (err) {
+    td.textContent = orig;
+    toast(`保存失败：${err.message}`, 'error');
+  }
+}
+
+// ---------- 导入 ----------
+
+/** 粘贴文本 → 行对象。每行「号码」或「号码,客户名,公司,国家」，分隔符：英文逗号 / 中文逗号 / Tab。 */
+function parsePasteText(text) {
+  const rows = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.split(/[,，\t]/).map((s) => s.trim());
+    // 第一行如果是表头（从 Excel 连表头一起复制），跳过。
+    if (rows.length === 0 && /^(手机号|号码|电话|phone)$/i.test(parts[0])) continue;
+    rows.push({ 手机号: parts[0], 客户名: parts[1] ?? '', 公司: parts[2] ?? '', 国家: parts[3] ?? '' });
+  }
+  return rows;
+}
+
+async function onPasteImport() {
+  const rows = parsePasteText($('pasteText').value);
+  if (rows.length === 0) {
+    toast('没有可导入的内容', 'error');
+    return;
+  }
+  await withBusy($('btnPasteImport'), async () => {
+    await importRows(rows);
+    $('pasteText').value = '';
+    $('pastePanel').hidden = true;
+  });
+}
+
+/** 优先按 UTF-8 读取；不是合法 UTF-8 时按 GB18030 读取（兼容 Excel 在中文系统里另存的 CSV）。 */
+async function readTextFile(file) {
+  const buf = await file.arrayBuffer();
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    return new TextDecoder('gb18030').decode(buf);
+  }
+}
+
+/** 导出时为防止 Excel 把长号码显示成科学计数法，号码写成 ="..."；导入时还原。 */
+function unwrapExcelText(s) {
+  const m = /^="(.*)"$/.exec(s);
+  return m ? m[1] : s;
+}
+
+async function onCsvImport(file) {
+  const table = parseCSV(await readTextFile(file)).filter((r) => r.some((c) => c.trim() !== ''));
+  if (table.length === 0) {
+    toast('CSV 文件是空的', 'error');
+    return;
+  }
+  const header = table[0].map((h) => h.trim());
+  const indexOf = {};
+  header.forEach((h, i) => {
+    if (COLUMNS.includes(h) && !(h in indexOf)) indexOf[h] = i;
+  });
+  if (!('手机号' in indexOf)) {
+    toast('CSV 首行缺少「手机号」列，无法导入', 'error');
+    return;
+  }
+  const ignoredColumns = header.filter((h) => h && !COLUMNS.includes(h));
+  const rows = table.slice(1).map((cells) => {
+    const row = {};
+    for (const [col, i] of Object.entries(indexOf)) row[col] = (cells[i] ?? '').trim();
+    row.手机号 = unwrapExcelText(row.手机号);
+    return row;
+  });
+  await importRows(rows, { ignoredColumns, fileName: file.name });
+}
+
+/** 清洗、去重后写入数据表，并显示导入结果。 */
+async function importRows(rows, { ignoredColumns = [], fileName = '' } = {}) {
+  const existing = await ds.listAll();
+  const existingPhones = new Set(existing.map((r) => r.手机号).filter(Boolean));
+  const seen = new Set();
+  const toAdd = [];
+  const duplicates = [];
+  let added = 0;
+  let invalid = 0;
+
+  for (const row of rows) {
+    const { phone, valid, reason } = normalizePhone(row.手机号);
+    if (phone) {
+      if (existingPhones.has(phone)) {
+        duplicates.push(`${phone}（表中已有）`);
+        continue;
+      }
+      if (seen.has(phone)) {
+        duplicates.push(`${phone}（本次导入中重复）`);
+        continue;
+      }
+      seen.add(phone);
+    }
+    const record = {};
+    for (const col of COLUMNS) if (row[col] != null) record[col] = String(row[col]);
+    record.手机号 = phone;
+    if (valid) {
+      if (!STATUS_LIST.includes(record.状态)) record.状态 = STATUS.PENDING;
+      added += 1;
+    } else {
+      record.状态 = STATUS.FAILED;
+      record.失败原因 = reason;
+      invalid += 1;
+    }
+    toAdd.push(record);
+  }
+
+  if (toAdd.length) await ds.addRecords(toAdd);
+  showImportResult({ added, duplicates, invalid, ignoredColumns, fileName });
+}
+
+function showImportResult({ added, duplicates, invalid, ignoredColumns, fileName }) {
+  const box = $('importResult');
+  box.replaceChildren();
+
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'close';
+  close.textContent = '关闭';
+  close.addEventListener('click', () => (box.hidden = true));
+
+  const title = document.createElement('h3');
+  title.textContent = `导入完成${fileName ? `（${fileName}）` : ''}：新增 ${added} 条、重复 ${duplicates.length} 条、不合格 ${invalid} 条`;
+  box.append(close, title);
+
+  const notes = [];
+  if (invalid) notes.push(`不合格的 ${invalid} 条号码也已导入，状态标为「失败」，失败原因列写明了原因。`);
+  if (duplicates.length) notes.push(`重复的 ${duplicates.length} 个号码已跳过：`);
+  for (const text of notes) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = text;
+    box.append(p);
+  }
+  if (duplicates.length) {
+    const ul = document.createElement('ul');
+    const LIMIT = 100;
+    for (const d of duplicates.slice(0, LIMIT)) {
+      const li = document.createElement('li');
+      li.textContent = d;
+      ul.append(li);
+    }
+    if (duplicates.length > LIMIT) {
+      const li = document.createElement('li');
+      li.textContent = `……另有 ${duplicates.length - LIMIT} 个`;
+      ul.append(li);
+    }
+    box.append(ul);
+  }
+  if (ignoredColumns.length) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = `以下列不认识，已忽略：${ignoredColumns.join('、')}`;
+    box.append(p);
+  }
+  box.hidden = false;
+  if (duplicates.length) toast(`有 ${duplicates.length} 个号码已在表中或重复，已跳过`);
+}
+
+// ---------- 导出 ----------
+
+function exportCsv() {
+  const records = visibleRecords();
+  if (records.length === 0) {
+    toast('当前没有可导出的记录', 'error');
+    return;
+  }
+  const rows = [
+    COLUMNS,
+    ...records.map((r) =>
+      COLUMNS.map((col) => {
+        const v = r[col] ?? '';
+        return col === '手机号' && /^\d+$/.test(v) ? `="${v}"` : v;
+      }),
+    ),
+  ];
+  // UTF-8 带 BOM：Excel 打开不乱码。
+  const blob = new Blob(['﻿' + toCSV(rows)], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `建联数据表-${timestamp()}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`已导出 ${records.length} 条记录`);
+}
+
+function timestamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+// ---------- 批量操作 ----------
+
+async function deleteSelected() {
+  const ids = [...state.selected];
+  if (!ids.length) return;
+  if (!confirm(`确定删除选中的 ${ids.length} 条记录吗？删除后不能恢复。`)) return;
+  const n = await ds.deleteRecords(ids);
+  state.selected.clear();
+  toast(`已删除 ${n} 条记录`);
+  await reload();
+}
+
+async function resetSelectedToPending() {
+  const chosen = state.records.filter((r) => state.selected.has(r.id));
+  const invalid = chosen.filter((r) => !normalizePhone(r.手机号).valid);
+  const targets = chosen.filter((r) => normalizePhone(r.手机号).valid && r.状态 !== STATUS.PENDING);
+  if (!targets.length) {
+    toast(invalid.length ? '选中的记录号码不合格，不能改回待发送' : '选中的记录已经是「待发送」', 'error');
+    return;
+  }
+  let msg = `将 ${targets.length} 条记录改回「待发送」，并清空失败原因。`;
+  if (invalid.length) msg += `\n另有 ${invalid.length} 条号码不合格，会跳过。`;
+  if (!confirm(msg)) return;
+  for (const r of targets) {
+    await ds.updateRecord(r.id, { 状态: STATUS.PENDING, 失败原因: '' });
+  }
+  toast(`已将 ${targets.length} 条记录改回「待发送」`);
+  await reload();
+}
+
+// ---------- 小工具 ----------
+
+async function withBusy(button, fn) {
+  button.disabled = true;
+  try {
+    await fn();
+  } catch (err) {
+    log.error(err);
+    toast(`操作失败：${err.message}`, 'error');
+  } finally {
+    button.disabled = false;
+    renderSelection();
+  }
+}
+
+let toastTimer = null;
+function toast(text, type = 'info') {
+  const el = $('toast');
+  el.textContent = text;
+  el.className = `toast${type === 'error' ? ' error' : ''}`;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), type === 'error' ? 4000 : 2000);
+}

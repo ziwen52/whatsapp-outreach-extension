@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>数据表 - WhatsApp 建联助手</title>
+  <link rel="stylesheet" href="data.css">
+</head>
+<body>
+  <header class="page-header">
+    <h1>数据表</h1>
+    <span id="stats" class="stats"></span>
+  </header>
+
+  <section class="toolbar">
+    <label>状态
+      <select id="filterStatus"></select>
+    </label>
+    <input id="search" type="search" placeholder="按号码搜索" autocomplete="off">
+    <span class="sep"></span>
+    <button id="btnPaste" type="button">粘贴导入</button>
+    <button id="btnCsvImport" type="button">导入 CSV</button>
+    <input id="fileCsv" type="file" accept=".csv,text/csv" hidden>
+    <button id="btnCsvExport" type="button" title="导出当前筛选结果">导出 CSV</button>
+    <span class="sep"></span>
+    <span id="selectedInfo" class="muted"></span>
+    <button id="btnResetPending" type="button" disabled>选中改回待发送</button>
+    <button id="btnDelete" type="button" class="danger" disabled>删除选中</button>
+  </section>
+
+  <section id="pastePanel" class="panel" hidden>
+    <p class="hint">
+      每行一条，两种写法都可以：<code>号码</code> 或 <code>号码,客户名,公司,国家</code>。
+      分隔符支持英文逗号、中文逗号和 Tab（可直接从 Excel 复制）。
+    </p>
+    <textarea id="pasteText" rows="8" placeholder="+86 138 0013 8000,张三,某某贸易,中国&#10;14155552671"></textarea>
+    <div class="actions">
+      <button id="btnPasteImport" type="button" class="primary">导入</button>
+      <button id="btnPasteCancel" type="button">取消</button>
+    </div>
+  </section>
+
+  <section id="importResult" class="panel result" hidden></section>
+
+  <div class="table-wrap">
+    <table id="table">
+      <thead><tr id="theadRow"></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+    <p id="emptyHint" class="empty" hidden></p>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script type="module" src="data.js"></script>
+</body>
+</html>
