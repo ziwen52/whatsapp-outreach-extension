@@ -8,13 +8,40 @@
 <body>
   <h1>WhatsApp 建联助手</h1>
 
-  <section class="card">
-    <div class="label">待发送</div>
-    <div class="count"><span id="pendingCount">—</span> <small>条</small></div>
+  <section class="stats">
+    <div class="card">
+      <div class="label">待发送</div>
+      <div class="count"><span id="pendingCount">—</span> <small>条</small></div>
+    </div>
+    <div class="card">
+      <div class="label">今日已发</div>
+      <div class="count"><span id="todayCount">0</span> <small>条</small></div>
+    </div>
   </section>
 
-  <button id="btnOpenData" type="button" class="primary">打开数据表</button>
-  <button id="btnOptions" type="button" class="link">设置</button>
+  <section class="card current">
+    <div class="row">
+      <span class="label">当前客户</span>
+      <span id="modeBadge" class="badge">空闲</span>
+    </div>
+    <div id="currentCustomer" class="customer">—</div>
+    <div id="currentText" class="opening" hidden></div>
+    <div id="message" class="message"></div>
+  </section>
+
+  <section class="controls">
+    <button id="btnStart" type="button" class="primary">开始</button>
+    <button id="btnSkip" type="button" disabled>跳过</button>
+    <button id="btnStop" type="button" class="danger" disabled>停止</button>
+  </section>
+  <p class="hint">人工确认模式：插件打开对话并填好开场白，由你检查后在 WhatsApp 里按回车发送，确认发出后自动进入下一条。</p>
+
+  <button id="btnOpenData" type="button">打开数据表</button>
+  <div class="links">
+    <button id="btnOptions" type="button" class="link">设置</button>
+    <button id="btnCheck" type="button" class="link">检查页面元素</button>
+  </div>
+  <ul id="checkReport" class="report" hidden></ul>
 
   <script type="module" src="sidepanel.js"></script>
 </body>

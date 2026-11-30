@@ -29,9 +29,16 @@
 4. **选择器集中管理**：WhatsApp 页面元素的定位只写在 `content/selectors.js` 一个文件里。
    - 优先使用 `aria-label`、`data-testid`、`role`、`contenteditable` 等属性，不依赖混淆过的 class 名。
    - 每个元素准备 2~3 个备选选择器，按顺序尝试。
+   - 其他文件只通过 `query(key)` / `queryAll(key)` 使用，不写 CSS 选择器；改版后用侧边栏「检查页面元素」（`checkSelectors()`）确认。
+   - 内容脚本不能静态 import：`content/content.js` 是普通脚本，用动态 `import(chrome.runtime.getURL(...))` 加载 `selectors.js` / `whatsapp-driver.js`，这两个文件登记在 manifest 的 `web_accessible_resources`。它们引用的新模块也要加进去。
+   - `whatsapp-driver.js` 顶层不能访问 DOM（后台也会引用其中的 `buildSendUrl`）。
 5. **状态可恢复**：所有运行状态（队列、当前进度、今日已发数量）都存放在 `chrome.storage.local`；service worker 被回收或页面重新加载后能恢复继续。不要把关键状态只放在内存变量里。
+   - 运行状态在 `run_state` 键，由 `background/queue.js` 独占维护，其他页面通过消息（`run:getState` / `run:start` / `run:skip` / `run:stop`）读取和操作。
+   - 队列操作用 `withLock('wa-outreach:queue', …)` 串行；内容脚本回报（`content:ready` / `content:opened` / `content:sent` / `content:failed`）都带 `recordId`，与当前任务不符的回报直接忽略。
+   - 打开对话会刷新 WhatsApp 页面：先存好任务状态再跳转，页面加载后 content.js 发 `content:ready` 接着执行。
 6. **串行写入**：数据写入必须串行执行，避免并发写入互相覆盖。统一使用 `shared/storage.js` 的 `set()` / `update()`，它们通过 Web Locks（`navigator.locks`）在所有扩展页面和 service worker 之间串行；不要在 `update()` 的回调里再调用 `set()` / `update()`（会死锁）。
 7. **界面语言**：所有界面文字、提示、错误信息一律使用中文。
+8. **发送模式**：目前只有人工确认模式，插件只负责打开对话并填好内容，由用户按回车发送；未经明确要求不得加入自动点击发送。
 
 ## 数据表列名（固定）
 
@@ -76,6 +83,7 @@ shared/       phone.js, template.js, csv.js, storage.js, logger.js
 - 自测（Node 22+，在项目根目录运行）：
   - `node -e "import('./shared/phone.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/csv.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/template.js').then(m => m.runSelfTests())"`
 
 ## Git 与发布
 

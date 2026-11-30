@@ -7,24 +7,33 @@
 export const KEYS = Object.freeze({
   SETTINGS: 'settings',
   LOCAL_RECORDS: 'ds_local_records',
+  RUN_STATE: 'run_state',
 });
 
 export const DEFAULT_SETTINGS = Object.freeze({
   dataSource: 'local',
+  templates: '', // 开场白模板，多条之间用单独一行 --- 分隔
+  defaultName: '', // {客户名} 为空时使用的默认称呼
 });
 
 const LOCK_NAME = 'wa-outreach:storage-write';
-let fallbackChain = Promise.resolve();
 
-/** 串行执行 fn（跨页面 / service worker 共享同一把锁）。 */
-export function withWriteLock(fn) {
+const fallbackChains = new Map();
+
+/** 用指定名字的锁串行执行 fn（跨页面 / service worker 共享）。不同名字的锁互不影响。 */
+export function withLock(name, fn) {
   if (globalThis.navigator?.locks?.request) {
-    return navigator.locks.request(LOCK_NAME, () => fn());
+    return navigator.locks.request(name, () => fn());
   }
   // 没有 Web Locks 时退化为本上下文内的 Promise 链。
-  const run = fallbackChain.then(() => fn());
-  fallbackChain = run.catch(() => {});
+  const run = (fallbackChains.get(name) ?? Promise.resolve()).then(() => fn());
+  fallbackChains.set(name, run.catch(() => {}));
   return run;
+}
+
+/** 存储写入锁。 */
+export function withWriteLock(fn) {
+  return withLock(LOCK_NAME, fn);
 }
 
 export async function get(key, fallback) {

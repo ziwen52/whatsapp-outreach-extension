@@ -2,18 +2,35 @@
   --border: #d9dde3;
   --muted: #6b7280;
   --primary: #128c7e;
+  --danger: #c0392b;
   font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
   font-size: 14px;
   color: #1f2328;
 }
 body { margin: 0; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 h1 { font-size: 16px; margin: 0; }
-.card { border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; }
 .label { color: var(--muted); }
-.count { font-size: 32px; font-weight: 600; color: var(--primary); }
+.count { font-size: 28px; font-weight: 600; color: var(--primary); }
 .count small { font-size: 14px; color: var(--muted); font-weight: normal; }
+.current .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.customer { font-size: 16px; font-weight: 600; margin: 6px 0; word-break: break-all; }
+.opening { white-space: pre-wrap; background: #f6f8fa; border-radius: 6px; padding: 8px; color: #374151; max-height: 160px; overflow: auto; }
+.message { color: var(--muted); margin-top: 6px; white-space: pre-wrap; }
+.badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #eef0f3; color: var(--muted); text-align: right; }
+.badge.running { background: #e1f3f0; color: var(--primary); }
+.controls { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; }
+.hint { color: var(--muted); font-size: 12px; margin: 0; line-height: 1.5; }
 button { font: inherit; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border); background: #fff; cursor: pointer; }
+button:disabled { opacity: .5; cursor: not-allowed; }
 button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
-button.primary:hover { background: #0f766a; }
-button.link { border: none; color: var(--muted); padding: 4px; align-self: flex-start; }
+button.primary:hover:not(:disabled) { background: #0f766a; }
+button.danger { color: var(--danger); border-color: #e8b4ae; }
+.links { display: flex; gap: 12px; }
+button.link { border: none; color: var(--muted); padding: 4px 0; }
 button.link:hover { color: #1f2328; text-decoration: underline; }
+.report { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.6; word-break: break-all; }
+.report .ok { color: var(--primary); }
+.report .bad { color: var(--danger); }
+.report .na { color: var(--muted); }

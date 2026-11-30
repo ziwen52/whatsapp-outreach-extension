@@ -1,4 +1,148 @@
-// WhatsApp Web 页面元素选择器（后续阶段实现）。
-// 规则：所有元素定位只写在本文件；优先使用 aria-label、data-testid、role、contenteditable 等属性，
-// 不依赖混淆过的 class 名；每个元素准备 2~3 个备选选择器。
-export const SELECTORS = {};
+// WhatsApp Web 页面元素选择器 —— 所有元素定位只写在本文件。
+// 规则：
+// - 优先使用 id、aria-label、data-testid、data-icon、data-id、role、contenteditable 等属性，不依赖混淆过的 class 名。
+//   （selectable-text / copyable-text / message-out 是 WhatsApp 多年未变的语义类名，只作为备选。）
+// - 每个元素准备多个备选选择器，按顺序尝试，命中第一个即用。
+// - within：该元素要在另一个元素内部查找（例如消息里的文字、弹窗里的按钮）。
+// - textPattern：命中的元素文字还必须匹配这个正则（用于区分不同弹窗）。
+// - situational：只在特定情况下出现（例如号码无效弹窗），自检时找不到属于正常。
+// WhatsApp 改版导致失效时，只需修改这里，然后用侧边栏的「检查页面元素」确认。
+
+export const SELECTORS = {
+  appReady: {
+    desc: '聊天列表（页面已加载完成）',
+    candidates: ['#pane-side', '#side', '[data-testid="chat-list"]', 'div[aria-label="Chat list"]', 'div[aria-label="对话列表"]'],
+  },
+  loginQr: {
+    desc: '登录二维码（未登录）',
+    situational: true,
+    candidates: ['canvas[aria-label*="QR"]', 'canvas[aria-label*="二维码"]', 'div[data-ref] canvas', '[data-testid="qrcode"]'],
+  },
+  chatPanel: {
+    desc: '聊天主面板（已打开对话）',
+    candidates: ['#main', '[data-testid="conversation-panel-wrapper"]', '[data-testid="conversation-panel-body"]'],
+  },
+  composeBox: {
+    desc: '对话输入框',
+    candidates: [
+      '#main footer div[contenteditable="true"][role="textbox"]',
+      '#main footer div[contenteditable="true"]',
+      'div[contenteditable="true"][data-tab="10"]',
+      '[data-testid="conversation-compose-box-input"]',
+    ],
+  },
+  sendButton: {
+    desc: '发送按钮',
+    candidates: [
+      '#main footer button[aria-label="Send"]',
+      '#main footer button[aria-label="发送"]',
+      '#main footer [data-testid="compose-btn-send"]',
+      '#main footer [data-icon*="send"]',
+    ],
+  },
+  invalidNumberDialog: {
+    desc: '号码无效弹窗',
+    situational: true,
+    candidates: ['div[role="dialog"]', '[data-animate-modal-popup="true"]', '[data-testid="popup-contents"]'],
+    textPattern: /invalid|isn.t on WhatsApp|not on WhatsApp|无效|不正确|不存在|未使用 ?WhatsApp|没有使用 ?WhatsApp/i,
+  },
+  invalidNumberDialogOk: {
+    desc: '号码无效弹窗的确定按钮',
+    situational: true,
+    within: 'invalidNumberDialog',
+    candidates: ['[data-testid="popup-controls-ok"]', 'button', 'div[role="button"]'],
+  },
+  outgoingMessage: {
+    desc: '自己发出的消息',
+    situational: true,
+    candidates: ['#main div[data-id^="true_"]', '#main div.message-out', '#main [class*="message-out"]'],
+  },
+  messageText: {
+    desc: '消息文字',
+    situational: true,
+    within: 'outgoingMessage',
+    candidates: ['span.selectable-text', '[data-pre-plain-text] span[dir]', '.copyable-text'],
+  },
+  messageAck: {
+    desc: '消息已发出标记（对勾）',
+    situational: true,
+    within: 'outgoingMessage',
+    candidates: ['[data-icon="msg-check"]', '[data-icon^="msg-dblcheck"]', '[data-icon*="check"]'],
+  },
+  messagePending: {
+    desc: '消息发送中标记（时钟）',
+    situational: true,
+    within: 'outgoingMessage',
+    candidates: ['[data-icon="msg-time"]', '[data-icon*="time"]', '[data-icon*="clock"]'],
+  },
+};
+
+function definition(key) {
+  const def = SELECTORS[key];
+  if (!def) throw new Error(`未定义的页面元素：${key}`);
+  return def;
+}
+
+function matchesText(def, el) {
+  return !def.textPattern || def.textPattern.test(el.textContent || '');
+}
+
+/** 查找第一个匹配的元素；找不到返回 null。key 是 SELECTORS 的键。 */
+export function query(key, root = document) {
+  const def = definition(key);
+  for (const css of def.candidates) {
+    for (const el of root.querySelectorAll(css)) {
+      if (matchesText(def, el)) return el;
+    }
+  }
+  return null;
+}
+
+/** 查找全部匹配元素：使用第一个有结果的备选选择器（保持文档顺序）。 */
+export function queryAll(key, root = document) {
+  const def = definition(key);
+  for (const css of def.candidates) {
+    const list = [...root.querySelectorAll(css)].filter((el) => matchesText(def, el));
+    if (list.length) return list;
+  }
+  return [];
+}
+
+/** 返回第一个能命中的备选选择器（自检用）。 */
+function matchedCandidate(def, root) {
+  for (const css of def.candidates) {
+    const list = [...root.querySelectorAll(css)].filter((el) => matchesText(def, el));
+    if (list.length) return { css, count: list.length, last: list[list.length - 1] };
+  }
+  return null;
+}
+
+/**
+ * 自检：逐项检查当前页面上各元素能否找到。
+ * 返回 [{ key, desc, found, selector, count, note }]。
+ */
+export function checkSelectors(root = document) {
+  const found = {};
+  const report = [];
+  for (const [key, def] of Object.entries(SELECTORS)) {
+    let scope = root;
+    if (def.within) {
+      scope = found[def.within] || null;
+      if (!scope) {
+        report.push({ key, desc: def.desc, found: false, selector: null, count: 0, note: `需要先出现「${SELECTORS[def.within].desc}」才能检查` });
+        continue;
+      }
+    }
+    const hit = matchedCandidate(def, scope);
+    if (hit) found[key] = hit.last;
+    report.push({
+      key,
+      desc: def.desc,
+      found: Boolean(hit),
+      selector: hit?.css ?? null,
+      count: hit?.count ?? 0,
+      note: hit ? '' : def.situational ? '当前未出现（只在特定情况下显示，属正常）' : '找不到，可能需要更新选择器',
+    });
+  }
+  return report;
+}

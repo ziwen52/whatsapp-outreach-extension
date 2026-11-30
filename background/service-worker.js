@@ -1,7 +1,7 @@
-// 后台 service worker（ES module）。
-// 阶段 1：只负责让点击工具栏图标时打开侧边栏。发送队列与调度在后续阶段实现。
+// 后台 service worker（ES module）：打开侧边栏、转发消息给发送队列。
+// 所有状态都在 storage 里，这里不保存任何内存状态，service worker 随时被回收也没关系。
 import { createLogger } from '../shared/logger.js';
-import './queue.js';
+import * as queue from './queue.js';
 import './scheduler.js';
 
 const log = createLogger('后台');
@@ -13,4 +13,40 @@ chrome.sidePanel
 
 chrome.runtime.onInstalled.addListener((details) => {
   log.info('扩展已安装或更新：', details.reason);
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  queue.onBrowserStartup().catch((err) => log.error(err));
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  queue.onTabRemoved(tabId).catch((err) => log.error(err));
+});
+
+const handlers = {
+  // 侧边栏
+  'run:getState': () => queue.getRunState(),
+  'run:start': () => queue.start(),
+  'run:skip': () => queue.skip(),
+  'run:stop': () => queue.stop(),
+  // WhatsApp 页面的内容脚本
+  'content:ready': (msg, sender) => queue.onContentReady(sender.tab?.id, msg.url),
+  'content:opened': (msg, sender) => queue.onContentOpened(sender.tab?.id, msg),
+  'content:sent': (msg, sender) => queue.onContentSent(sender.tab?.id, msg),
+  'content:failed': (msg, sender) => queue.onContentFailed(sender.tab?.id, msg),
+};
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  const handler = handlers[msg?.type];
+  if (!handler) return false;
+  Promise.resolve()
+    .then(() => handler(msg, sender))
+    .then(
+      (result) => sendResponse({ ok: true, ...result }),
+      (err) => {
+        log.error(`处理消息 ${msg.type} 失败`, err);
+        sendResponse({ ok: false, error: err.message });
+      },
+    );
+  return true; // 异步回复
 });
