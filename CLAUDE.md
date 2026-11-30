@@ -95,6 +95,6 @@ vendor/       第三方库（随插件打包，见 vendor/README.md；目前是 
 - 仓库：https://github.com/ziwen52/whatsapp-outreach-extension（公开），默认分支 `main`。
 - 每完成一个阶段：提交代码（提交信息用中文写清楚做了什么），并推送到 GitHub。
 - **绝不提交任何凭证或客户数据**：不提交 `.env`、令牌、密钥、真实手机号、导出的 CSV 等。测试数据只用明显虚构的号码。提交前检查 `git status` / `git diff --staged`。
-- 每个阶段在 `CHANGELOG.md` 的「未发布」小节记录改动。
+- 每个阶段在 `CHANGELOG.md` 的「未发布」小节记录改动，并把 `manifest.json` 的 `version` 次版本号加一（阶段 N → 0.N.0），同时把「未发布」内容移到对应版本小节。
 - 发版：把「未发布」内容移到 `## [x.y.z] - YYYY-MM-DD` 小节，把 `manifest.json` 的 `version` 改为同一版本号，提交后推送 `vx.y.z` 标签。`.github/workflows/release.yml` 会校验版本号、打包运行所需文件并创建 Release。
 - 新增扩展运行所需的顶层目录时，要同步加入 `release.yml` 的打包白名单。
