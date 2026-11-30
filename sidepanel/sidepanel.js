@@ -1,16 +1,33 @@
-// 侧边栏：待发送数量、今日已发、当前客户，以及「开始 / 跳过 / 停止」。
-// 运行状态由后台队列维护，这里只通过消息读取和操作，并在状态变化时刷新。
+// 侧边栏：发送模式、今日/会话计数、队列剩余、下一条预计时间、当前客户、最近 10 条结果，
+// 以及「开始 / 继续」「跳过」「停止」。运行状态由后台队列维护，这里只通过消息读取和操作。
 import * as ds from '../datasource/index.js';
-import { KEYS, onKeyChanged } from '../shared/storage.js';
+import { STATUS } from '../datasource/index.js';
+import { KEYS, onKeyChanged, getSettings, saveSettings } from '../shared/storage.js';
 import { createLogger } from '../shared/logger.js';
 
 const log = createLogger('侧边栏');
 const $ = (id) => document.getElementById(id);
 
-const STAGE_TEXT = {
-  opening: '正在打开对话',
-  waiting_send: '等你按回车发送',
+const MODE_HINT = {
+  manual: '人工确认：插件打开对话并填好内容，你检查后按回车发送。',
+  batch: '批次半自动：自动点击发送，每发完一批暂停，等你点「继续」。',
+  auto: '全自动：自动点击发送，按设置的间隔和批间休息持续发送。',
 };
+const STAGE_TEXT = {
+  checking: '核对是否已发',
+  opening: '正在打开对话',
+  waiting_send: '等你按回车',
+  sending: '正在自动发送',
+};
+const WAIT_TEXT = {
+  interval: '间隔等待',
+  batchRest: '批间休息',
+  window: '不在发送时间段',
+  retry: '稍后重试',
+  short: '即将继续',
+};
+
+let lastState = null;
 
 async function call(type) {
   const res = await chrome.runtime.sendMessage({ type });
@@ -18,29 +35,115 @@ async function call(type) {
   return res;
 }
 
+// ---------- 设置相关 ----------
+
+async function refreshSettings() {
+  const s = await getSettings();
+  for (const input of document.querySelectorAll('input[name="sendMode"]')) input.checked = input.value === s.sendMode;
+  $('modeHint').textContent = MODE_HINT[s.sendMode] || '';
+  $('dailyLimit').textContent = String(s.dailyLimit);
+  $('sessionLimit').textContent = String(s.sessionLimit);
+}
+
+async function setMode(mode) {
+  await saveSettings({ sendMode: mode });
+  await refreshSettings();
+}
+
+function askAutoMode() {
+  const dialog = $('autoDialog');
+  $('autoConfirm').checked = false;
+  $('autoOk').disabled = true;
+  dialog.showModal();
+}
+
+// ---------- 运行状态 ----------
+
 async function refreshCount() {
   try {
-    const pending = await ds.listPending();
-    $('pendingCount').textContent = String(pending.length);
+    const all = await ds.listAll();
+    const remaining = all.filter((r) => r.状态 === STATUS.PENDING || r.状态 === STATUS.SENDING).length;
+    $('pendingCount').textContent = String(remaining);
   } catch (err) {
     log.error(err);
     $('pendingCount').textContent = '—';
   }
 }
 
+function formatCountdown(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h) return `${h} 小时 ${m} 分`;
+  if (m) return `${m} 分 ${String(s).padStart(2, '0')} 秒`;
+  return `${s} 秒`;
+}
+
+function renderNext() {
+  const st = lastState;
+  if (!st || st.phase !== 'waiting' || !st.nextAt) {
+    $('nextAt').textContent = st?.phase === 'running' ? '处理中' : '—';
+    return;
+  }
+  const at = new Date(st.nextAt);
+  const sameDay = at.toDateString() === new Date().toDateString();
+  const clock = at.toLocaleTimeString('zh-CN', { hour12: false });
+  $('nextAt').textContent = `${sameDay ? '' : '明天 '}${clock}（还有 ${formatCountdown(st.nextAt - Date.now())}）`;
+}
+
+function renderRecent(list) {
+  const ul = $('recent');
+  ul.replaceChildren();
+  if (!list?.length) {
+    const li = document.createElement('li');
+    li.className = 'muted';
+    li.textContent = '暂无';
+    ul.append(li);
+    return;
+  }
+  for (const item of list) {
+    const li = document.createElement('li');
+    const time = item.at.slice(11, 19);
+    const who = item.name ? `${item.name} ${item.phone}` : item.phone;
+    li.textContent = `${time}  ${item.result}  ${who}${item.reason ? `：${item.reason}` : ''}`;
+    li.className = item.result.startsWith('已发送') ? 'ok' : item.result === '失败' ? 'bad' : 'skip';
+    ul.append(li);
+  }
+}
+
 function renderState(state) {
-  const running = state.mode === 'running';
+  lastState = state;
   const task = state.current;
-  $('modeBadge').textContent = running ? (task ? STAGE_TEXT[task.stage] || '运行中' : '运行中') : '空闲';
-  $('modeBadge').classList.toggle('running', running);
+  const badge = $('phaseBadge');
+  badge.className = 'badge';
+  if (state.phase === 'running') {
+    badge.textContent = task ? STAGE_TEXT[task.stage] || '运行中' : '运行中';
+    badge.classList.add('running');
+  } else if (state.phase === 'waiting') {
+    badge.textContent = WAIT_TEXT[state.waitReason] || '等待中';
+    badge.classList.add('running');
+  } else if (state.phase === 'paused') {
+    badge.textContent = '已暂停';
+    badge.classList.add('paused');
+  } else {
+    badge.textContent = '空闲';
+  }
+
   $('todayCount').textContent = String(state.today?.count ?? 0);
+  $('sessionCount').textContent = String(state.session?.count ?? 0);
   $('currentCustomer').textContent = task ? `${task.name || '（无客户名）'}  ${task.phone}` : '—';
-  $('currentText').hidden = !task;
+  $('currentText').hidden = !task?.text;
   $('currentText').textContent = task?.text ?? '';
   $('message').textContent = state.message || '';
-  $('btnStart').disabled = running;
-  $('btnSkip').disabled = !task;
-  $('btnStop').disabled = !running;
+  renderRecent(state.recent);
+  renderNext();
+
+  const main = $('btnMain');
+  main.textContent = state.phase === 'paused' ? '继续' : '开始';
+  main.disabled = state.phase === 'running' || state.phase === 'waiting';
+  $('btnSkip').disabled = !task || task.stage === 'sending';
+  $('btnStop').disabled = state.phase === 'idle';
 }
 
 async function refreshState() {
@@ -60,6 +163,8 @@ async function runAction(type, button) {
     await refreshState();
   }
 }
+
+// ---------- 其他 ----------
 
 /** 打开数据表；已经打开过就切换到那个标签页，避免开很多个。 */
 async function openDataPage() {
@@ -103,7 +208,27 @@ async function checkPage() {
   }
 }
 
-$('btnStart').addEventListener('click', () => runAction('run:start', $('btnStart')));
+// ---------- 事件 ----------
+
+for (const input of document.querySelectorAll('input[name="sendMode"]')) {
+  input.addEventListener('change', async () => {
+    if (input.value === 'auto') {
+      await refreshSettings(); // 先恢复原来的选中状态，确认后再切换
+      askAutoMode();
+    } else {
+      await setMode(input.value);
+    }
+  });
+}
+$('autoConfirm').addEventListener('change', (e) => ($('autoOk').disabled = !e.target.checked));
+$('autoCancel').addEventListener('click', () => $('autoDialog').close());
+$('autoOk').addEventListener('click', async () => {
+  if (!$('autoConfirm').checked) return;
+  $('autoDialog').close();
+  await setMode('auto');
+});
+
+$('btnMain').addEventListener('click', () => runAction(lastState?.phase === 'paused' ? 'run:resume' : 'run:start', $('btnMain')));
 $('btnSkip').addEventListener('click', () => runAction('run:skip', $('btnSkip')));
 $('btnStop').addEventListener('click', () => runAction('run:stop', $('btnStop')));
 $('btnOpenData').addEventListener('click', () => openDataPage().catch((err) => log.error('打开数据表失败', err)));
@@ -112,5 +237,8 @@ $('btnCheck').addEventListener('click', () => checkPage().catch((err) => log.err
 
 ds.onChange(refreshCount);
 onKeyChanged(KEYS.RUN_STATE, refreshState);
+onKeyChanged(KEYS.SETTINGS, refreshSettings);
+setInterval(renderNext, 1000);
+refreshSettings();
 refreshCount();
 refreshState();

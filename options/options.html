@@ -17,6 +17,10 @@
     #templateCount { color: #128c7e; }
     button { font: inherit; padding: 6px 16px; border-radius: 6px; border: 1px solid #128c7e; background: #128c7e; color: #fff; cursor: pointer; }
     #savedMsg { margin-left: 8px; color: #128c7e; }
+    .grid { display: grid; grid-template-columns: 130px 1fr; gap: 8px 12px; align-items: center; }
+    .grid input { font: inherit; width: 72px; padding: 4px 6px; border: 1px solid #d9dde3; border-radius: 6px; }
+    .grid input[type="time"] { width: 110px; }
+    .error { color: #c0392b; margin: 8px 0 0; }
   </style>
 </head>
 <body>
@@ -40,6 +44,30 @@
       <input id="defaultName" type="text" placeholder="例如：朋友 / there">
     </label>
     <p class="hint">记录的「客户名」为空时，<code>{客户名}</code> 会替换成这里的默认称呼。</p>
+  </fieldset>
+
+  <fieldset>
+    <legend>发送节奏</legend>
+    <div class="grid">
+      <span>每条间隔</span>
+      <span><input id="intervalMinSec" type="number" min="5" step="1"> ~ <input id="intervalMaxSec" type="number" min="5" step="1"> 秒</span>
+      <span>每批数量</span>
+      <span><input id="batchSize" type="number" min="1" step="1"> 条</span>
+      <span>批间休息</span>
+      <span><input id="batchRestMinMin" type="number" min="0" step="1"> ~ <input id="batchRestMaxMin" type="number" min="0" step="1"> 分钟</span>
+      <span>每日上限</span>
+      <span><input id="dailyLimit" type="number" min="1" step="1"> 条</span>
+      <span>单次会话上限</span>
+      <span><input id="sessionLimit" type="number" min="1" step="1"> 条</span>
+      <span>允许发送的时间段</span>
+      <span><input id="windowStart" type="time"> – <input id="windowEnd" type="time"></span>
+    </div>
+    <p class="hint">
+      间隔在设定范围内随机，再加 ±20% 的随机抖动。批次半自动模式每发完一批暂停，等你点「继续」；全自动模式每批之间自动休息。<br>
+      达到每日上限或单次会话上限会停止；每日计数第二天自动清零。不在时间段内会等到下一个时间段开始。开始和结束相同表示全天。<br>
+      连续失败 3 次会自动暂停。
+    </p>
+    <p id="pacingError" class="error" hidden></p>
   </fieldset>
 
   <button id="btnSave" type="button">保存</button><span id="savedMsg" hidden>已保存</span>

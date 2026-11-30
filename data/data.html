@@ -19,8 +19,8 @@
     <input id="search" type="search" placeholder="按号码搜索" autocomplete="off">
     <span class="sep"></span>
     <button id="btnPaste" type="button">粘贴导入</button>
-    <button id="btnCsvImport" type="button">导入 CSV</button>
-    <input id="fileCsv" type="file" accept=".csv,text/csv" hidden>
+    <button id="btnCsvImport" type="button" title="支持 .csv 和 .xlsx，首行是表头">导入 CSV / Excel</button>
+    <input id="fileCsv" type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <button id="btnCsvExport" type="button" title="导出当前筛选结果">导出 CSV</button>
     <span class="sep"></span>
     <span id="selectedInfo" class="muted"></span>

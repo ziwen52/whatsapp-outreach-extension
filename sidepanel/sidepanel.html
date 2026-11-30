@@ -8,21 +8,36 @@
 <body>
   <h1>WhatsApp 建联助手</h1>
 
+  <section class="modes" role="radiogroup" aria-label="发送模式">
+    <label><input type="radio" name="sendMode" value="manual"> 人工确认</label>
+    <label><input type="radio" name="sendMode" value="batch"> 批次半自动</label>
+    <label><input type="radio" name="sendMode" value="auto"> 全自动</label>
+  </section>
+  <p id="modeHint" class="hint"></p>
+
   <section class="stats">
     <div class="card">
-      <div class="label">待发送</div>
+      <div class="label">今日已发 / 上限</div>
+      <div class="count"><span id="todayCount">0</span><small> / <span id="dailyLimit">—</span></small></div>
+    </div>
+    <div class="card">
+      <div class="label">本次会话 / 上限</div>
+      <div class="count"><span id="sessionCount">0</span><small> / <span id="sessionLimit">—</span></small></div>
+    </div>
+    <div class="card">
+      <div class="label">队列剩余</div>
       <div class="count"><span id="pendingCount">—</span> <small>条</small></div>
     </div>
     <div class="card">
-      <div class="label">今日已发</div>
-      <div class="count"><span id="todayCount">0</span> <small>条</small></div>
+      <div class="label">下一条预计</div>
+      <div class="next" id="nextAt">—</div>
     </div>
   </section>
 
   <section class="card current">
     <div class="row">
       <span class="label">当前客户</span>
-      <span id="modeBadge" class="badge">空闲</span>
+      <span id="phaseBadge" class="badge">空闲</span>
     </div>
     <div id="currentCustomer" class="customer">—</div>
     <div id="currentText" class="opening" hidden></div>
@@ -30,18 +45,37 @@
   </section>
 
   <section class="controls">
-    <button id="btnStart" type="button" class="primary">开始</button>
+    <button id="btnMain" type="button" class="primary">开始</button>
     <button id="btnSkip" type="button" disabled>跳过</button>
     <button id="btnStop" type="button" class="danger" disabled>停止</button>
   </section>
-  <p class="hint">人工确认模式：插件打开对话并填好开场白，由你检查后在 WhatsApp 里按回车发送，确认发出后自动进入下一条。</p>
+
+  <section class="card">
+    <div class="label">最近 10 条结果</div>
+    <ul id="recent" class="recent"><li class="muted">暂无</li></ul>
+  </section>
 
   <button id="btnOpenData" type="button">打开数据表</button>
   <div class="links">
-    <button id="btnOptions" type="button" class="link">设置</button>
+    <button id="btnOptions" type="button" class="link">设置（节奏、模板）</button>
     <button id="btnCheck" type="button" class="link">检查页面元素</button>
   </div>
   <ul id="checkReport" class="report" hidden></ul>
+
+  <dialog id="autoDialog">
+    <h2>开启全自动发送？</h2>
+    <p>全自动模式会自动点击发送，不再逐条确认。请注意：</p>
+    <ul>
+      <li>本工具不是 WhatsApp 官方工具，自动发送可能违反 WhatsApp 服务条款。</li>
+      <li>短时间内给大量陌生号码发消息、被对方举报或屏蔽，都可能导致账号<strong>被限制或永久封禁</strong>。</li>
+      <li>请只联系同意接收你消息的对象，保持较长间隔和较低的每日上限。</li>
+    </ul>
+    <label class="confirm"><input id="autoConfirm" type="checkbox"> 我已了解封号风险，后果由我自行承担</label>
+    <div class="dialog-actions">
+      <button id="autoCancel" type="button">取消</button>
+      <button id="autoOk" type="button" class="danger-solid" disabled>开启全自动</button>
+    </div>
+  </dialog>
 
   <script type="module" src="sidepanel.js"></script>
 </body>

@@ -57,7 +57,7 @@ jobs:
           ZIP="whatsapp-outreach-extension-${VERSION}.zip"
           # 只打包扩展运行需要的文件（白名单），不包含 .git、.github、docs 等开发文件
           FILES="manifest.json"
-          for dir in background datasource data content sidepanel options shared icons _locales; do
+          for dir in background datasource data content sidepanel options shared vendor icons _locales; do
             if [ -d "$dir" ]; then FILES="$FILES $dir"; fi
           done
           echo "打包内容：$FILES"

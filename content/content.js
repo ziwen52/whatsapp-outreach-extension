@@ -1,7 +1,10 @@
 // 注入 web.whatsapp.com 的内容脚本入口。
 // 内容脚本不能用静态 import，这里通过动态 import 加载 selectors.js / whatsapp-driver.js（ES module）。
-// 职责：页面加载后向后台询问是否有待继续的任务；按后台指令打开对话、等待用户发送、回报结果。
-// 本阶段只做人工确认模式，不会自动点击发送。
+// 职责：页面加载后向后台询问是否有待继续的任务，按任务阶段执行并回报：
+// - checking：断点续发前核对聊天记录里是否已有这条消息 → content:checked
+// - opening：等待对话打开并填好内容 → content:opened；后台回复 action：
+//     'click' 自动点击发送（批次半自动 / 全自动），'wait' 等用户按回车（人工确认）
+//   → 确认发出后 content:sent；失败 content:failed（possiblySent 表示可能已经发出）
 (() => {
   if (window.__waOutreachLoaded) return;
   window.__waOutreachLoaded = true;
@@ -33,7 +36,7 @@
         cancelCurrent();
         sendResponse({ ok: true });
         // 先回复后台，再跳转（跳转会结束本脚本）。
-        loadDriver().then((d) => setTimeout(() => d.openChat(msg.phone, msg.text), 50));
+        loadDriver().then((d) => setTimeout(() => d.openChat(msg.phone, msg.text || ''), 50));
         return false;
       case 'wa:cancel':
         cancelCurrent();
@@ -49,29 +52,65 @@
     }
   });
 
-  async function runTask(driver, task) {
-    cancelCurrent();
-    controller = new AbortController();
-    const { signal } = controller;
+  const isAbort = (err) => err?.name === 'AbortError';
 
+  async function runCheck(driver, task, signal) {
+    let result;
+    try {
+      result = await driver.checkAlreadySent(task.checkTexts || [], { signal });
+    } catch (err) {
+      if (isAbort(err)) return;
+      result = { ok: false, reason: err.message };
+    }
+    await send({ type: 'content:checked', recordId: task.recordId, ...result });
+  }
+
+  async function runSend(driver, task, signal) {
     let result;
     try {
       result = await driver.waitForChatResult(task.text, { signal });
     } catch (err) {
-      if (err?.name === 'AbortError') return;
+      if (isAbort(err)) return;
       result = { ok: false, reason: err.message };
     }
     const { before, ...report } = result;
-    await send({ type: 'content:opened', recordId: task.recordId, ...report });
-    if (!result.ok || signal.aborted) return;
+    const reply = await send({ type: 'content:opened', recordId: task.recordId, ...report });
+    if (!result.ok || !reply?.ok || signal.aborted) return;
 
+    const auto = reply.action === 'click';
+    if (!auto && reply.action !== 'wait') return;
+
+    if (auto) {
+      try {
+        await driver.clickSend({ signal });
+      } catch (err) {
+        if (isAbort(err)) return;
+        // 没找到发送按钮 = 一定没发出，后台可以安全重试。
+        await send({ type: 'content:failed', recordId: task.recordId, reason: err.message, possiblySent: false });
+        return;
+      }
+    }
     try {
-      const sent = await driver.detectSent({ expectedText: task.text, before, signal });
+      const sent = await driver.detectSent({
+        expectedText: task.text,
+        before,
+        signal,
+        appearTimeout: auto ? driver.APPEAR_TIMEOUT_MS : Infinity,
+      });
       await send({ type: 'content:sent', recordId: task.recordId, text: sent.text, matched: sent.matched });
     } catch (err) {
-      if (err?.name === 'AbortError') return;
-      await send({ type: 'content:failed', recordId: task.recordId, reason: err.message });
+      if (isAbort(err)) return;
+      // 已点击发送或用户已按回车，但没能确认：可能已经发出，后台会先核对再决定。
+      await send({ type: 'content:failed', recordId: task.recordId, reason: err.message, possiblySent: true });
     }
+  }
+
+  async function runTask(driver, task) {
+    cancelCurrent();
+    controller = new AbortController();
+    const { signal } = controller;
+    if (task.stage === 'checking') await runCheck(driver, task, signal);
+    else await runSend(driver, task, signal);
   }
 
   async function main() {
@@ -79,7 +118,7 @@
     if (!res?.ok || !res.task) return;
     const driver = await loadDriver();
     if (res.navigate) {
-      driver.openChat(res.task.phone, res.task.text);
+      driver.openChat(res.task.phone, res.task.stage === 'checking' ? '' : res.task.text);
       return;
     }
     await runTask(driver, res.task);

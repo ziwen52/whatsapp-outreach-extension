@@ -348,25 +348,48 @@ function unwrapExcelText(s) {
   return m ? m[1] : s;
 }
 
+/** 读取 .xlsx / .xls 的第一个工作表为二维数组（SheetJS 随插件打包在 vendor/，按需加载）。 */
+async function readSpreadsheet(file) {
+  const XLSX = await import('../vendor/xlsx.js');
+  const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  const sheetName = workbook.SheetNames[0];
+  if (!sheetName) return [];
+  // raw: true 取单元格原始值：长号码在 Excel 里是数字，格式化文本可能是 8.6138E+12。
+  const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, raw: true, defval: '', blankrows: false });
+  return rows.map((row) => row.map(cellToText));
+}
+
+function cellToText(value) {
+  if (value == null) return '';
+  if (typeof value === 'number') return Number.isInteger(value) ? value.toFixed(0) : String(value);
+  if (value instanceof Date) return value.toLocaleString('zh-CN', { hour12: false });
+  return String(value);
+}
+
+function isSpreadsheet(file) {
+  return /\.(xlsx|xls)$/i.test(file.name);
+}
+
 async function onCsvImport(file) {
-  const table = parseCSV(await readTextFile(file)).filter((r) => r.some((c) => c.trim() !== ''));
+  const rawTable = isSpreadsheet(file) ? await readSpreadsheet(file) : parseCSV(await readTextFile(file));
+  const table = rawTable.filter((r) => r.some((c) => String(c).trim() !== ''));
   if (table.length === 0) {
-    toast('CSV 文件是空的', 'error');
+    toast('文件是空的', 'error');
     return;
   }
-  const header = table[0].map((h) => h.trim());
+  const header = table[0].map((h) => String(h).trim());
   const indexOf = {};
   header.forEach((h, i) => {
     if (COLUMNS.includes(h) && !(h in indexOf)) indexOf[h] = i;
   });
   if (!('手机号' in indexOf)) {
-    toast('CSV 首行缺少「手机号」列，无法导入', 'error');
+    toast('首行表头缺少「手机号」列，无法导入', 'error');
     return;
   }
   const ignoredColumns = header.filter((h) => h && !COLUMNS.includes(h));
   const rows = table.slice(1).map((cells) => {
     const row = {};
-    for (const [col, i] of Object.entries(indexOf)) row[col] = (cells[i] ?? '').trim();
+    for (const [col, i] of Object.entries(indexOf)) row[col] = String(cells[i] ?? '').trim();
     row.手机号 = unwrapExcelText(row.手机号);
     return row;
   });
@@ -517,6 +540,8 @@ async function resetSelectedToPending() {
   }
   let msg = `将 ${targets.length} 条记录改回「待发送」，并清空失败原因。`;
   if (invalid.length) msg += `\n另有 ${invalid.length} 条号码不合格，会跳过。`;
+  const risky = targets.filter((r) => r.状态 === STATUS.SENT || r.状态 === STATUS.SENDING || r.状态 === STATUS.REPLIED).length;
+  if (risky) msg += `\n注意：其中 ${risky} 条是「已发送 / 发送中 / 已回复」，改回后可能再次发送给同一个人。`;
   if (!confirm(msg)) return;
   for (const r of targets) {
     await ds.updateRecord(r.id, { 状态: STATUS.PENDING, 失败原因: '' });

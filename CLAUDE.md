@@ -33,12 +33,14 @@
    - 内容脚本不能静态 import：`content/content.js` 是普通脚本，用动态 `import(chrome.runtime.getURL(...))` 加载 `selectors.js` / `whatsapp-driver.js`，这两个文件登记在 manifest 的 `web_accessible_resources`。它们引用的新模块也要加进去。
    - `whatsapp-driver.js` 顶层不能访问 DOM（后台也会引用其中的 `buildSendUrl`）。
 5. **状态可恢复**：所有运行状态（队列、当前进度、今日已发数量）都存放在 `chrome.storage.local`；service worker 被回收或页面重新加载后能恢复继续。不要把关键状态只放在内存变量里。
-   - 运行状态在 `run_state` 键，由 `background/queue.js` 独占维护，其他页面通过消息（`run:getState` / `run:start` / `run:skip` / `run:stop`）读取和操作。
-   - 队列操作用 `withLock('wa-outreach:queue', …)` 串行；内容脚本回报（`content:ready` / `content:opened` / `content:sent` / `content:failed`）都带 `recordId`，与当前任务不符的回报直接忽略。
+   - 运行状态在 `run_state` 键，由 `background/queue.js` 独占维护，其他页面通过消息（`run:getState` / `run:start` / `run:resume` / `run:skip` / `run:stop`）读取和操作。
+   - 队列操作用 `withLock('wa-outreach:queue', …)` 串行；内容脚本回报（`content:ready` / `content:checked` / `content:opened` / `content:sent` / `content:failed`）都带 `recordId`，与当前任务不符的回报直接忽略。
    - 打开对话会刷新 WhatsApp 页面：先存好任务状态再跳转，页面加载后 content.js 发 `content:ready` 接着执行。
 6. **串行写入**：数据写入必须串行执行，避免并发写入互相覆盖。统一使用 `shared/storage.js` 的 `set()` / `update()`，它们通过 Web Locks（`navigator.locks`）在所有扩展页面和 service worker 之间串行；不要在 `update()` 的回调里再调用 `set()` / `update()`（会死锁）。
 7. **界面语言**：所有界面文字、提示、错误信息一律使用中文。
-8. **发送模式**：目前只有人工确认模式，插件只负责打开对话并填好内容，由用户按回车发送；未经明确要求不得加入自动点击发送。
+8. **发送模式**：人工确认（默认）/ 批次半自动 / 全自动，存在设置 `sendMode`。切到全自动必须经过封号风险确认弹窗（勾选后才能开启）。
+9. **绝不重复发送**：任何「可能已经发出」的情况（页面在等回车或自动发送确认中刷新、点击后没确认到、停止或浏览器重启时记录仍是「发送中」）都先进入 `checking` 阶段核对聊天记录，已有就标「已发送」，没有才重新发送。点击发送之前先把 `stage: 'sending'` 写入 storage。找不到发送按钮时不得改用回车等其他方式。
+10. **节奏与安全阀**：下一条用 `chrome.alarms`（`background/scheduler.js`）安排，不用长时间 `setTimeout`。间隔加 ±20% 抖动；每日上限、单次会话上限、允许时间段、连续失败 3 次暂停、同号码已发送自动跳过。可恢复的失败（页面超时、填不进内容、找不到发送按钮）重试 1 次，「号码未注册」不重试。
 
 ## 数据表列名（固定）
 
@@ -69,6 +71,7 @@ content/      selectors.js, whatsapp-driver.js, content.js
 sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css
 options/      options.html, options.js
 shared/       phone.js, template.js, csv.js, storage.js, logger.js
+vendor/       第三方库（随插件打包，见 vendor/README.md；目前是 SheetJS xlsx.js）
 ```
 
 新增文件必须放在上述对应目录中；如需新增目录，先说明理由。
@@ -84,6 +87,8 @@ shared/       phone.js, template.js, csv.js, storage.js, logger.js
   - `node -e "import('./shared/phone.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/csv.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/template.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./background/scheduler.js').then(m => m.runSelfTests())"`
+- 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）。
 
 ## Git 与发布
 

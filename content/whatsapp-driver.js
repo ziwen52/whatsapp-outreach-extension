@@ -1,6 +1,6 @@
 // WhatsApp Web 页面操作封装。只通过 selectors.js 定位元素。
 // 本文件在内容脚本里通过动态 import 加载；后台也会引用 buildSendUrl（顶层不能访问 DOM）。
-// 本阶段只做人工确认模式：填好内容后由用户按回车发送，这里不会自动点击发送。
+// 人工确认模式下由用户按回车发送；批次半自动 / 全自动模式下由后台指示调用 clickSend()。
 import { SELECTORS, query, queryAll, checkSelectors } from './selectors.js';
 
 export { checkSelectors };
@@ -8,12 +8,16 @@ export { checkSelectors };
 export const OPEN_TIMEOUT_MS = 30_000; // 页面加载完成后，等待对话打开的时间
 export const LOAD_TIMEOUT_MS = 60_000; // 等待 WhatsApp 页面本身加载完成的时间
 export const ACK_TIMEOUT_MS = 60_000; // 消息出现后，等待「已发出」对勾的时间
+export const APPEAR_TIMEOUT_MS = 20_000; // 自动点击发送后，等待消息出现在聊天记录里的时间
 
 export const REASON = Object.freeze({
   NOT_REGISTERED: '号码未注册 WhatsApp',
   TIMEOUT: '页面超时',
   NOT_LOGGED_IN: 'WhatsApp 未登录，请先在 WhatsApp 网页版扫码登录',
   FILL_FAILED: '无法把开场白填入输入框',
+  NO_SEND_BUTTON: '找不到发送按钮',
+  NOT_CONFIRMED: '点击发送后没有在聊天记录里看到这条消息',
+  ACK_TIMEOUT: '消息一直显示「发送中」，未能确认发出',
 });
 
 function abortError() {
@@ -53,15 +57,17 @@ export async function waitFor(selector, timeout = 10_000, { root = document, sig
   }
 }
 
-export function buildSendUrl(phone, text) {
-  return `https://web.whatsapp.com/send?phone=${encodeURIComponent(phone)}&text=${encodeURIComponent(text)}`;
+/** /send 链接；text 为空时只打开对话、不预填内容（用于核对是否已发过）。 */
+export function buildSendUrl(phone, text = '') {
+  const base = `https://web.whatsapp.com/send?phone=${encodeURIComponent(phone)}`;
+  return text ? `${base}&text=${encodeURIComponent(text)}` : base;
 }
 
 /**
  * 跳转到 /send 链接打开对话。会刷新整个页面，当前脚本随之结束。
  * 调用前，调用方（后台队列）必须已把任务状态存进 storage；页面重新加载后由 content.js 接着执行。
  */
-export function openChat(phone, text) {
+export function openChat(phone, text = '') {
   location.href = buildSendUrl(phone, text);
 }
 
@@ -177,13 +183,20 @@ async function closeDialog(dialog) {
 
 /**
  * 在用户按回车或点击发送后，确认聊天记录里出现了这条消息。
- * - 先等待一条新的「自己发出的消息」出现（不限时，用户可能在检查内容；可通过 signal 取消）；
+ * - 先等待一条新的「自己发出的消息」出现（appearTimeout，人工模式不限时；可通过 signal 取消）；
  * - 再等它出现「已发出」对勾；页面上既没有对勾也没有时钟时（选择器失效），2 秒后视为已发出；
  * - 一直显示时钟超过 ackTimeout 则抛错。
  * 返回 { text: 实际发出的文字, matched: 是否与预期开场白一致 }。
  */
-export async function detectSent({ expectedText = '', before = snapshotOutgoing(), signal, ackTimeout = ACK_TIMEOUT_MS } = {}) {
+export async function detectSent({
+  expectedText = '',
+  before = snapshotOutgoing(),
+  signal,
+  ackTimeout = ACK_TIMEOUT_MS,
+  appearTimeout = Infinity,
+} = {}) {
   let key = null;
+  const appearDeadline = Date.now() + appearTimeout;
   while (key === null) {
     const list = queryAll('outgoingMessage');
     for (let i = list.length - 1; i >= 0; i -= 1) {
@@ -193,7 +206,10 @@ export async function detectSent({ expectedText = '', before = snapshotOutgoing(
         break;
       }
     }
-    if (key === null) await sleep(500, signal);
+    if (key === null) {
+      if (Date.now() >= appearDeadline) throw new Error(REASON.NOT_CONFIRMED);
+      await sleep(500, signal);
+    }
   }
 
   const findMessage = () => queryAll('outgoingMessage').find((el) => messageKey(el) === key) || null;
@@ -215,7 +231,82 @@ export async function detectSent({ expectedText = '', before = snapshotOutgoing(
         if (Date.now() - unknownSince > 2000) return result(el);
       }
     }
-    if (Date.now() >= deadline) throw new Error('消息一直显示「发送中」，未能确认发出');
+    if (Date.now() >= deadline) throw new Error(REASON.ACK_TIMEOUT);
     await sleep(500, signal);
   }
+}
+
+/**
+ * 自动发送：点击发送按钮（等待最多 5 秒出现）。找不到按钮时抛出「找不到发送按钮」，
+ * 不会改用回车键等其他方式，保证「没找到按钮 = 一定没发出」，可以安全重试。
+ */
+export async function clickSend({ signal, timeout = 5000 } = {}) {
+  let button;
+  try {
+    button = await waitFor('sendButton', timeout, { signal });
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    throw new Error(REASON.NO_SEND_BUTTON);
+  }
+  (button.closest('button,[role="button"]') || button).click();
+}
+
+/** 去掉 WhatsApp 长消息折叠时末尾的省略号和「阅读更多」。 */
+function stripReadMore(s) {
+  return s.replace(/\s*(…|\.\.\.)?\s*(Read more|阅读更多|阅读全文|展开)?\s*$/i, '').trim();
+}
+
+function textMatches(actual, wants) {
+  if (!actual) return false;
+  const shown = stripReadMore(actual);
+  return wants.some((w) => actual === w || (shown.length >= 20 && w.startsWith(shown)));
+}
+
+/**
+ * 断点续发前的核对：打开对话（不预填），看聊天记录里是否已有这条消息。
+ * texts：可能发出过的内容（当时选中的开场白、所有模板渲染结果等）。
+ * 返回 { ok: true, found, text } 或 { ok: false, reason, fatal }。
+ */
+export async function checkAlreadySent(texts, { timeout = OPEN_TIMEOUT_MS, loadTimeout = LOAD_TIMEOUT_MS, signal } = {}) {
+  const loadDeadline = Date.now() + loadTimeout;
+  while (!query('appReady')) {
+    if (query('loginQr')) return { ok: false, fatal: true, reason: REASON.NOT_LOGGED_IN };
+    if (Date.now() >= loadDeadline) return { ok: false, reason: REASON.TIMEOUT };
+    await sleep(500, signal);
+  }
+
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const dialog = query('invalidNumberDialog');
+    if (dialog) {
+      await closeDialog(dialog);
+      return { ok: false, reason: REASON.NOT_REGISTERED };
+    }
+    if (query('composeBox')) break;
+    if (Date.now() >= deadline) return { ok: false, reason: REASON.TIMEOUT };
+    await sleep(300, signal);
+  }
+
+  // 等聊天记录加载稳定：消息数量 1.5 秒不变，最多等 6 秒。
+  let last = -1;
+  let stableSince = Date.now();
+  const settleDeadline = Date.now() + 6000;
+  while (Date.now() < settleDeadline) {
+    const n = queryAll('outgoingMessage').length;
+    if (n !== last) {
+      last = n;
+      stableSince = Date.now();
+    } else if (Date.now() - stableSince >= 1500) {
+      break;
+    }
+    await sleep(300, signal);
+  }
+
+  const wants = [...new Set(texts.map(normalizeText).filter(Boolean))];
+  const messages = queryAll('outgoingMessage');
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const raw = readRichText(query('messageText', messages[i]) || messages[i]).trim();
+    if (textMatches(normalizeText(raw), wants)) return { ok: true, found: true, text: raw };
+  }
+  return { ok: true, found: false };
 }

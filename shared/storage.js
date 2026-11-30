@@ -14,6 +14,16 @@ export const DEFAULT_SETTINGS = Object.freeze({
   dataSource: 'local',
   templates: '', // 开场白模板，多条之间用单独一行 --- 分隔
   defaultName: '', // {客户名} 为空时使用的默认称呼
+  sendMode: 'manual', // manual 人工确认 / batch 批次半自动 / auto 全自动
+  intervalMinSec: 45, // 每条间隔（秒），实际会再加 ±20% 随机抖动
+  intervalMaxSec: 90,
+  batchSize: 8, // 每批数量
+  batchRestMinMin: 10, // 批间休息（分钟，全自动模式）
+  batchRestMaxMin: 20,
+  dailyLimit: 40, // 每日上限
+  sessionLimit: 20, // 单次会话上限（每次点「开始」算一次会话）
+  windowStart: '09:00', // 允许发送的时间段
+  windowEnd: '20:00',
 });
 
 const LOCK_NAME = 'wa-outreach:storage-write';

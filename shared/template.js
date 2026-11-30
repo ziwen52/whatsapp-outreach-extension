@@ -44,6 +44,14 @@ export function chooseOpening(record, { templates = '', defaultName = '' } = {},
   return renderTemplate(picked, record, { defaultName }).trim();
 }
 
+/** 这条记录所有可能的开场白（用于断点续发时核对聊天记录里是否已经发过）。 */
+export function allOpenings(record, { templates = '', defaultName = '' } = {}) {
+  const own = String(record?.话术模板 ?? '').trim();
+  return splitTemplates(own || templates)
+    .map((t) => renderTemplate(t, record, { defaultName }).trim())
+    .filter(Boolean);
+}
+
 // ---- 自测 ----
 // 运行方式（在项目根目录）：
 //   node -e "import('./shared/template.js').then(m => m.runSelfTests())"

@@ -1,8 +1,8 @@
-// 后台 service worker（ES module）：打开侧边栏、转发消息给发送队列。
+// 后台 service worker（ES module）：打开侧边栏、转发消息给发送队列、响应闹钟。
 // 所有状态都在 storage 里，这里不保存任何内存状态，service worker 随时被回收也没关系。
 import { createLogger } from '../shared/logger.js';
 import * as queue from './queue.js';
-import './scheduler.js';
+import { ALARM_NEXT, ALARM_WATCHDOG } from './scheduler.js';
 
 const log = createLogger('后台');
 
@@ -23,14 +23,21 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   queue.onTabRemoved(tabId).catch((err) => log.error(err));
 });
 
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === ALARM_NEXT) queue.tick().catch((err) => log.error(err));
+  else if (alarm.name === ALARM_WATCHDOG) queue.onWatchdog().catch((err) => log.error(err));
+});
+
 const handlers = {
   // 侧边栏
   'run:getState': () => queue.getRunState(),
   'run:start': () => queue.start(),
+  'run:resume': () => queue.resume(),
   'run:skip': () => queue.skip(),
   'run:stop': () => queue.stop(),
   // WhatsApp 页面的内容脚本
   'content:ready': (msg, sender) => queue.onContentReady(sender.tab?.id, msg.url),
+  'content:checked': (msg, sender) => queue.onContentChecked(sender.tab?.id, msg),
   'content:opened': (msg, sender) => queue.onContentOpened(sender.tab?.id, msg),
   'content:sent': (msg, sender) => queue.onContentSent(sender.tab?.id, msg),
   'content:failed': (msg, sender) => queue.onContentFailed(sender.tab?.id, msg),
