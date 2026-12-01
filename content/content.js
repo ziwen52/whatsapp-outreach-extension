@@ -7,6 +7,7 @@
 //   后台回复 action：'click' 自动发送（批次半自动 / 全自动），'wait' 等用户按回车（人工确认）
 //   → 确认发出后 content:sent；失败 content:failed（possiblySent 表示可能已经发出）
 // 所有回报都可能带 driverError（wa-js 驱动自身出错，后台据此决定是否自动切回 DOM）。
+// 另外：监听对方发来的新消息 → content:incoming（回复识别、自动回复）；按后台指示发送自动回复（wa:reply）。
 (() => {
   if (window.__waOutreachLoaded) return;
   window.__waOutreachLoaded = true;
@@ -35,7 +36,7 @@
     controller = null;
   }
 
-  /** wa-js：开始监听连接状态（封禁检测），只做一次。 */
+  /** wa-js：开始监听连接状态（封禁检测）和所有对话的新消息，只做一次。 */
   async function watchStreamMode() {
     if (streamWatch) return streamWatch;
     streamWatch = (async () => {
@@ -45,10 +46,41 @@
       if (!res.ok) {
         streamWatch = null;
         await send({ type: 'content:driverInitFailed', reason: res.reason });
+        return res;
       }
+      wajs.onIncomingMessage((m) => send({ type: 'content:incoming', driver: 'wajs', ...m }));
       return res;
     })();
     return streamWatch;
+  }
+
+  /** DOM：只能监听当前打开的对话，另外报告聊天列表的未读对话数量。 */
+  let domWatching = false;
+  async function watchDomIncoming() {
+    if (domWatching) return;
+    domWatching = true;
+    const dom = await loadDriver('dom');
+    dom.onIncomingMessage((m) => send({ type: 'content:incoming', driver: 'dom', ...m }));
+    dom.onUnreadChange((count) => send({ type: 'content:domUnread', count }));
+  }
+
+  /** 发送一条自动回复，返回 { ok, text } 或 { ok: false, error, possiblySent }。 */
+  async function sendReply({ phone, chatId, text, driver }) {
+    try {
+      let sent;
+      if (driver === 'wajs') {
+        const wajs = await loadDriver('wajs');
+        const init = await wajs.init();
+        if (!init.ok) return { ok: false, error: init.reason, possiblySent: false };
+        sent = await wajs.sendText(phone, text, { chatId });
+      } else {
+        const dom = await loadDriver('dom');
+        sent = await dom.replyInOpenChat(phone, text);
+      }
+      return { ok: true, text: sent.text };
+    } catch (err) {
+      return { ok: false, error: err.message, possiblySent: Boolean(err.possiblySent) };
+    }
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -63,6 +95,9 @@
         sendResponse({ ok: true });
         runTask(msg.task);
         return false;
+      case 'wa:reply':
+        sendReply(msg).then(sendResponse);
+        return true;
       case 'wa:cancel':
         cancelCurrent();
         sendResponse({ ok: true });
@@ -207,6 +242,7 @@
     const res = await send({ type: 'content:ready', url: initialUrl });
     if (!res?.ok) return;
     if (res.driver === 'wajs') watchStreamMode();
+    else watchDomIncoming();
     if (!res.task) return;
     if (res.navigate) {
       const dom = await loadDriver('dom');

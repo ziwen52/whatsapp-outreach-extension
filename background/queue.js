@@ -72,6 +72,9 @@ const DEFAULT_RUN_STATE = Object.freeze({
 
 const serial = (fn) => withLock(QUEUE_LOCK, fn);
 
+/** 在队列锁内执行 fn（自动回复用 DOM 驱动发送时，避免和发送队列同时操作页面）。 */
+export const runExclusive = serial;
+
 // ---------- 小工具 ----------
 
 function pad(n) {

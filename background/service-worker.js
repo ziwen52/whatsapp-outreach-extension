@@ -4,6 +4,7 @@ import { createLogger } from '../shared/logger.js';
 import * as queue from './queue.js';
 import { ALARM_NEXT, ALARM_WATCHDOG } from './scheduler.js';
 import { injectWajs } from './injector.js';
+import * as autoreply from './autoreply.js';
 import { getSettings } from '../shared/storage.js';
 
 const log = createLogger('后台');
@@ -28,6 +29,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM_NEXT) queue.tick().catch((err) => log.error(err));
   else if (alarm.name === ALARM_WATCHDOG) queue.onWatchdog().catch((err) => log.error(err));
+  else if (alarm.name === autoreply.ALARM_AUTOREPLY) autoreply.processDue().catch((err) => log.error(err));
 });
 
 const handlers = {
@@ -39,6 +41,8 @@ const handlers = {
   'run:stop': () => queue.stop(),
   'run:clearBlock': () => queue.clearBlock(),
   'run:dismissNotice': () => queue.dismissDriverNotice(),
+  'autoreply:getState': () => autoreply.getAutoReplyState(),
+  'autoreply:setEnabled': (msg) => autoreply.setEnabled(msg.enabled),
   // WhatsApp 页面的内容脚本
   'content:ready': async (msg, sender) => {
     const res = await queue.onContentReady(sender.tab?.id, msg.url);
@@ -47,7 +51,13 @@ const handlers = {
   },
   'content:injectWajs': (msg, sender) => injectWajs(sender.tab?.id),
   'content:driverInitFailed': (msg, sender) => queue.onDriverInitFailed(sender.tab?.id, msg),
-  'content:streamMode': (msg, sender) => queue.onStreamMode(sender.tab?.id, msg),
+  'content:streamMode': async (msg, sender) => {
+    await queue.onStreamMode(sender.tab?.id, msg);
+    if ((await queue.getRunState()).blocked) await autoreply.clearPending('账号状态异常，已停止自动回复');
+    return {};
+  },
+  'content:incoming': (msg, sender) => autoreply.onIncoming(sender.tab?.id, msg),
+  'content:domUnread': (msg, sender) => autoreply.onDomUnread(sender.tab?.id, msg),
   'content:checked': (msg, sender) => queue.onContentChecked(sender.tab?.id, msg),
   'content:opened': (msg, sender) => queue.onContentOpened(sender.tab?.id, msg),
   'content:sent': (msg, sender) => queue.onContentSent(sender.tab?.id, msg),

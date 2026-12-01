@@ -28,6 +28,8 @@ const WAIT_TEXT = {
 };
 
 let lastState = null;
+let lastSettings = null;
+let lastAutoReply = null;
 
 async function call(type) {
   const res = await chrome.runtime.sendMessage({ type });
@@ -39,6 +41,8 @@ async function call(type) {
 
 async function refreshSettings() {
   const s = await getSettings();
+  lastSettings = s;
+  renderAutoReply();
   $('driverHint').textContent = s.sendDriver === 'wajs' ? '发送驱动：wa-js（试验）' : '发送驱动：DOM';
   for (const input of document.querySelectorAll('input[name="sendMode"]')) input.checked = input.value === s.sendMode;
   $('modeHint').textContent = MODE_HINT[s.sendMode] || '';
@@ -115,6 +119,7 @@ function renderRecent(list) {
 
 function renderState(state) {
   lastState = state;
+  renderAutoReply();
   $('blockedBanner').hidden = !state.blocked;
   $('blockedText').textContent = state.blocked
     ? `${state.blocked.at} 检测到连接状态 ${state.blocked.mode}，WhatsApp 可能已封禁或限制此账号。请先在手机上确认账号状态。解除提示前不能开始发送。`
@@ -170,6 +175,64 @@ async function runAction(type, button) {
     await refreshState();
   }
 }
+
+// ---------- 自动回复 ----------
+
+function renderAutoReply() {
+  const s = lastSettings;
+  const ar = lastAutoReply;
+  if (!s) return;
+  const on = Boolean(s.autoReplyEnabled);
+  const blocked = Boolean(lastState?.blocked);
+  $('autoReplySwitch').checked = on && !blocked;
+  $('autoReplySwitch').disabled = blocked;
+  $('autoReplyState').textContent = blocked ? '已停止（账号异常）' : on ? '已开启' : '已关闭';
+  const rules = (s.replyRules || []).filter((r) => r.enabled).length;
+  const hourCount = ar?.sentLog?.filter((t) => t > Date.now() - 3600_000).length ?? 0;
+  const pending = ar?.pending?.length ?? 0;
+  $('autoReplyInfo').textContent =
+    `启用规则 ${rules} 条${s.fallbackReplyEnabled ? ' + 兜底话术' : ''} · 近一小时 ${hourCount} / ${s.autoReplyHourlyLimit} 条` +
+    (pending ? ` · 待回复 ${pending} 条` : '') +
+    (s.autoReplyOnlyKnown ? ' · 仅回复数据表里的号码' : '');
+  const dom = s.sendDriver !== 'wajs';
+  $('domReplyHint').hidden = !(on && dom);
+  $('domReplyHint').textContent =
+    `当前是 DOM 驱动：只能识别和回复当前打开的对话${ar?.domUnread ? `（聊天列表还有 ${ar.domUnread} 个未读对话）` : ''}。建议在设置里切到 wa-js 驱动，才能收到所有对话的新消息。`;
+  const ul = $('autoReplyRecent');
+  ul.replaceChildren();
+  for (const item of (ar?.recent || []).slice(0, 5)) {
+    const li = document.createElement('li');
+    li.textContent = `${item.at.slice(11, 19)}  ${item.result}  ${item.name ? `${item.name} ` : ''}${item.phone}${item.detail ? `：${item.detail}` : ''}`;
+    li.className = item.result === '已自动回复' ? 'ok' : item.result === '回复失败' ? 'bad' : 'skip';
+    ul.append(li);
+  }
+}
+
+async function refreshAutoReply() {
+  try {
+    lastAutoReply = await call('autoreply:getState');
+    renderAutoReply();
+  } catch (err) {
+    log.error(err);
+  }
+}
+
+$('autoReplySwitch').addEventListener('change', async (e) => {
+  const enabled = e.target.checked;
+  if (enabled && !(lastSettings?.replyRules || []).some((r) => r.enabled) && !lastSettings?.fallbackReplyEnabled) {
+    e.target.checked = false;
+    $('autoReplyInfo').textContent = '话术库还是空的，请先在设置里添加话术规则。';
+    return;
+  }
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'autoreply:setEnabled', enabled });
+    if (!res?.ok) throw new Error(res?.error || '后台没有响应');
+  } catch (err) {
+    $('autoReplyInfo').textContent = `操作失败：${err.message}`;
+  }
+  await refreshSettings();
+  await refreshAutoReply();
+});
 
 // ---------- 其他 ----------
 
@@ -259,6 +322,8 @@ $('btnCheck').addEventListener('click', () => checkPage().catch((err) => log.err
 ds.onChange(refreshCount);
 onKeyChanged(KEYS.RUN_STATE, refreshState);
 onKeyChanged(KEYS.SETTINGS, refreshSettings);
+onKeyChanged(KEYS.AUTOREPLY_STATE, refreshAutoReply);
+refreshAutoReply();
 setInterval(renderNext, 1000);
 refreshSettings();
 refreshCount();

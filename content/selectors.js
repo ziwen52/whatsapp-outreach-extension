@@ -62,6 +62,15 @@ export const SELECTORS = {
     situational: true,
     candidates: ['#main div[data-id^="false_"]', '#main div.message-in', '#main [class*="message-in"]'],
   },
+  unreadBadge: {
+    desc: '聊天列表的未读标记',
+    situational: true,
+    candidates: [
+      '#pane-side span[aria-label*="unread message"]',
+      '#pane-side span[aria-label*="未读"]',
+      '#pane-side [data-testid="icon-unread-count"]',
+    ],
+  },
   messageText: {
     desc: '消息文字',
     situational: true,

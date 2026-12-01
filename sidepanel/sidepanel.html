@@ -13,6 +13,17 @@
     <p id="blockedText"></p>
     <button id="btnClearBlock" type="button">我已确认账号恢复正常，解除提示</button>
   </section>
+  <section class="autoreply card">
+    <label class="switch">
+      <input id="autoReplySwitch" type="checkbox">
+      <span class="slider"></span>
+      <span class="switch-label">自动回复 <strong id="autoReplyState">已关闭</strong></span>
+    </label>
+    <div id="autoReplyInfo" class="hint"></div>
+    <p id="domReplyHint" class="banner warn small" hidden></p>
+    <ul id="autoReplyRecent" class="recent"></ul>
+  </section>
+
   <section id="driverNotice" class="banner warn" hidden>
     <p id="driverNoticeText"></p>
     <button id="btnDismissNotice" type="button" class="link">知道了</button>

@@ -48,6 +48,11 @@
     - wa-js 初始化失败或连续出错 3 次自动切回 DOM 并提示（`run_state.driverNotice`）。
     - 选用 wa-js 时监听 `conn.stream_mode_changed`：出现 `TOS_BLOCK` / `SMB_TOS_BLOCK` 立即停止所有发送，记录 `run_state.blocked`，用户解除前不能开始。以后的自动回复等功能也必须检查 `blocked`。
     - 队列、节奏、回写逻辑与驱动无关；任务带 `driver` 字段（开始时按设置决定）。
+12. **回复识别与自动回复**（`background/autoreply.js`，话术匹配在 `shared/replies.js`）：
+    - 新消息来自驱动的 `onIncomingMessage`（wa-js：`WPP.on('chat.new_message')`，所有对话；DOM：MutationObserver，只有当前打开的对话，另报告聊天列表未读数）。只处理对方发来的单聊消息，忽略自己发的、群聊、广播、状态、频道。
+    - 回复识别不受开关影响：数据表里这个号码的记录改「已回复」并写「最后回复时间」（「发送中」的只写时间）。
+    - 自动回复总开关在侧边栏最上方，默认关闭；状态在 `autoreply_state` 键。同一客户同一规则只回复一次（排队时先占位）；回复前随机等 20~60 秒（alarms）；每小时上限；默认只回复数据表里的号码；`run_state.blocked` 时不回复并清空待回复。
+    - DOM 驱动只能回复当前打开且属于该客户的对话，且要在队列锁内、队列没有当前任务时发送；输入框里有草稿时不发。
 
 ## 数据表列名（固定）
 
@@ -71,14 +76,14 @@
 
 ```
 manifest.json
-background/   service-worker.js, queue.js, scheduler.js, injector.js（注入 wa-js）
+background/   service-worker.js, queue.js, scheduler.js, injector.js（注入 wa-js）, autoreply.js（回复识别与自动回复）
 datasource/   index.js, local.js（以后加 feishu-sheet.js）
 data/         data.html, data.js, data.css（数据表页面）
 content/      selectors.js, content.js
 content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
 sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css
 options/      options.html, options.js
-shared/       phone.js, template.js, csv.js, storage.js, logger.js
+shared/       phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）
 vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS）
 ```
 
@@ -96,6 +101,7 @@ vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PA
   - `node -e "import('./shared/csv.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/template.js').then(m => m.runSelfTests())"`
   - `node -e "import('./background/scheduler.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/replies.js').then(m => m.runSelfTests())"`
 - 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）；同时更新 `vendor/README.md`（版本、来源、校验值）和 `THIRD_PARTY_NOTICES.md`（许可证）。
 
 ## Git 与发布

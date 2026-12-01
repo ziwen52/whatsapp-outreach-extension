@@ -48,6 +48,17 @@ button.link:hover { color: #1f2328; text-decoration: underline; }
 .report .ok { color: var(--primary); }
 .report .bad { color: var(--danger); }
 .report .na { color: var(--muted); }
+.autoreply { display: flex; flex-direction: column; gap: 6px; }
+.switch { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 16px; }
+.switch input { display: none; }
+.slider { width: 44px; height: 24px; border-radius: 12px; background: #c9ced6; position: relative; flex: none; transition: background .15s; }
+.slider::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: left .15s; }
+.switch input:checked + .slider { background: var(--primary); }
+.switch input:checked + .slider::after { left: 23px; }
+.switch input:disabled + .slider { opacity: .5; }
+.switch-label strong { color: var(--muted); }
+.switch input:checked ~ .switch-label strong { color: var(--primary); }
+.banner.small { padding: 6px 10px; font-size: 12px; margin: 0; }
 .banner { border-radius: 8px; padding: 10px 14px; }
 .banner p { margin: 6px 0; white-space: pre-wrap; }
 .banner.danger { background: #fdecea; border: 2px solid var(--danger); color: #8e1d12; }

@@ -1,12 +1,80 @@
-// 设置页：数据源、发送驱动、开场白模板、默认称呼、发送节奏。
+// 设置页：数据源、发送驱动、开场白模板、默认称呼、自动回复话术库、发送节奏。
 import { DATA_SOURCE_OPTIONS } from '../datasource/index.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
 import { splitTemplates } from '../shared/template.js';
+import { parseRulesText, newRuleId, splitKeywords } from '../shared/replies.js';
 
 const $ = (id) => document.getElementById(id);
 const container = $('dataSourceOptions');
 const templatesEl = $('templates');
 const defaultNameEl = $('defaultName');
+
+// ---------- 话术库 ----------
+
+const rulesBody = $('rulesBody');
+
+function addRuleRow(rule) {
+  const tr = document.createElement('tr');
+  tr.dataset.id = rule.id || newRuleId();
+  const tdOn = document.createElement('td');
+  const on = document.createElement('input');
+  on.type = 'checkbox';
+  on.className = 'rule-enabled';
+  on.checked = rule.enabled !== false;
+  tdOn.append(on);
+  const tdKw = document.createElement('td');
+  const kw = document.createElement('input');
+  kw.type = 'text';
+  kw.className = 'rule-keywords';
+  kw.placeholder = '价格, price';
+  kw.value = rule.keywords || '';
+  tdKw.append(kw);
+  const tdReply = document.createElement('td');
+  const reply = document.createElement('textarea');
+  reply.className = 'rule-reply';
+  reply.placeholder = '回复内容';
+  reply.value = rule.reply || '';
+  tdReply.append(reply);
+  const tdDel = document.createElement('td');
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'remove';
+  del.textContent = '删除';
+  del.addEventListener('click', () => {
+    tr.remove();
+    updateRulesEmpty();
+  });
+  tdDel.append(del);
+  tr.append(tdOn, tdKw, tdReply, tdDel);
+  rulesBody.append(tr);
+  updateRulesEmpty();
+  return tr;
+}
+
+function updateRulesEmpty() {
+  $('rulesEmpty').hidden = rulesBody.children.length > 0;
+}
+
+/** 读取话术库；关键词和回复都为空的行忽略，只填了一半的报错。 */
+function readRules() {
+  const rules = [];
+  for (const tr of rulesBody.querySelectorAll('tr')) {
+    const keywords = tr.querySelector('.rule-keywords').value.trim();
+    const reply = tr.querySelector('.rule-reply').value.trim();
+    if (!keywords && !reply) continue;
+    if (!splitKeywords(keywords).length || !reply) return { error: '话术库里有规则缺少关键词或回复内容。' };
+    rules.push({ id: tr.dataset.id, keywords, reply, enabled: tr.querySelector('.rule-enabled').checked });
+  }
+  return { rules };
+}
+
+$('btnAddRule').addEventListener('click', () => addRuleRow({ enabled: true }).querySelector('.rule-keywords').focus());
+$('btnImport').addEventListener('click', () => {
+  const { rules, errors } = parseRulesText($('importText').value);
+  rules.forEach(addRuleRow);
+  $('importMsg').textContent = `已导入 ${rules.length} 条，记得点「保存」。${errors.length ? ` ${errors.join('；')}` : ''}`;
+  if (rules.length) $('importText').value = '';
+});
 
 const NUMBER_FIELDS = ['intervalMinSec', 'intervalMaxSec', 'batchSize', 'batchRestMinMin', 'batchRestMaxMin', 'dailyLimit', 'sessionLimit'];
 const TIME_FIELDS = ['windowStart', 'windowEnd'];
@@ -53,6 +121,12 @@ async function init() {
   templatesEl.value = settings.templates;
   defaultNameEl.value = settings.defaultName;
   for (const key of [...NUMBER_FIELDS, ...TIME_FIELDS]) $(key).value = settings[key];
+  (settings.replyRules || []).forEach(addRuleRow);
+  updateRulesEmpty();
+  $('fallbackReplyEnabled').checked = Boolean(settings.fallbackReplyEnabled);
+  $('fallbackReplyText').value = settings.fallbackReplyText || '';
+  $('autoReplyHourlyLimit').value = settings.autoReplyHourlyLimit;
+  $('autoReplyOnlyKnown').checked = Boolean(settings.autoReplyOnlyKnown);
   updateCount();
 }
 
@@ -60,9 +134,17 @@ templatesEl.addEventListener('input', updateCount);
 
 $('btnSave').addEventListener('click', async () => {
   const pacing = readPacing();
-  $('pacingError').hidden = !pacing.error;
-  $('pacingError').textContent = pacing.error || '';
-  if (pacing.error) return;
+  const rules = readRules();
+  const hourly = Math.floor(Number($('autoReplyHourlyLimit').value));
+  const fallbackOn = $('fallbackReplyEnabled').checked;
+  const error =
+    pacing.error ||
+    rules.error ||
+    (!(hourly >= 1) ? '每小时自动回复上限至少为 1。' : '') ||
+    (fallbackOn && !$('fallbackReplyText').value.trim() ? '开启兜底话术时请填写内容。' : '');
+  $('pacingError').hidden = !error;
+  $('pacingError').textContent = error || '';
+  if (error) return;
   const checked = container.querySelector('input[name="dataSource"]:checked');
   const driver = document.querySelector('input[name="sendDriver"]:checked');
   await saveSettings({
@@ -71,6 +153,11 @@ $('btnSave').addEventListener('click', async () => {
     templates: templatesEl.value,
     defaultName: defaultNameEl.value.trim(),
     ...pacing.values,
+    replyRules: rules.rules,
+    fallbackReplyEnabled: fallbackOn,
+    fallbackReplyText: $('fallbackReplyText').value.trim(),
+    autoReplyHourlyLimit: hourly,
+    autoReplyOnlyKnown: $('autoReplyOnlyKnown').checked,
   });
   $('savedMsg').hidden = false;
   setTimeout(() => ($('savedMsg').hidden = true), 1500);

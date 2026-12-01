@@ -128,10 +128,10 @@ export async function checkNumber(phone) {
   }
 }
 
-/** 直接发送并等到「已发出」。失败抛出 DriverError。 */
-export async function sendText(phone, text, { signal } = {}) {
+/** 直接发送并等到「已发出」。chatId：可选，直接发到这个对话（自动回复用）。失败抛出 DriverError。 */
+export async function sendText(phone, text, { signal, chatId } = {}) {
   try {
-    const res = await call('sendText', { phone, text }, { timeout: 120_000, signal });
+    const res = await call('sendText', { phone, text, chatId }, { timeout: 120_000, signal });
     return { text: res.text ?? text, matched: true };
   } catch (err) {
     if (err?.name === 'AbortError') throw err;

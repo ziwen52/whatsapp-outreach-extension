@@ -21,6 +21,20 @@
     .grid input { font: inherit; width: 72px; padding: 4px 6px; border: 1px solid #d9dde3; border-radius: 6px; }
     .grid input[type="time"] { width: 110px; }
     .error { color: #c0392b; margin: 8px 0 0; }
+    h3 { font-size: 14px; margin: 16px 0 6px; }
+    table.rules { width: 100%; border-collapse: collapse; margin: 8px 0; }
+    table.rules th { text-align: left; font-weight: 600; color: #6b7280; padding: 4px; }
+    table.rules td { padding: 4px; vertical-align: top; }
+    table.rules td:first-child { width: 40px; text-align: center; padding-top: 10px; }
+    table.rules td:nth-child(2) { width: 30%; }
+    table.rules td:last-child { width: 48px; }
+    table.rules input[type="text"], table.rules textarea { max-width: none; min-height: 0; width: 100%; }
+    table.rules textarea { height: 56px; }
+    button.secondary { background: #fff; color: #128c7e; margin-top: 0; }
+    button.remove { background: #fff; color: #c0392b; border-color: #e8b4ae; padding: 4px 8px; margin: 0; }
+    details.import { margin: 12px 0; }
+    details.import textarea { min-height: 100px; }
+    #fallbackReplyText { min-height: 60px; }
   </style>
 </head>
 <body>
@@ -58,6 +72,40 @@
   </fieldset>
 
   <fieldset>
+    <legend>自动回复话术库</legend>
+    <p class="hint">
+      自动回复的总开关在侧边栏最上方（默认关闭）。每条规则：关键词（多个用逗号分隔，不区分大小写，消息里包含任意一个即命中）+ 回复内容 + 开关。<br>
+      从上到下匹配，命中第一条启用的规则；同一客户的同一条规则只自动回复一次；回复前随机等待 20~60 秒。
+    </p>
+    <table class="rules">
+      <thead><tr><th>启用</th><th>关键词</th><th>回复内容</th><th></th></tr></thead>
+      <tbody id="rulesBody"></tbody>
+    </table>
+    <p id="rulesEmpty" class="hint">还没有话术规则。</p>
+    <button id="btnAddRule" type="button" class="secondary">＋ 添加一条</button>
+
+    <details class="import">
+      <summary>批量导入</summary>
+      <p class="hint">每行一条：<code>关键词1,关键词2 → 回复内容</code>（箭头也可以写成 <code>-&gt;</code>）。回复内容里写 <code>\n</code> 表示换行。导入的规则追加到列表末尾。</p>
+      <textarea id="importText" rows="6" spellcheck="false" placeholder="price, 价格, 报价 → Our price list: ...&#10;sample, 样品 → We can send samples ..."></textarea>
+      <button id="btnImport" type="button" class="secondary">导入</button>
+      <span id="importMsg" class="hint"></span>
+    </details>
+
+    <h3>兜底话术（可选）</h3>
+    <label><input id="fallbackReplyEnabled" type="checkbox"> 客户第一次回复、且没有命中任何规则时，自动回复下面这段话</label>
+    <textarea id="fallbackReplyText" rows="3" placeholder="例如：Thanks for your reply! I'll get back to you shortly."></textarea>
+
+    <h3>限制</h3>
+    <div class="grid">
+      <span>每小时上限</span>
+      <span><input id="autoReplyHourlyLimit" type="number" min="1" step="1"> 条自动回复</span>
+    </div>
+    <label><input id="autoReplyOnlyKnown" type="checkbox"> 只对数据表里有记录的号码自动回复（推荐）</label>
+    <p class="hint">不论是否开启自动回复，收到客户消息后都会把数据表里这个号码的状态改为「已回复」，并写入「最后回复时间」。</p>
+  </fieldset>
+
+  <fieldset>
     <legend>发送节奏</legend>
     <div class="grid">
       <span>每条间隔</span>
@@ -78,9 +126,9 @@
       达到每日上限或单次会话上限会停止；每日计数第二天自动清零。不在时间段内会等到下一个时间段开始。开始和结束相同表示全天。<br>
       连续失败 3 次会自动暂停。
     </p>
-    <p id="pacingError" class="error" hidden></p>
   </fieldset>
 
+  <p id="pacingError" class="error" hidden></p>
   <button id="btnSave" type="button">保存</button><span id="savedMsg" hidden>已保存</span>
   <script type="module" src="options.js"></script>
 </body>

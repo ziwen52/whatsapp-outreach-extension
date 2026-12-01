@@ -8,6 +8,7 @@ export const KEYS = Object.freeze({
   SETTINGS: 'settings',
   LOCAL_RECORDS: 'ds_local_records',
   RUN_STATE: 'run_state',
+  AUTOREPLY_STATE: 'autoreply_state',
 });
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -23,6 +24,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
   batchRestMaxMin: 20,
   dailyLimit: 40, // 每日上限
   sessionLimit: 20, // 单次会话上限（每次点「开始」算一次会话）
+  autoReplyEnabled: false, // 自动回复总开关（侧边栏），默认关闭
+  autoReplyOnlyKnown: true, // 只对数据表里有记录的号码自动回复
+  autoReplyHourlyLimit: 10, // 每小时自动回复条数上限
+  replyRules: [], // 话术库：[{ id, keywords: '价格, price', reply, enabled }]
+  fallbackReplyEnabled: false, // 客户首次回复、没命中规则时的兜底话术
+  fallbackReplyText: '',
   windowStart: '09:00', // 允许发送的时间段
   windowEnd: '20:00',
 });

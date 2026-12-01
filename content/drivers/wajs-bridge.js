@@ -74,10 +74,10 @@
       console.warn('[建联助手:wa-js] 监听连接状态失败', err);
     }
     try {
+      // 已对照 4.8.5 核对：事件名是 WPP.on('chat.new_message')（没有 WPP.chat.on）。
       w.on('chat.new_message', (msg) => {
-        if (!forwardIncoming || !msg || msg.id?.fromMe) return;
-        const chatId = idString(msg.id?.remote) || idString(msg.from);
-        emit('incoming', { chatId, phone: chatId.split('@')[0], text: String(msg.body ?? ''), at: Date.now() });
+        if (!forwardIncoming || !msg || msg.id?.fromMe) return; // 只处理对方发来的
+        forwardIncomingMessage(msg).catch((err) => console.warn('[建联助手:wa-js] 处理新消息失败', err));
       });
     } catch (err) {
       console.warn('[建联助手:wa-js] 监听新消息失败', err);
@@ -91,6 +91,30 @@
       clearInterval(readyTimer);
     }
   }, 1000);
+
+  /** 群聊、广播、状态、频道的消息不处理。 */
+  function isPersonalChat(chatId) {
+    return /@(c\.us|lid)$/.test(chatId);
+  }
+
+  /** 对话 ID → 手机号。@lid 对话（隐藏号码）用 WPP.contact.getPnLidEntry 查对应号码，查不到返回空。 */
+  async function phoneOf(chatId) {
+    if (chatId.endsWith('@c.us')) return chatId.split('@')[0];
+    try {
+      const entry = await WPP().contact.getPnLidEntry?.(chatId);
+      const pn = idString(entry?.phoneNumber);
+      return pn ? pn.split('@')[0] : '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function forwardIncomingMessage(msg) {
+    const chatId = idString(msg.id?.remote) || idString(msg.from);
+    if (!isPersonalChat(chatId)) return;
+    const text = String(msg.body ?? msg.caption ?? '') || (msg.type ? `[${msg.type}]` : '');
+    emit('incoming', { id: idString(msg.id), chatId, phone: await phoneOf(chatId), text, at: Date.now() });
+  }
 
   // ---------- 号码 → 对话 ID ----------
 
@@ -161,8 +185,9 @@
       return target.exists ? 'registered' : 'not_registered';
     },
 
-    async sendText({ phone, text }) {
-      const target = await resolveTarget(phone);
+    async sendText({ phone, text, chatId }) {
+      // chatId：回复时直接用收到消息的对话 ID（@lid 对话没有号码也能回复）。
+      const target = chatId ? { exists: true, id: chatId, ids: [chatId] } : await resolveTarget(phone);
       if (!target.exists) throw fail(MSG.NOT_REGISTERED, { code: 'NOT_REGISTERED' });
       let result;
       try {

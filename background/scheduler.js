@@ -15,6 +15,13 @@ export async function scheduleNext(at, shortFire) {
   if (shortFire && delay < SHORT_DELAY_MS) setTimeout(shortFire, Math.max(0, delay));
 }
 
+/** 通用：在 at 设置名为 name 的闹钟；等待较短时额外用 setTimeout 触发 shortFire（处理函数必须可重复调用）。 */
+export async function scheduleAlarm(name, at, shortFire) {
+  await chrome.alarms.create(name, { when: Math.max(at, Date.now() + 1000) });
+  const delay = at - Date.now();
+  if (shortFire && delay < SHORT_DELAY_MS) setTimeout(shortFire, Math.max(0, delay));
+}
+
 export function cancelNext() {
   return chrome.alarms.clear(ALARM_NEXT);
 }

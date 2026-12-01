@@ -301,24 +301,85 @@ export async function sendText(phone, text, { signal, before } = {}) {
   }
 }
 
+/** 从消息行的 data-id（形如 false_8613800138000@c.us_3EB0…）取出对话 ID。 */
+export function chatIdOfMessage(el) {
+  const id = el.closest('[data-id]')?.getAttribute('data-id') || '';
+  const m = /^(?:true|false)_(.+?@(?:c\.us|lid|g\.us|broadcast|newsletter))_/.exec(id);
+  return m ? m[1] : '';
+}
+
+function phoneOfChat(chatId) {
+  return chatId.endsWith('@c.us') ? chatId.split('@')[0] : '';
+}
+
+/** 用 MutationObserver 监听页面变化，回调做了 300 毫秒防抖。返回取消监听的函数。 */
+function observePage(onChange) {
+  let timer = null;
+  const observer = new MutationObserver(() => {
+    clearTimeout(timer);
+    timer = setTimeout(onChange, 300);
+  });
+  const start = () => observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  if (document.body) start();
+  else document.addEventListener('DOMContentLoaded', start, { once: true });
+  return () => {
+    clearTimeout(timer);
+    observer.disconnect();
+  };
+}
+
 /**
- * 收到新消息时回调。DOM 方式只能看到当前打开的对话：每 2 秒检查一次新出现的对方消息。
- * 返回取消订阅的函数。
+ * 收到新消息时回调。DOM 方式只能看到当前打开的对话（用 MutationObserver 监听）。
+ * 号码从消息的 data-id 里取（@lid 对话取不到号码，phone 为空）。只回调对方发来的消息。
  */
 export function onIncomingMessage(callback) {
   const seen = new Set(queryAll('incomingMessage').map(messageKey));
-  const timer = setInterval(() => {
+  return observePage(() => {
     for (const el of queryAll('incomingMessage')) {
       const key = messageKey(el);
       if (seen.has(key)) continue;
       seen.add(key);
+      const chatId = chatIdOfMessage(el);
+      if (chatId && !/@(c\.us|lid)$/.test(chatId)) continue; // 群聊等不处理
       const text = readRichText(query('messageText', el) || el).trim();
       try {
-        callback({ phone: '', chatId: '', text, at: Date.now() });
+        callback({ id: typeof key === 'string' ? key : '', chatId, phone: phoneOfChat(chatId), text, at: Date.now() });
       } catch (err) {
         console.warn('[建联助手:DOM 驱动] 新消息回调出错', err);
       }
     }
-  }, 2000);
-  return () => clearInterval(timer);
+  });
+}
+
+/** 聊天列表里有未读标记的对话数量变化时回调（DOM 方式看不到其他对话的内容，只能提示）。 */
+export function onUnreadChange(callback) {
+  let last = -1;
+  return observePage(() => {
+    const n = queryAll('unreadBadge').length;
+    if (n === last) return;
+    last = n;
+    callback(n);
+  });
+}
+
+/** 当前打开的对话是不是这个号码（看对话里消息的 data-id）。 */
+export function isChatOpenFor(phone) {
+  if (!query('composeBox')) return false;
+  const rows = [...queryAll('outgoingMessage'), ...queryAll('incomingMessage')];
+  return rows.some((el) => phoneOfChat(chatIdOfMessage(el)) === phone);
+}
+
+/**
+ * 自动回复：只能回复当前打开的对话。把内容写进输入框，点击发送并确认。
+ * 当前打开的不是这个客户时抛错（不会发出）。
+ */
+export async function replyInOpenChat(phone, text, { signal } = {}) {
+  if (!isChatOpenFor(phone)) throw new DriverError('当前打开的不是该客户的对话（DOM 驱动只能回复当前对话）');
+  const box = query('composeBox');
+  if (normalizeText(readRichText(box))) throw new DriverError('输入框里已有未发送的内容，为避免误发没有自动回复');
+  const before = snapshotOutgoing();
+  insertText(box, text);
+  await sleep(300, signal);
+  if (!composeHasText(box, text)) throw new DriverError(REASON.FILL_FAILED);
+  return sendText(phone, text, { signal, before });
 }
