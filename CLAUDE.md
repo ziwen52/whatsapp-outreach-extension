@@ -64,6 +64,7 @@
     - 凭证（App ID / App Secret）只存在 `chrome.storage.local` 的设置里；令牌存在 `feishu_token`（含过期时间），剩余不到 30 分钟自动重新获取，令牌无效时重新获取并重试一次。凭证和令牌**绝不写日志**。
     - 表头按列名定位，不写死列号；记录 id 是「行号:手机号」。写入前核对该行手机号，不符就按手机号重新定位，找不到或多行同号时拒绝写入，绝不写错行。
     - 写入用锁 `wa-outreach:feishu-write` 串行，可重试的错误重试 3 次；追加前按手机号去重，保证重试不会重复追加。
+    - 支持 `/sheets/` 和 `/wiki/` 两种链接；`/wiki/` 链接的 token 是知识库节点 token，先用 `GET /open-apis/wiki/v2/spaces/get_node` 换成 `obj_token`（缓存在 `feishu_wiki`），需要应用开通 `wiki:node:read` 或 `wiki:wiki:readonly`。
     - 插件里不删除飞书表格的行。错误一律转成中文提示（`describeApiError` / `describeTokenError`）。
 
 ## 数据表列名（固定）

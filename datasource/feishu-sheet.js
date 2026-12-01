@@ -15,6 +15,8 @@
 //   读取   GET  /open-apis/sheets/v2/spreadsheets/:spreadsheetToken/values/:range → data.valueRange.values
 //   写入   POST /open-apis/sheets/v2/spreadsheets/:spreadsheetToken/values_batch_update { valueRanges: [{ range, values }] }
 //   追加   POST /open-apis/sheets/v2/spreadsheets/:spreadsheetToken/values_append?insertDataOption=INSERT_ROWS { valueRange }
+//   知识库 GET  /open-apis/wiki/v2/spaces/get_node?token=<节点token> → data.node.obj_token（表格真实 token）、obj_type
+//          知识库（/wiki/）链接里的 token 是节点 token，不是表格 token，要先用它换成 obj_token 再调用表格接口。
 import { KEYS, get, set, withLock, getSettings, onKeyChanged } from '../shared/storage.js';
 import { COLUMNS, STATUS, STATUS_LIST } from './schema.js';
 import { normalizePhone } from '../shared/phone.js';
@@ -49,7 +51,13 @@ export class FeishuError extends Error {
 
 // ---------- 纯函数（可在 Node 里自测） ----------
 
-/** 从电子表格链接解析 spreadsheet token（/sheets/ 后面那一段）和工作表 ID（sheet= 参数，可能没有）。 */
+/**
+ * 解析电子表格链接：
+ * - https://xxx.feishu.cn/sheets/<表格token>?sheet=<工作表ID>    → { kind: 'sheets', token, sheetId }
+ * - https://xxx.feishu.cn/wiki/<节点token>?sheet=<工作表ID>      → { kind: 'wiki', token: 节点token, sheetId }
+ *   （知识库链接要先通过 get_node 换成表格真实 token，见 resolveSpreadsheet）
+ * 工作表 ID 来自 sheet= 参数，没有时为空（使用第一个工作表）。
+ */
 export function parseSheetUrl(url) {
   const text = String(url ?? '').trim();
   if (!text) throw new FeishuError('请填写飞书电子表格链接');
@@ -59,15 +67,13 @@ export function parseSheetUrl(url) {
   } catch {
     throw new FeishuError('电子表格链接格式不对：请从浏览器地址栏复制完整链接，形如 https://xxx.feishu.cn/sheets/XXXX');
   }
-  const m = /\/sheets\/([A-Za-z0-9]+)/.exec(u.pathname);
-  if (!m) {
-    if (/\/base\//.test(u.pathname)) throw new FeishuError('这是多维表格的链接，本插件只支持普通电子表格（链接里有 /sheets/）');
-    if (/\/wiki\//.test(u.pathname)) {
-      throw new FeishuError('这是知识库里的表格链接，暂不支持：请在表格右上角「…」里选择在新标签页打开，复制 /sheets/ 开头的链接');
-    }
-    throw new FeishuError('电子表格链接格式不对：链接里要有 /sheets/ 这一段，形如 https://xxx.feishu.cn/sheets/XXXX?sheet=YYYY');
-  }
-  return { token: m[1], sheetId: u.searchParams.get('sheet') || '' };
+  const sheetId = u.searchParams.get('sheet') || '';
+  const sheets = /\/sheets\/([A-Za-z0-9]+)/.exec(u.pathname);
+  if (sheets) return { kind: 'sheets', token: sheets[1], sheetId };
+  const wiki = /\/wiki\/([A-Za-z0-9]+)/.exec(u.pathname);
+  if (wiki) return { kind: 'wiki', token: wiki[1], sheetId };
+  if (/\/base\//.test(u.pathname)) throw new FeishuError('这是多维表格的链接，本插件只支持普通电子表格');
+  throw new FeishuError('电子表格链接格式不对：链接里要有 /sheets/ 或 /wiki/ 这一段，形如 https://xxx.feishu.cn/sheets/XXXX?sheet=YYYY');
 }
 
 /** 列号（从 1 开始）→ 列字母：1→A，27→AA。 */
@@ -151,6 +157,11 @@ export const MESSAGES = Object.freeze({
   SCOPE: '应用的接口权限没开通或版本没发布：请在飞书开放平台给应用开通「查看、评论、编辑和管理电子表格」（sheets:spreadsheet）权限，然后创建版本并发布。',
   NOT_FOUND: '找不到这个电子表格（链接不对或表格已被删除）：请检查设置里的电子表格链接。',
   SHEET: '找不到工作表：请检查链接里的 sheet= 参数，或去掉它使用第一个工作表。',
+  WIKI_PERMISSION:
+    '应用没有这个知识库页面的权限：请打开这个页面，点右上角「…」→「…更多」→「添加文档应用」，把你的应用加进来并给「可编辑」权限（需要你是页面所有者或有管理权限）。',
+  WIKI_SCOPE:
+    '读取知识库链接需要额外的接口权限：请在飞书开放平台给应用开通「查看知识空间节点信息」（wiki:node:read）或「查看知识库」（wiki:wiki:readonly），然后创建版本并发布。',
+  WIKI_NOT_FOUND: '找不到这个知识库页面（链接不对或页面已被删除）：请检查设置里的链接。',
   BUSY: '飞书暂时繁忙或请求太频繁，稍后会自动重试。',
 });
 
@@ -276,8 +287,39 @@ async function loadConfig(override) {
   const appId = String(s.feishuAppId ?? '').trim();
   const appSecret = String(s.feishuAppSecret ?? '').trim();
   if (!appId || !appSecret) throw new FeishuError('请在设置里填写飞书 App ID 和 App Secret');
-  const { token, sheetId } = parseSheetUrl(s.feishuSheetUrl);
-  return { appId, appSecret, spreadsheet: token, sheetId };
+  const link = parseSheetUrl(s.feishuSheetUrl);
+  const cfg = { appId, appSecret, spreadsheet: link.token, sheetId: link.sheetId, wikiNode: '' };
+  if (link.kind === 'wiki') {
+    cfg.wikiNode = link.token;
+    cfg.spreadsheet = await resolveSpreadsheet(cfg, link.token);
+  }
+  return cfg;
+}
+
+/**
+ * 知识库节点 token → 表格真实 token（GET /wiki/v2/spaces/get_node，obj_type 默认 wiki）。
+ * 结果存在 chrome.storage.local（同一个节点对应的表格不会变；该接口限 100 次/分钟），force 时重新查询。
+ */
+async function resolveSpreadsheet(cfg, nodeToken, { force = false } = {}) {
+  const cached = await get(KEYS.FEISHU_WIKI, {});
+  if (!force && cached[nodeToken]?.objToken) return cached[nodeToken].objToken;
+  let data;
+  try {
+    data = await api(cfg, 'GET', '/wiki/v2/spaces/get_node', { query: { token: nodeToken } });
+  } catch (err) {
+    if (err.code === 131006 || err.message === MESSAGES.PERMISSION) throw new FeishuError(MESSAGES.WIKI_PERMISSION, { code: err.code });
+    if (err.code === 131005 || err.code === 131002) throw new FeishuError(MESSAGES.WIKI_NOT_FOUND, { code: err.code });
+    if (err.message === MESSAGES.SCOPE) throw new FeishuError(MESSAGES.WIKI_SCOPE, { code: err.code });
+    throw err;
+  }
+  const node = data.node || {};
+  if (node.obj_type !== 'sheet' || !node.obj_token) {
+    const kind = { bitable: '多维表格', docx: '文档', doc: '文档', mindnote: '思维导图', file: '文件', slides: '幻灯片' }[node.obj_type] || node.obj_type || '未知类型';
+    throw new FeishuError(`这个知识库页面是「${kind}」，不是电子表格。请换成知识库里电子表格页面的链接。`);
+  }
+  await set(KEYS.FEISHU_WIKI, { ...cached, [nodeToken]: { objToken: node.obj_token, title: node.title || '', at: Date.now() } });
+  log.step('知识库链接换成表格', { result: `「${node.title || ''}」` });
+  return node.obj_token;
 }
 
 async function sheetInfo(cfg) {
@@ -433,12 +475,14 @@ const impl = {
   async testConnection(override) {
     const cfg = await loadConfig(override);
     await getToken(cfg, { force: true });
+    if (cfg.wikiNode) cfg.spreadsheet = await resolveSpreadsheet(cfg, cfg.wikiNode, { force: true });
     const table = await readTable(cfg);
     const pending = table.records.filter((r) => r.状态 === STATUS.PENDING);
     log.step('测试飞书连接', { result: `共 ${table.records.length} 行，待发送 ${pending.length} 行` });
     return {
       title: table.info.title,
       sheetId: table.info.sheetId,
+      fromWiki: Boolean(cfg.wikiNode),
       total: table.records.length,
       pending: pending.length,
       firstPhones: pending.slice(0, 3).map((r) => r.手机号),
@@ -528,7 +572,7 @@ export function runSelfTests() {
     if (!ok) failures.push({ name, detail });
   };
   const p1 = parseSheetUrl('https://abc.feishu.cn/sheets/shtcnAbC123?sheet=0b1a2c&from=x');
-  check('解析链接（带 sheet=）', p1.token === 'shtcnAbC123' && p1.sheetId === '0b1a2c', p1);
+  check('解析链接（带 sheet=）', p1.kind === 'sheets' && p1.token === 'shtcnAbC123' && p1.sheetId === '0b1a2c', p1);
   const p2 = parseSheetUrl('  https://abc.larksuite.com/sheets/Xyz789  ');
   check('解析链接（没有 sheet=）', p2.token === 'Xyz789' && p2.sheetId === '', p2);
   const err = (fn) => {
@@ -540,7 +584,8 @@ export function runSelfTests() {
     }
   };
   check('多维表格链接报错', err(() => parseSheetUrl('https://abc.feishu.cn/base/bascn1')).includes('多维表格'));
-  check('知识库链接报错', err(() => parseSheetUrl('https://abc.feishu.cn/wiki/wikcn1')).includes('知识库'));
+  const p3 = parseSheetUrl('https://abc.feishu.cn/wiki/WikNodeAbc123?sheet=s9&from=from_copylink');
+  check('解析知识库链接', p3.kind === 'wiki' && p3.token === 'WikNodeAbc123' && p3.sheetId === 's9', p3);
   check('不是链接报错', err(() => parseSheetUrl('shtcn123')).includes('链接格式不对'));
   check('列字母', colLetter(1) === 'A' && colLetter(11) === 'K' && colLetter(26) === 'Z' && colLetter(27) === 'AA' && colLetter(100) === 'CV');
   check('单元格文字', cellText(8613800138000) === '8613800138000' && cellText([{ text: '张' }, { text: '三' }]) === '张三' && cellText(null) === '');

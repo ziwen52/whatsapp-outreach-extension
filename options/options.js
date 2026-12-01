@@ -37,8 +37,12 @@ function showParsedUrl() {
     return;
   }
   try {
-    const { token, sheetId } = feishu.parseSheetUrl(url);
-    el.textContent = `表格 token：${token}　工作表：${sheetId || '（链接里没有 sheet=，使用第一个工作表）'}`;
+    const { kind, token, sheetId } = feishu.parseSheetUrl(url);
+    const sheetText = `工作表：${sheetId || '（链接里没有 sheet=，使用第一个工作表）'}`;
+    el.textContent =
+      kind === 'wiki'
+        ? `知识库链接（节点 ${token}），测试连接时会自动换成表格。${sheetText}`
+        : `表格 token：${token}　${sheetText}`;
     el.style.color = '';
   } catch (err) {
     el.textContent = err.message;
@@ -76,7 +80,7 @@ $('btnFeishuTest').addEventListener('click', () =>
   runFeishuTool($('btnFeishuTest'), '测试连接', async (form) => {
     const r = await feishu.testConnection(form);
     return (
-      `连接成功：工作表「${r.title}」（${r.sheetId}），共 ${r.total} 行数据，待发送 ${r.pending} 行。` +
+      `连接成功${r.fromWiki ? '（知识库链接）' : ''}：工作表「${r.title}」（${r.sheetId}），共 ${r.total} 行数据，待发送 ${r.pending} 行。` +
       (r.firstPhones.length ? `\n前 ${r.firstPhones.length} 个待发送号码：${r.firstPhones.join('、')}` : '')
     );
   }),

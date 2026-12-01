@@ -69,7 +69,7 @@
           <button id="btnShowSecret" type="button" class="secondary small">显示</button>
         </span>
         <span>电子表格链接</span>
-        <span><input id="feishuSheetUrl" type="text" placeholder="https://xxx.feishu.cn/sheets/XXXX?sheet=YYYY" autocomplete="off" spellcheck="false"></span>
+        <span><input id="feishuSheetUrl" type="text" placeholder="https://xxx.feishu.cn/sheets/XXXX?sheet=YYYY 或 https://xxx.feishu.cn/wiki/XXXX" autocomplete="off" spellcheck="false"></span>
       </div>
       <p id="feishuParsed" class="hint"></p>
       <div class="actions">
@@ -85,7 +85,8 @@
           <li>在「权限管理」里开通「查看、评论、编辑和管理电子表格」（sheets:spreadsheet），然后「创建版本」并发布（需要管理员审核时等审核通过）。</li>
           <li>打开要用的飞书电子表格，点右上角「…」→「…更多」→「添加文档应用」，搜索并添加你的应用，给「可编辑」权限。</li>
           <li>表格第一行写表头，必须包含：手机号、客户名、公司、国家、话术模板、状态、发送时间、已发内容、失败原因、最后回复时间、备注（顺序随意）。</li>
-          <li>从浏览器地址栏复制表格链接（含 <code>/sheets/</code>；要用的工作表在链接里有 <code>sheet=</code>，没有就用第一个工作表）。</li>
+          <li>从浏览器地址栏复制表格链接：普通表格是 <code>/sheets/</code> 开头，知识库里的表格是 <code>/wiki/</code> 开头，都可以直接用。要用的工作表在链接里有 <code>sheet=</code>，没有就用第一个工作表。</li>
+          <li>如果用的是知识库（<code>/wiki/</code>）链接，应用还要多开通一项权限：「查看知识空间节点信息」（wiki:node:read）或「查看知识库」（wiki:wiki:readonly），然后重新发布版本。</li>
           <li>点「测试连接」和「测试写入」确认没问题，再选择「飞书电子表格」并保存。</li>
         </ol>
         <p class="hint">说明：记录用「行号」定位，写入前会核对手机号，有人插入或删除行时按手机号重新定位；有多行相同号码时不会写入。插件里不能删除飞书表格的行，请直接在飞书里删除。App Secret 只保存在本机浏览器里，不会写进日志。</p>

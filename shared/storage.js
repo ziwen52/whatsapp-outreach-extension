@@ -13,6 +13,7 @@ export const KEYS = Object.freeze({
   ALERT: 'last_alert', // 最近一次错误，侧边栏醒目提示
   FEISHU_TOKEN: 'feishu_token', // 飞书 tenant_access_token 和过期时间（不写日志）
   FEISHU_REV: 'feishu_rev', // 飞书表格写入后更新，通知页面刷新
+  FEISHU_WIKI: 'feishu_wiki', // 知识库节点 token → 表格真实 token 的缓存
 });
 
 export const DEFAULT_SETTINGS = Object.freeze({
