@@ -1,6 +1,7 @@
 // 发送队列状态机。
 //
-// 记录状态：待发送 → 发送中 → 已发送 / 失败（另有 跳过）。
+// 记录状态：未建联 → 发送中 → 已建联·等待回复 / 号码未注册 / 发送失败（另有 跳过；客户回复后由 autoreply 改为 主动联系·等待Amazon主页）。
+// 表格里的自定义状态（手动判断的进度）不会被处理，也不会被改动。
 // 发送模式（设置 sendMode）：
 //   manual 人工确认：填好内容后等用户按回车；
 //   batch  批次半自动：自动点击发送，每发完一批暂停，等用户点「继续」；
@@ -14,12 +15,12 @@
 //   sending      自动模式，已决定点击发送，正在确认（可能已经发出）
 //
 // 绝不重复发送：任何「可能已经发出」的情况（页面在 waiting_send / sending 时刷新、点击后没确认到、
-// 浏览器重启时记录仍是「发送中」）都先进入 checking 核对，聊天记录里已有就标「已发送」，没有才重新发送。
+// 浏览器重启时记录仍是「发送中」）都先进入 checking 核对，聊天记录里已有就标「已建联」，没有才重新发送。
 //
 // 所有状态都在 chrome.storage.local 的 run_state 键；每一步先写状态再动作。
 // 所有操作用同一把队列锁串行执行；页面回报都带 recordId，与当前任务不符的直接忽略。
 import * as ds from '../datasource/index.js';
-import { STATUS } from '../datasource/index.js';
+import { STATUS, isContacted } from '../datasource/index.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { chooseOpening, allOpenings } from '../shared/template.js';
 import { buildSendUrl, REASON, DRIVER, withTimeout } from '../content/drivers/common.js';
@@ -280,7 +281,7 @@ async function pauseInner(reason, message) {
 }
 
 /**
- * 停止：当前这条如果还没填好（opening）改回「待发送」；如果可能已经发出（waiting_send / sending）
+ * 停止：当前这条如果还没填好（opening）改回「未建联」；如果可能已经发出（waiting_send / sending）
  * 或正在核对（checking），保持「发送中」，下次开始时先核对，绝不直接重发。
  */
 async function stopInner(message) {
@@ -337,7 +338,7 @@ async function scheduleAfter(kind) {
   await waitUntil(Date.now() + delay, kind === 'retry' ? 'retry' : 'short');
 }
 
-/** 选出下一条：重试 → 中断的「发送中」（先核对）→ 待发送（同号码已发送过的标为跳过）。 */
+/** 选出下一条：重试 → 中断的「发送中」（先核对）→ 未建联（同号码已建联过的标为跳过）。 */
 async function pickNext(state) {
   const records = await ds.listAll();
   if (state.retry) {
@@ -349,12 +350,12 @@ async function pickNext(state) {
   const unsure = records.find((r) => r.状态 === STATUS.SENDING);
   if (unsure) return { record: unsure, kind: 'check', skipped: [] };
 
-  const sentPhones = new Set(records.filter((r) => r.状态 === STATUS.SENT || r.状态 === STATUS.REPLIED).map((r) => r.手机号));
+  const sentPhones = new Set(records.filter((r) => isContacted(r.状态)).map((r) => r.手机号));
   const skipped = [];
   for (const r of records) {
     if (r.状态 !== STATUS.PENDING) continue;
     if (r.手机号 && sentPhones.has(r.手机号)) {
-      await safeUpdateRecord(r.id, { 状态: STATUS.SKIPPED, 失败原因: '该号码已有「已发送」记录，自动跳过' });
+      await safeUpdateRecord(r.id, { 状态: STATUS.SKIPPED, 失败原因: '该号码已经建联过（表格里有同号码的其他记录），自动跳过' });
       skipped.push(r);
       continue;
     }
@@ -391,12 +392,12 @@ async function advance() {
   const next = await pickNext(state);
   if (next.skipped.length) {
     await patchRunState((s) => ({
-      recent: next.skipped.reduce((list, r) => withRecent(list, r, '跳过', '号码已发送过'), s.recent),
+      recent: next.skipped.reduce((list, r) => withRecent(list, r, '跳过', '号码已建联过'), s.recent),
     }));
   }
   const record = next.record;
   if (!record) {
-    await stopInner('没有待发送的记录了，已全部处理完。');
+    await stopInner('没有「未建联」的记录了，已全部处理完。');
     return;
   }
 
@@ -443,7 +444,8 @@ async function markSent(task, text, how) {
 async function markFailed(task, reason) {
   log.step('发送失败', { phone: task.phone, level: 'warn', result: reason });
   await scheduler.clearWatchdog();
-  await safeUpdateRecord(task.recordId, { 状态: STATUS.FAILED, 失败原因: reason });
+  const status = reason === REASON.NOT_REGISTERED ? STATUS.NOT_REGISTERED : STATUS.FAILED;
+  await safeUpdateRecord(task.recordId, { 状态: status, 失败原因: reason });
   await patchRunState((s) => ({
     current: null,
     pendingChecks: withoutKey(s.pendingChecks, task.recordId),
@@ -464,7 +466,7 @@ async function handleFailure(task, reason, { possiblySent = false } = {}) {
   await scheduler.clearWatchdog();
   if (possiblySent) {
     if (task.retries >= MAX_RETRIES) {
-      await markFailed(task, `${reason}（可能已经发出，请在 WhatsApp 里人工核对，不要直接改回待发送）`);
+      await markFailed(task, `${reason}（可能已经发出，请在 WhatsApp 里人工核对，不要直接改回未建联）`);
       await scheduleAfter('failed');
       return;
     }
@@ -726,7 +728,7 @@ export function onContentOpened(tabId, { recordId, ok, reason, fatal, usedFallba
       return { action: 'click' };
     }
     if (fatal) {
-      await stopInner(`${reason}。已停止，当前这条保持「待发送」。`);
+      await stopInner(`${reason}。已停止，当前这条保持「未建联」。`);
       return { action: 'none' };
     }
     await handleFailure(task, reason || '未知原因');

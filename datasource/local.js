@@ -1,11 +1,12 @@
 // 本地数据表：记录以数组形式存放在 chrome.storage.local 的 ds_local_records 键下。
-// 每条记录 = { id, createdAt, ...11 个固定列 }。所有写入经过 shared/storage.js 的锁串行执行。
+// 每条记录 = { id, createdAt, ...11 个列 }。所有写入经过 shared/storage.js 的锁串行执行。
+// 状态读写时都经过 normalizeStatus：旧版本的状态名自动换成现在的写法，自定义状态原样保留。
 import { KEYS, get, update, onKeyChanged } from '../shared/storage.js';
-import { COLUMNS, STATUS, STATUS_LIST } from './schema.js';
+import { COLUMNS, STATUS, normalizeStatus } from './schema.js';
 
 const KEY = KEYS.LOCAL_RECORDS;
 
-/** 只保留已知列，值统一转成字符串，并校验状态。 */
+/** 只保留已知列，值统一转成字符串，状态规范化（允许自定义状态）。 */
 function pickFields(fields) {
   const out = {};
   for (const col of COLUMNS) {
@@ -13,14 +14,14 @@ function pickFields(fields) {
       out[col] = fields[col] == null ? '' : String(fields[col]);
     }
   }
-  if (Object.hasOwn(out, '状态') && out.状态 !== '' && !STATUS_LIST.includes(out.状态)) {
-    throw new Error(`无效的状态：${out.状态}`);
-  }
+  if (Object.hasOwn(out, '状态') && out.状态.trim() !== '') out.状态 = normalizeStatus(out.状态);
   return out;
 }
 
+const withStatus = (r) => ({ ...r, 状态: normalizeStatus(r.状态) });
+
 export async function listAll() {
-  return get(KEY, []);
+  return (await get(KEY, [])).map(withStatus);
 }
 
 export async function listPending() {
@@ -44,12 +45,12 @@ export function addRecords(rows) {
 /** 更新一条记录的部分字段，返回更新后的记录；找不到时抛错。 */
 export function updateRecord(id, fields) {
   const patch = pickFields(fields);
-  if (patch.状态 === '') throw new Error('状态不能为空');
+  if (Object.hasOwn(patch, '状态') && patch.状态.trim() === '') throw new Error('状态不能为空');
   return update(KEY, [], (records) => {
     const index = records.findIndex((r) => r.id === id);
     if (index < 0) throw new Error(`找不到记录：${id}`);
     const next = records.slice();
-    next[index] = { ...records[index], ...patch };
+    next[index] = withStatus({ ...records[index], ...patch });
     return { value: next, result: next[index] };
   });
 }

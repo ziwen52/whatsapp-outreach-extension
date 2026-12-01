@@ -5,7 +5,7 @@ import { getSettings } from '../shared/storage.js';
 import * as local from './local.js';
 import * as feishuSheet from './feishu-sheet.js';
 
-export { COLUMNS, STATUS, STATUS_LIST } from './schema.js';
+export { COLUMNS, REQUIRED_COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isBuiltinStatus, isContacted, REPLY_UPDATABLE } from './schema.js';
 
 const IMPLEMENTATIONS = {
   local,
@@ -29,7 +29,7 @@ export async function listAll() {
   return (await current()).listAll();
 }
 
-/** 状态为「待发送」的记录。 */
+/** 状态为「未建联」的记录。 */
 export async function listPending() {
   return (await current()).listPending();
 }

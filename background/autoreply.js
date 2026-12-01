@@ -1,7 +1,7 @@
 // 回复识别与自动回复。
 //
-// 回复识别（不论自动回复开没开）：收到对方新消息 → 数据表里这个号码的记录改为「已回复」并写入「最后回复时间」
-//   （正在发送的「发送中」记录不改，避免和发送队列冲突）。
+// 回复识别（不论自动回复开没开）：收到对方新消息 → 数据表里这个号码的记录改为「主动联系·等待Amazon主页」并写入「最后回复时间」
+//   （只改 未建联 / 已建联·等待回复 / 发送失败 / 跳过；「发送中」和自定义状态不改，只写时间）。
 // 自动回复（侧边栏总开关，默认关闭）：
 //   - 默认只回复数据表里有记录的号码（设置可关）；
 //   - 话术库按关键词匹配，同一客户的同一条规则只回复一次；客户首次回复且没命中规则时可用兜底话术；
@@ -13,7 +13,7 @@
 //   { contacts: { 号码: { firstReplyAt, lastIncomingAt, rules: { 规则id: 回复时间 | 'pending' } } },
 //     pending: [待发送的回复], sentLog: [最近一小时的发送时间], recent: [最近 10 条记录], seenIds: [], domUnread }
 import * as ds from '../datasource/index.js';
-import { STATUS } from '../datasource/index.js';
+import { STATUS, REPLY_UPDATABLE } from '../datasource/index.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { decideReply } from '../shared/replies.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -91,7 +91,7 @@ async function markReplied(phone, at) {
   const time = formatDateTime(new Date(at));
   for (const r of records) {
     const fields = { 最后回复时间: time };
-    if (r.状态 !== STATUS.SENDING) fields.状态 = STATUS.REPLIED;
+    if (REPLY_UPDATABLE.includes(r.状态)) fields.状态 = STATUS.REPLIED;
     try {
       await ds.updateRecord(r.id, fields);
     } catch (err) {

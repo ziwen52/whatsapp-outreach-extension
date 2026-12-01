@@ -21,7 +21,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   feishuAppId: '', // 飞书自建应用凭证（只存在本机 chrome.storage.local，不写日志）
   feishuAppSecret: '',
   feishuSheetUrl: '', // 电子表格链接：https://xxx.feishu.cn/sheets/<token>?sheet=<工作表ID>
-  templates: '', // 开场白模板，多条之间用单独一行 --- 分隔
+  templates: '', // 开场白（打招呼语）模板，多条之间用单独一行 --- 分隔
+  greetingIndex: -1, // 侧边栏选定用第几条打招呼语（从 0 开始），-1 表示每次随机
   defaultName: '', // {客户名} 为空时使用的默认称呼
   sendMode: 'manual', // manual 人工确认 / batch 批次半自动 / auto 全自动
   sendDriver: 'dom', // 发送驱动：dom（默认，页面元素）/ wajs（试验，WPPConnect/WA-JS）

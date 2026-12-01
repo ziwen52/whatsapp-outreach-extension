@@ -80,15 +80,16 @@ $('btnFeishuTest').addEventListener('click', () =>
   runFeishuTool($('btnFeishuTest'), '测试连接', async (form) => {
     const r = await feishu.testConnection(form);
     return (
-      `连接成功${r.fromWiki ? '（知识库链接）' : ''}：工作表「${r.title}」（${r.sheetId}），共 ${r.total} 行数据，待发送 ${r.pending} 行。` +
-      (r.firstPhones.length ? `\n前 ${r.firstPhones.length} 个待发送号码：${r.firstPhones.join('、')}` : '')
+      `连接成功${r.fromWiki ? '（知识库链接）' : ''}：工作表「${r.title}」（${r.sheetId}），共 ${r.total} 行数据，未建联 ${r.pending} 行。` +
+      (r.firstPhones.length ? `\n前 ${r.firstPhones.length} 个未建联号码：${r.firstPhones.join('、')}` : '') +
+      (r.missingColumns?.length ? `\n表格里没有这些可选列（不影响使用，相应内容不会写入）：${r.missingColumns.join('、')}` : '')
     );
   }),
 );
 $('btnFeishuTestWrite').addEventListener('click', () =>
   runFeishuTool($('btnFeishuTestWrite'), '测试写入', async (form) => {
     const r = await feishu.testWrite(form);
-    return `写入成功：第 ${r.row} 行（${r.phone}）的「备注」已改为「${r.value}」。请到飞书表格里确认。`;
+    return `写入成功：第 ${r.row} 行（${r.phone}）的「${r.column}」已改为「${r.value}」。请到飞书表格里确认。`;
   }),
 );
 $('btnFeishuMigrate').addEventListener('click', () => {

@@ -2,7 +2,7 @@
 //   listAll()、listPending()、addRecords(rows)、updateRecord(id, fields)、deleteRecords(ids)、onChange(callback)
 //
 // - 所有飞书请求都在后台（service worker）发出；扩展页面里调用时通过消息 ds:feishu 转给后台执行。
-// - 表格第一行是表头，按列名找到每一列（不写死列号）；表头必须包含全部 11 个固定列名。
+// - 表格第一行是表头，按列名找到每一列（不写死列号）；表头必须有「手机号」「状态」，其他列可选（没有的列不读不写）。
 // - 记录 id = 「行号:手机号」：行号用来定位，手机号用来校验。写入前先确认该行的手机号没变；
 //   如果有人插入或删除了行，就按手机号重新定位；找不到或有多行同号时拒绝写入，绝不写错行。
 // - 写入串行（锁 wa-outreach:feishu-write），失败重试 3 次（只重试网络错误、限流、服务端错误）。
@@ -18,7 +18,7 @@
 //   知识库 GET  /open-apis/wiki/v2/spaces/get_node?token=<节点token> → data.node.obj_token（表格真实 token）、obj_type
 //          知识库（/wiki/）链接里的 token 是节点 token，不是表格 token，要先用它换成 obj_token 再调用表格接口。
 import { KEYS, get, set, withLock, getSettings, onKeyChanged } from '../shared/storage.js';
-import { COLUMNS, STATUS, STATUS_LIST } from './schema.js';
+import { COLUMNS, REQUIRED_COLUMNS, STATUS, normalizeStatus } from './schema.js';
 import { normalizePhone } from '../shared/phone.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -106,7 +106,11 @@ export function mapHeader(row) {
     const name = cellText(cell).trim();
     if (COLUMNS.includes(name) && !(name in index)) index[name] = i;
   });
-  return { index, missing: COLUMNS.filter((c) => !(c in index)) };
+  return {
+    index,
+    missing: REQUIRED_COLUMNS.filter((c) => !(c in index)),
+    optionalMissing: COLUMNS.filter((c) => !(c in index) && !REQUIRED_COLUMNS.includes(c)),
+  };
 }
 
 export function makeId(row, phone) {
@@ -119,7 +123,7 @@ export function parseId(id) {
   return { row: Number(m[1]), phone: m[2] };
 }
 
-/** 表格数据（含表头行）→ 记录。手机号为空的行跳过；状态为空视为「待发送」。 */
+/** 表格数据（含表头行）→ 记录。手机号为空的行跳过；状态规范化（空视为「未建联」，自定义状态原样保留）。 */
 export function rowsToRecords(values, headerIndex) {
   const records = [];
   for (let i = 1; i < values.length; i += 1) {
@@ -130,7 +134,7 @@ export function rowsToRecords(values, headerIndex) {
     const record = { id: '', createdAt: row };
     for (const col of COLUMNS) record[col] = cellText(cells[headerIndex[col]]).trim();
     record.手机号 = normalizePhone(rawPhone).phone || rawPhone;
-    if (!record.状态) record.状态 = STATUS.PENDING;
+    record.状态 = normalizeStatus(record.状态);
     record.id = makeId(row, record.手机号);
     records.push(record);
   }
@@ -343,7 +347,9 @@ async function readTable(cfg) {
   const values = data.valueRange?.values || [];
   const header = mapHeader(values[0] || []);
   if (header.missing.length) {
-    throw new FeishuError(`表格第一行（表头）缺少这些列：${header.missing.join('、')}。表头必须包含：${COLUMNS.join('、')}（列的顺序随意）。`);
+    throw new FeishuError(
+      `表格第一行（表头）缺少这些列：${header.missing.join('、')}。表头必须有「${REQUIRED_COLUMNS.join('」「')}」，其他列可选：${COLUMNS.filter((c) => !REQUIRED_COLUMNS.includes(c)).join('、')}（列的顺序随意）。`,
+    );
   }
   const width = Math.max(...Object.values(header.index)) + 1;
   return { info, values, header, width, records: rowsToRecords(values, header.index) };
@@ -364,13 +370,13 @@ async function afterWrite() {
   await set(KEYS.FEISHU_REV, Date.now()); // 通知扩展页面刷新
 }
 
-/** 只保留已知列，值转成字符串，并校验状态（与 local.js 一致）。 */
+/** 只保留已知列，值转成字符串，状态规范化（与 local.js 一致）。 */
 function pickFields(fields) {
   const out = {};
   for (const col of COLUMNS) {
     if (fields && Object.hasOwn(fields, col)) out[col] = fields[col] == null ? '' : String(fields[col]);
   }
-  if (Object.hasOwn(out, '状态') && out.状态 !== '' && !STATUS_LIST.includes(out.状态)) throw new Error(`无效的状态：${out.状态}`);
+  if (Object.hasOwn(out, '状态') && out.状态.trim() !== '') out.状态 = normalizeStatus(out.状态);
   return out;
 }
 
@@ -409,7 +415,7 @@ const impl = {
         const end = start + toAdd.length - 1;
         const values = toAdd.map((r) => {
           const line = new Array(table.width).fill('');
-          for (const col of COLUMNS) line[table.header.index[col]] = r[col] ?? '';
+          for (const col of COLUMNS) if (col in table.header.index) line[table.header.index[col]] = r[col] ?? '';
           return line;
         });
         const data = await api(cfg, 'POST', `/sheets/v2/spreadsheets/${encodeURIComponent(cfg.spreadsheet)}/values_append`, {
@@ -433,7 +439,7 @@ const impl = {
   /** 更新一行：先确认行号对应的手机号没变，变了就按手机号重新定位；无法确定时拒绝写入。 */
   async updateRecord(id, fields) {
     const patch = pickFields(fields);
-    if (patch.状态 === '') throw new Error('状态不能为空');
+    if (Object.hasOwn(patch, '状态') && patch.状态.trim() === '') throw new Error('状态不能为空');
     const { row, phone } = parseId(id);
     const cfg = await loadConfig();
     return withLock(WRITE_LOCK, () =>
@@ -450,7 +456,10 @@ const impl = {
           log.step('表格行有变动，按手机号重新定位', { phone, level: 'warn', result: `第 ${row} 行 → 第 ${rec.createdAt} 行` });
         }
         const target = rec.createdAt;
-        const valueRanges = Object.entries(patch).map(([col, value]) => {
+        // 表格里没有的可选列不写（例如没有「发送时间」列）
+        const valueRanges = Object.entries(patch)
+          .filter(([col]) => col in table.header.index)
+          .map(([col, value]) => {
           const letter = colLetter(table.header.index[col] + 1);
           return { range: `${table.info.sheetId}!${letter}${target}:${letter}${target}`, values: [[value]] };
         });
@@ -479,7 +488,7 @@ const impl = {
     if (cfg.wikiNode) cfg.spreadsheet = await resolveSpreadsheet(cfg, cfg.wikiNode, { force: true });
     const table = await readTable(cfg);
     const pending = table.records.filter((r) => r.状态 === STATUS.PENDING);
-    log.step('测试飞书连接', { result: `共 ${table.records.length} 行，待发送 ${pending.length} 行` });
+    log.step('测试飞书连接', { result: `共 ${table.records.length} 行，未建联 ${pending.length} 行` });
     return {
       title: table.info.title,
       sheetId: table.info.sheetId,
@@ -487,22 +496,25 @@ const impl = {
       total: table.records.length,
       pending: pending.length,
       firstPhones: pending.slice(0, 3).map((r) => r.手机号),
+      missingColumns: table.header.optionalMissing,
     };
   },
 
-  /** 测试写入：把第一条待发送行的「备注」改成当前时间。 */
+  /** 测试写入：把第一条未建联行的「备注」改成当前时间（没有「备注」列时写「失败原因」列）。 */
   async testWrite(override) {
     const cfg = await loadConfig(override);
     const table = await readTable(cfg);
     const first = table.records.find((r) => r.状态 === STATUS.PENDING);
-    if (!first) throw new FeishuError('表格里没有「待发送」的行，无法测试写入。');
+    if (!first) throw new FeishuError('表格里没有「未建联」的行，无法测试写入。');
+    const column = ['备注', '失败原因', '已发内容'].find((c) => c in table.header.index);
+    if (!column) throw new FeishuError('表格里没有「备注」列，无法安全地测试写入（不会去改手机号或状态）。请加一列「备注」后再试。');
     const d = new Date();
     const pad = (n) => String(n).padStart(2, '0');
     const value = `测试写入 ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
     cache = null;
     // 用表单里的配置写入（还没保存到设置）
-    const updated = await withConfig(cfg, () => impl.updateRecord(first.id, { 备注: value }));
-    return { row: updated.createdAt, phone: updated.手机号, value };
+    const updated = await withConfig(cfg, () => impl.updateRecord(first.id, { [column]: value }));
+    return { row: updated.createdAt, phone: updated.手机号, value, column };
   },
 
   /** 把本地数据表迁移到飞书：追加到末尾，按手机号去重。 */
@@ -592,12 +604,12 @@ export function runSelfTests() {
   check('单元格文字', cellText(8613800138000) === '8613800138000' && cellText([{ text: '张' }, { text: '三' }]) === '张三' && cellText(null) === '');
   const header = mapHeader(['备注', ' 手机号 ', '客户名', '公司', '国家', '话术模板', '状态', '发送时间', '已发内容', '失败原因', '最后回复时间', '其他']);
   check('表头按列名定位', header.missing.length === 0 && header.index.手机号 === 1 && header.index.备注 === 0, header);
-  check('表头缺列', mapHeader(['手机号', '客户名']).missing.includes('状态'));
+  check('表头缺列（只要求手机号和状态）', mapHeader(['手机号', '客户名']).missing.join() === '状态' && mapHeader(['手机号', '状态']).missing.length === 0);
   const recs = rowsToRecords(
     [['手机号', '状态', '客户名'], ['+86 138 0013 8000', '', '张三'], ['', '', '空行'], [14155552671, '已发送', 'Bob']],
     { 手机号: 0, 状态: 1, 客户名: 2 },
   );
-  check('行 → 记录（空状态视为待发送，跳过没有号码的行）', recs.length === 2 && recs[0].id === '2:8613800138000' && recs[0].状态 === '待发送' && recs[1].id === '4:14155552671', recs);
+  check('行 → 记录（空状态视为未建联，旧状态名自动换新，跳过没有号码的行）', recs.length === 2 && recs[0].id === '2:8613800138000' && recs[0].状态 === STATUS.PENDING && recs[1].状态 === STATUS.SENT && recs[1].id === '4:14155552671', recs);
   check('最后一行', lastFilledRow([['a'], ['b'], [''], []]) === 2);
   check('错误码：没加文档应用', describeApiError(1310213, 'Permission Fail', 400).message.includes('添加文档应用'));
   check('错误码：令牌无效', describeApiError(99991663, '', 400).tokenInvalid);

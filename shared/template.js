@@ -33,14 +33,18 @@ export function renderTemplate(template, record, { defaultName = '' } = {}) {
 }
 
 /**
- * 为一条记录选出开场白：记录的「话术模板」列不为空时优先用它，否则用设置里的模板；
- * 多条时随机选一条，再替换变量。没有可用模板时返回空字符串。
+ * 为一条记录选出打招呼语（开场白）：
+ * - 记录的「话术模板」列不为空时优先用它（多条时随机选一条）；
+ * - 否则用设置里的模板：greetingIndex ≥ 0 时用侧边栏选定的那一条，-1（默认）或超出范围时随机选一条。
+ * 再替换变量。没有可用模板时返回空字符串。
  */
-export function chooseOpening(record, { templates = '', defaultName = '' } = {}, random = Math.random) {
+export function chooseOpening(record, { templates = '', defaultName = '', greetingIndex = -1 } = {}, random = Math.random) {
   const own = String(record?.话术模板 ?? '').trim();
   const list = splitTemplates(own || templates);
   if (!list.length) return '';
-  const picked = list[Math.min(list.length - 1, Math.floor(random() * list.length))];
+  const index = Number(greetingIndex);
+  const fixed = !own && Number.isInteger(index) && index >= 0 && index < list.length;
+  const picked = fixed ? list[index] : list[Math.min(list.length - 1, Math.floor(random() * list.length))];
   return renderTemplate(picked, record, { defaultName }).trim();
 }
 
@@ -70,7 +74,9 @@ export function runSelfTests() {
   check('随机选择', chooseOpening(rec, { templates: 'A\n---\nB {客户名}' }, () => 0.99), 'B 张三');
   check('记录自带模板优先', chooseOpening({ ...rec, 话术模板: '专属 {公司}' }, { templates: 'A' }), '专属 某某贸易');
   check('无模板', chooseOpening(rec, { templates: ' \n---\n ' }), '');
-  const total = 9;
+  check('选定第 1 条', chooseOpening(rec, { templates: 'A {客户名}\n---\nB', greetingIndex: 0 }, () => 0.99), 'A 张三');
+  check('选定的序号超出范围 → 随机', chooseOpening(rec, { templates: 'A\n---\nB', greetingIndex: 5 }, () => 0.99), 'B');
+  const total = 11;
   console.log(`template.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

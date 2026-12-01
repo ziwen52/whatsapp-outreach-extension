@@ -4,6 +4,7 @@ import * as ds from '../datasource/index.js';
 import { STATUS } from '../datasource/index.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { KEYS, onKeyChanged, getSettings, saveSettings } from '../shared/storage.js';
+import { splitTemplates } from '../shared/template.js';
 import { createLogger, installGlobalErrorHandlers, getLogs, formatLogs, clearLogs, getAlert, clearAlert, formatTime } from '../shared/logger.js';
 
 const log = createLogger('侧边栏');
@@ -41,9 +42,35 @@ async function call(type) {
 
 // ---------- 设置相关 ----------
 
+/** 打招呼语选择：随机或指定某一条。 */
+function renderGreeting(s) {
+  const sel = $('greetingSelect');
+  const list = splitTemplates(s.templates);
+  sel.replaceChildren();
+  if (!list.length) {
+    sel.append(new Option('（还没有打招呼语，请在设置里填写）', '-1'));
+    sel.disabled = true;
+    $('greetingPreview').textContent = '';
+    return;
+  }
+  sel.disabled = false;
+  sel.append(new Option(`每次随机（共 ${list.length} 条）`, '-1'));
+  list.forEach((t, i) => {
+    const oneLine = t.replace(/\s+/g, ' ');
+    sel.append(new Option(`第 ${i + 1} 条：${oneLine.length > 24 ? `${oneLine.slice(0, 24)}…` : oneLine}`, String(i)));
+  });
+  const index = Number(s.greetingIndex);
+  const valid = Number.isInteger(index) && index >= 0 && index < list.length;
+  sel.value = valid ? String(index) : '-1';
+  $('greetingPreview').textContent = valid
+    ? `${list[index]}\n（数据表里「话术模板」列有内容的记录，仍用它自己的模板）`
+    : '每条随机选一条发送（「话术模板」列有内容的记录用它自己的模板）。';
+}
+
 async function refreshSettings() {
   const s = await getSettings();
   lastSettings = s;
+  renderGreeting(s);
   renderAutoReply();
   $('driverHint').textContent = s.sendDriver === 'wajs' ? '发送驱动：wa-js（试验）' : '发送驱动：DOM';
   for (const input of document.querySelectorAll('input[name="sendMode"]')) input.checked = input.value === s.sendMode;
@@ -335,6 +362,10 @@ for (const input of document.querySelectorAll('input[name="sendMode"]')) {
     }
   });
 }
+$('greetingSelect').addEventListener('change', async (e) => {
+  await saveSettings({ greetingIndex: Number(e.target.value) });
+  log.step('选择打招呼语', { result: e.target.value === '-1' ? '每次随机' : `第 ${Number(e.target.value) + 1} 条` });
+});
 $('autoConfirm').addEventListener('change', (e) => ($('autoOk').disabled = !e.target.checked));
 $('autoCancel').addEventListener('click', () => $('autoDialog').close());
 $('autoOk').addEventListener('click', async () => {

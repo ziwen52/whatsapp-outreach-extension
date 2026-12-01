@@ -1,7 +1,7 @@
-// 数据表页面：导入（粘贴 / CSV）、导出、筛选、搜索、单元格编辑、批量删除和改回待发送。
+// 数据表页面：导入（粘贴 / CSV）、导出、筛选、搜索、单元格编辑、批量删除和改回未建联。
 // 所有数据读写都通过 datasource/index.js。
 import * as ds from '../datasource/index.js';
-import { COLUMNS, STATUS, STATUS_LIST } from '../datasource/index.js';
+import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted } from '../datasource/index.js';
 import { normalizePhone } from '../shared/phone.js';
 import { parseCSV, toCSV } from '../shared/csv.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
@@ -76,10 +76,20 @@ function buildHeader() {
   }
 }
 
+const CUSTOM_STATUS = '__custom__';
+
+/** 内置状态 + 表格里出现过的自定义状态。 */
+function allStatuses() {
+  const custom = [...new Set(state.records.map((r) => r.状态).filter((s) => s && !STATUS_LIST.includes(s)))];
+  return [...STATUS_LIST, ...custom];
+}
+
 function buildStatusFilter() {
   const sel = $('filterStatus');
-  sel.append(new Option('全部', ''));
-  for (const s of STATUS_LIST) sel.append(new Option(s, s));
+  const current = sel.value;
+  sel.replaceChildren(new Option('全部', ''));
+  for (const s of allStatuses()) sel.append(new Option(s, s));
+  sel.value = allStatuses().includes(current) ? current : '';
 }
 
 function visibleRecords() {
@@ -93,6 +103,7 @@ function visibleRecords() {
 }
 
 function render() {
+  buildStatusFilter();
   renderStats();
   const rows = visibleRecords();
   const tbody = $('tbody');
@@ -138,7 +149,8 @@ function renderRow(record, index) {
     if (col === '状态') {
       const sel = document.createElement('select');
       sel.className = 'status-select';
-      for (const s of STATUS_LIST) sel.append(new Option(s, s));
+      for (const s of allStatuses()) sel.append(new Option(s, s));
+      sel.append(new Option('其他（自己填写）…', CUSTOM_STATUS));
       sel.value = record.状态;
       td.append(sel);
     } else {
@@ -153,9 +165,11 @@ function renderRow(record, index) {
 }
 
 function renderStats() {
-  const counts = Object.fromEntries(STATUS_LIST.map((s) => [s, 0]));
+  const counts = Object.fromEntries(allStatuses().map((s) => [s, 0]));
   for (const r of state.records) if (r.状态 in counts) counts[r.状态] += 1;
-  const parts = STATUS_LIST.filter((s) => counts[s] > 0).map((s) => `${s} ${counts[s]}`);
+  const parts = allStatuses()
+    .filter((s) => counts[s] > 0)
+    .map((s) => `${s} ${counts[s]}`);
   $('stats').textContent = `共 ${state.records.length} 条` + (parts.length ? ` · ${parts.join(' · ')}` : '');
 }
 
@@ -255,7 +269,17 @@ async function onTableChange(e) {
     tr.classList.toggle('selected', e.target.checked);
     renderSelection();
   } else if (e.target.classList.contains('status-select')) {
-    const value = e.target.value;
+    let value = e.target.value;
+    if (value === CUSTOM_STATUS) {
+      const rec = state.records.find((r) => r.id === id);
+      const input = prompt('填写自定义状态（例如根据聊天内容判断的进度）：', '');
+      if (!input || !input.trim()) {
+        e.target.value = rec?.状态 ?? STATUS.PENDING;
+        e.target.blur();
+        return;
+      }
+      value = normalizeStatus(input);
+    }
     try {
       await ds.updateRecord(id, { 状态: value });
       tr.dataset.status = value;
@@ -424,7 +448,8 @@ async function importRows(rows, { ignoredColumns = [], fileName = '' } = {}) {
     for (const col of COLUMNS) if (row[col] != null) record[col] = String(row[col]);
     record.手机号 = phone;
     if (valid) {
-      if (!STATUS_LIST.includes(record.状态)) record.状态 = STATUS.PENDING;
+      record.状态 = normalizeStatus(record.状态);
+      if (record.状态 === STATUS.SENDING) record.状态 = STATUS.PENDING;
       added += 1;
     } else {
       record.状态 = STATUS.FAILED;
@@ -454,7 +479,7 @@ function showImportResult({ added, duplicates, invalid, ignoredColumns, fileName
   box.append(close, title);
 
   const notes = [];
-  if (invalid) notes.push(`不合格的 ${invalid} 条号码也已导入，状态标为「失败」，失败原因列写明了原因。`);
+  if (invalid) notes.push(`不合格的 ${invalid} 条号码也已导入，状态标为「发送失败」，失败原因列写明了原因。`);
   if (duplicates.length) notes.push(`重复的 ${duplicates.length} 个号码已跳过：`);
   for (const text of notes) {
     const p = document.createElement('p');
@@ -538,19 +563,19 @@ async function resetSelectedToPending() {
   const invalid = chosen.filter((r) => !normalizePhone(r.手机号).valid);
   const targets = chosen.filter((r) => normalizePhone(r.手机号).valid && r.状态 !== STATUS.PENDING);
   if (!targets.length) {
-    toast(invalid.length ? '选中的记录号码不合格，不能改回待发送' : '选中的记录已经是「待发送」', 'error');
+    toast(invalid.length ? '选中的记录号码不合格，不能改回未建联' : '选中的记录已经是「未建联」', 'error');
     return;
   }
-  let msg = `将 ${targets.length} 条记录改回「待发送」，并清空失败原因。`;
+  let msg = `将 ${targets.length} 条记录改回「未建联」，并清空失败原因。`;
   if (invalid.length) msg += `\n另有 ${invalid.length} 条号码不合格，会跳过。`;
-  const risky = targets.filter((r) => r.状态 === STATUS.SENT || r.状态 === STATUS.SENDING || r.状态 === STATUS.REPLIED).length;
-  if (risky) msg += `\n注意：其中 ${risky} 条是「已发送 / 发送中 / 已回复」，改回后可能再次发送给同一个人。`;
+  const risky = targets.filter((r) => r.状态 === STATUS.SENDING || isContacted(r.状态)).length;
+  if (risky) msg += `\n注意：其中 ${risky} 条已经建联过或正在发送，改回后可能再次发送给同一个人。`;
   if (!confirm(msg)) return;
   for (const r of targets) {
     await ds.updateRecord(r.id, { 状态: STATUS.PENDING, 失败原因: '' });
   }
-  log.step('改回待发送', { result: `${targets.length} 条` });
-  toast(`已将 ${targets.length} 条记录改回「待发送」`);
+  log.step('改回未建联', { result: `${targets.length} 条` });
+  toast(`已将 ${targets.length} 条记录改回「未建联」`);
   await reload();
 }
 
