@@ -12,7 +12,7 @@
 
 1. **运行方式**：Manifest V3，原生 JavaScript（ES modules），不使用任何打包工具；以「加载已解压的扩展程序」的方式运行。
 2. **权限最小化**：
-   - `permissions`：只有 `storage`、`unlimitedStorage`、`alarms`、`tabs`、`sidePanel`。
+   - `permissions`：只有 `storage`、`unlimitedStorage`、`alarms`、`tabs`、`sidePanel`、`scripting`（阶段 4 加入，用于把 wa-js 注入页面）。
    - `host_permissions`：目前只有 `https://web.whatsapp.com/*`。
    - 不得擅自新增权限；确需新增时先说明理由。
 3. **统一数据源接口**：所有数据读写必须经过 `datasource/index.js`，接口固定为：
@@ -30,17 +30,24 @@
    - 优先使用 `aria-label`、`data-testid`、`role`、`contenteditable` 等属性，不依赖混淆过的 class 名。
    - 每个元素准备 2~3 个备选选择器，按顺序尝试。
    - 其他文件只通过 `query(key)` / `queryAll(key)` 使用，不写 CSS 选择器；改版后用侧边栏「检查页面元素」（`checkSelectors()`）确认。
-   - 内容脚本不能静态 import：`content/content.js` 是普通脚本，用动态 `import(chrome.runtime.getURL(...))` 加载 `selectors.js` / `whatsapp-driver.js`，这两个文件登记在 manifest 的 `web_accessible_resources`。它们引用的新模块也要加进去。
-   - `whatsapp-driver.js` 顶层不能访问 DOM（后台也会引用其中的 `buildSendUrl`）。
+   - 内容脚本不能静态 import：`content/content.js` 是普通脚本，用动态 `import(chrome.runtime.getURL(...))` 加载 `selectors.js` 和 `drivers/` 下的模块，这些文件登记在 manifest 的 `web_accessible_resources`。它们引用的新模块也要加进去（`wajs-bridge.js` 和 `vendor/wppconnect-wa.js` 由后台注入，不需要登记）。
+   - `drivers/common.js` 顶层不能访问 DOM（后台也会引用其中的 `buildSendUrl`、`REASON`、`DRIVER`）。
 5. **状态可恢复**：所有运行状态（队列、当前进度、今日已发数量）都存放在 `chrome.storage.local`；service worker 被回收或页面重新加载后能恢复继续。不要把关键状态只放在内存变量里。
-   - 运行状态在 `run_state` 键，由 `background/queue.js` 独占维护，其他页面通过消息（`run:getState` / `run:start` / `run:resume` / `run:skip` / `run:stop`）读取和操作。
-   - 队列操作用 `withLock('wa-outreach:queue', …)` 串行；内容脚本回报（`content:ready` / `content:checked` / `content:opened` / `content:sent` / `content:failed`）都带 `recordId`，与当前任务不符的回报直接忽略。
+   - 运行状态在 `run_state` 键，由 `background/queue.js` 独占维护，其他页面通过消息（`run:getState` / `run:start` / `run:resume` / `run:skip` / `run:stop` / `run:clearBlock` / `run:dismissNotice`）读取和操作。
+   - 队列操作用 `withLock('wa-outreach:queue', …)` 串行；内容脚本回报（`content:ready` / `content:checked` / `content:opened` / `content:sent` / `content:failed`）都带 `recordId`（另有与任务无关的 `content:injectWajs` / `content:streamMode` / `content:driverInitFailed`），与当前任务不符的回报直接忽略。
    - 打开对话会刷新 WhatsApp 页面：先存好任务状态再跳转，页面加载后 content.js 发 `content:ready` 接着执行。
 6. **串行写入**：数据写入必须串行执行，避免并发写入互相覆盖。统一使用 `shared/storage.js` 的 `set()` / `update()`，它们通过 Web Locks（`navigator.locks`）在所有扩展页面和 service worker 之间串行；不要在 `update()` 的回调里再调用 `set()` / `update()`（会死锁）。
 7. **界面语言**：所有界面文字、提示、错误信息一律使用中文。
 8. **发送模式**：人工确认（默认）/ 批次半自动 / 全自动，存在设置 `sendMode`。切到全自动必须经过封号风险确认弹窗（勾选后才能开启）。
 9. **绝不重复发送**：任何「可能已经发出」的情况（页面在等回车或自动发送确认中刷新、点击后没确认到、停止或浏览器重启时记录仍是「发送中」）都先进入 `checking` 阶段核对聊天记录，已有就标「已发送」，没有才重新发送。点击发送之前先把 `stage: 'sending'` 写入 storage。找不到发送按钮时不得改用回车等其他方式。
 10. **节奏与安全阀**：下一条用 `chrome.alarms`（`background/scheduler.js`）安排，不用长时间 `setTimeout`。间隔加 ±20% 抖动；每日上限、单次会话上限、允许时间段、连续失败 3 次暂停、同号码已发送自动跳过。可恢复的失败（页面超时、填不进内容、找不到发送按钮）重试 1 次，「号码未注册」不重试。
+11. **发送驱动**：发送逻辑通过驱动接口（`content/drivers/common.js` 里的说明：`isReady()`、`checkNumber(phone)`、`sendText(phone, text)`、`onIncomingMessage(callback)`）实现，有两种：
+    - `dom-driver.js`（默认）：页面元素方式；
+    - `wajs-driver.js`（试验）：WPPConnect/WA-JS。后台用 `chrome.scripting.executeScript`（`world: 'MAIN'`）注入 `vendor/wppconnect-wa.js` 和 `content/drivers/wajs-bridge.js`，两边只用 `window.postMessage` 通信，只接受带固定标识 `__WA_OUTREACH_BRIDGE_V1__` 的消息。注入前必须写入 `WPPConfig`（`background/injector.js`）关闭 Google Analytics 和第三方链接预览服务器，发送时 `linkPreview: false`。
+    - 用到的 WPP 函数必须先对照 vendor 里那个版本核对（类型声明或 `Object.keys(WPP.chat)` 等），并加进 `wajs-bridge.js` 的 `REQUIRED` 列表；缺少时自动切回 DOM。
+    - wa-js 初始化失败或连续出错 3 次自动切回 DOM 并提示（`run_state.driverNotice`）。
+    - 选用 wa-js 时监听 `conn.stream_mode_changed`：出现 `TOS_BLOCK` / `SMB_TOS_BLOCK` 立即停止所有发送，记录 `run_state.blocked`，用户解除前不能开始。以后的自动回复等功能也必须检查 `blocked`。
+    - 队列、节奏、回写逻辑与驱动无关；任务带 `driver` 字段（开始时按设置决定）。
 
 ## 数据表列名（固定）
 
@@ -64,14 +71,15 @@
 
 ```
 manifest.json
-background/   service-worker.js, queue.js, scheduler.js
+background/   service-worker.js, queue.js, scheduler.js, injector.js（注入 wa-js）
 datasource/   index.js, local.js（以后加 feishu-sheet.js）
 data/         data.html, data.js, data.css（数据表页面）
-content/      selectors.js, whatsapp-driver.js, content.js
+content/      selectors.js, content.js
+content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
 sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css
 options/      options.html, options.js
 shared/       phone.js, template.js, csv.js, storage.js, logger.js
-vendor/       第三方库（随插件打包，见 vendor/README.md；目前是 SheetJS xlsx.js）
+vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS）
 ```
 
 新增文件必须放在上述对应目录中；如需新增目录，先说明理由。
@@ -88,7 +96,7 @@ vendor/       第三方库（随插件打包，见 vendor/README.md；目前是 
   - `node -e "import('./shared/csv.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/template.js').then(m => m.runSelfTests())"`
   - `node -e "import('./background/scheduler.js').then(m => m.runSelfTests())"`
-- 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）。
+- 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）；同时更新 `vendor/README.md`（版本、来源、校验值）和 `THIRD_PARTY_NOTICES.md`（许可证）。
 
 ## Git 与发布
 

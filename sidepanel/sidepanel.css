@@ -48,6 +48,11 @@ button.link:hover { color: #1f2328; text-decoration: underline; }
 .report .ok { color: var(--primary); }
 .report .bad { color: var(--danger); }
 .report .na { color: var(--muted); }
+.banner { border-radius: 8px; padding: 10px 14px; }
+.banner p { margin: 6px 0; white-space: pre-wrap; }
+.banner.danger { background: #fdecea; border: 2px solid var(--danger); color: #8e1d12; }
+.banner.danger strong { font-size: 15px; }
+.banner.warn { background: #fdf1dc; border: 1px solid #e5b567; color: #7a4a00; }
 dialog { border: 1px solid var(--border); border-radius: 10px; padding: 16px; max-width: 320px; }
 dialog h2 { font-size: 16px; margin: 0 0 8px; color: var(--danger); }
 dialog ul { padding-left: 18px; line-height: 1.6; }

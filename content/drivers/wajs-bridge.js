@@ -1,0 +1,259 @@
+// wa-js 桥接脚本：由后台用 chrome.scripting.executeScript（world: 'MAIN'）注入 web.whatsapp.com，
+// 紧跟在 vendor/wppconnect-wa.js 之后执行。它运行在页面自己的环境里，可以访问全局对象 WPP。
+// 扩展（内容脚本，隔离环境）与这里只通过 window.postMessage 通信，只接受带固定标识 TAG 的消息。
+//
+// 注意：这是普通脚本（不是 ES module），也不能使用 chrome.* API。
+// 所用函数都已对照 @wppconnect/wa-js 4.8.5 的类型声明和 Object.keys(WPP.chat / WPP.contact) 核对过；
+// 运行时仍会检查，缺少任何一个都会报告给扩展，由扩展自动切回 DOM 驱动。
+(() => {
+  if (window.__waOutreachBridge) return;
+  window.__waOutreachBridge = true;
+
+  const TAG = '__WA_OUTREACH_BRIDGE_V1__';
+  const REQUIRED = {
+    chat: ['sendTextMessage', 'getMessages', 'get', 'openChatBottom', 'setInputText'],
+    contact: ['queryExists'],
+    conn: ['getStreamData'],
+  };
+  const MSG = {
+    NOT_REGISTERED: '号码未注册 WhatsApp',
+    ACK_TIMEOUT: '消息一直显示「发送中」，未能确认发出',
+    SEND_ERROR: 'wa-js 发送出错',
+    CANCELLED: '已取消',
+  };
+  const SEND_TIMEOUT_MS = 90_000;
+  const ACK_TIMEOUT_MS = 60_000;
+
+  const post = (msg) => window.postMessage({ tag: TAG, ...msg }, window.location.origin);
+  const emit = (event, data) => post({ dir: 'evt', event, data });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const WPP = () => window.WPP;
+
+  function fail(message, { possiblySent = false, code = '' } = {}) {
+    const err = new Error(message);
+    err.possiblySent = possiblySent;
+    err.code = code;
+    return err;
+  }
+
+  function missingFunctions() {
+    const w = WPP();
+    if (!w) return ['WPP'];
+    const missing = [];
+    for (const [ns, fns] of Object.entries(REQUIRED)) {
+      for (const fn of fns) if (typeof w[ns]?.[fn] !== 'function') missing.push(`WPP.${ns}.${fn}`);
+    }
+    if (typeof w.on !== 'function') missing.push('WPP.on');
+    return missing;
+  }
+
+  function isReady() {
+    const w = WPP();
+    return Boolean(w && (w.isReady || w.loader?.isReady));
+  }
+
+  function idString(x) {
+    if (!x) return '';
+    if (typeof x === 'string') return x;
+    return x._serialized || (typeof x.toString === 'function' ? x.toString() : '');
+  }
+
+  // ---------- 就绪后订阅事件 ----------
+
+  let subscribed = false;
+  let forwardIncoming = false;
+  function subscribe() {
+    if (subscribed || !isReady()) return;
+    subscribed = true;
+    const w = WPP();
+    try {
+      w.on('conn.stream_mode_changed', (mode) => emit('stream_mode', { mode: String(mode) }));
+      const initial = w.conn.getStreamData?.()?.mode;
+      if (initial) emit('stream_mode', { mode: String(initial) });
+    } catch (err) {
+      console.warn('[建联助手:wa-js] 监听连接状态失败', err);
+    }
+    try {
+      w.on('chat.new_message', (msg) => {
+        if (!forwardIncoming || !msg || msg.id?.fromMe) return;
+        const chatId = idString(msg.id?.remote) || idString(msg.from);
+        emit('incoming', { chatId, phone: chatId.split('@')[0], text: String(msg.body ?? ''), at: Date.now() });
+      });
+    } catch (err) {
+      console.warn('[建联助手:wa-js] 监听新消息失败', err);
+    }
+    emit('ready', { version: w.version });
+  }
+  if (WPP()?.loader?.onReady) WPP().loader.onReady(subscribe);
+  const readyTimer = setInterval(() => {
+    if (isReady()) {
+      subscribe();
+      clearInterval(readyTimer);
+    }
+  }, 1000);
+
+  // ---------- 号码 → 对话 ID ----------
+
+  const targets = new Map(); // phone → { exists, id, ids: [所有可能的对话 ID] }
+
+  async function resolveTarget(phone) {
+    if (targets.has(phone)) return targets.get(phone);
+    const fallbackId = `${phone}@c.us`;
+    const res = await WPP().contact.queryExists(fallbackId);
+    const target = res
+      ? { exists: true, id: idString(res.wid) || fallbackId, ids: [fallbackId, idString(res.wid), idString(res.lid)].filter(Boolean) }
+      : { exists: false, id: fallbackId, ids: [fallbackId] };
+    targets.set(phone, target);
+    return target;
+  }
+
+  function findChat(target) {
+    for (const id of target.ids) {
+      const chat = WPP().chat.get(id);
+      if (chat) return { chat, id };
+    }
+    return null;
+  }
+
+  async function recentMessages(target, count) {
+    const found = findChat(target);
+    if (!found) return { exists: false, messages: [] };
+    const list = await WPP().chat.getMessages(found.id, { count });
+    return {
+      exists: true,
+      messages: (list || []).map((m) => ({
+        id: idString(m.id),
+        fromMe: Boolean(m.id?.fromMe),
+        body: String(m.body ?? m.caption ?? ''),
+        ack: Number(m.ack ?? 0),
+      })),
+    };
+  }
+
+  // ---------- 方法 ----------
+
+  const waits = new Map(); // 请求 id → { cancelled }
+
+  const methods = {
+    status() {
+      const w = WPP();
+      let streamMode = '';
+      try {
+        streamMode = String(w?.conn?.getStreamData?.()?.mode ?? '');
+      } catch {
+        streamMode = '';
+      }
+      return {
+        loaded: Boolean(w),
+        ready: isReady(),
+        version: w?.version ?? '',
+        supportedWhatsappWeb: w?.supportedWhatsappWeb ?? '',
+        missing: missingFunctions(),
+        streamMode,
+        chatKeys: w ? Object.keys(w.chat || {}).length : 0,
+        contactKeys: w ? Object.keys(w.contact || {}).length : 0,
+      };
+    },
+
+    async checkNumber({ phone }) {
+      targets.delete(phone);
+      const target = await resolveTarget(phone);
+      return target.exists ? 'registered' : 'not_registered';
+    },
+
+    async sendText({ phone, text }) {
+      const target = await resolveTarget(phone);
+      if (!target.exists) throw fail(MSG.NOT_REGISTERED, { code: 'NOT_REGISTERED' });
+      let result;
+      try {
+        // linkPreview: false —— 不把链接发给第三方预览服务器；waitForAck：等到「已发出」(ack ≥ 1)。
+        const sending = WPP().chat.sendTextMessage(target.id, text, { linkPreview: false, markIsRead: false, waitForAck: true });
+        result = await Promise.race([
+          sending,
+          sleep(SEND_TIMEOUT_MS).then(() => {
+            throw fail(MSG.ACK_TIMEOUT, { possiblySent: true });
+          }),
+        ]);
+      } catch (err) {
+        if (err.possiblySent) throw err;
+        // 调用已经发起，无法确定是否发出：交给扩展先核对聊天记录。
+        throw fail(`${MSG.SEND_ERROR}：${err?.message || err}`, { possiblySent: true });
+      }
+      if (!result || !(Number(result.ack) >= 1)) throw fail(MSG.ACK_TIMEOUT, { possiblySent: true });
+      return { id: idString(result.id), ack: Number(result.ack), text };
+    },
+
+    async recentOutgoing({ phone, count = 50 }) {
+      const target = await resolveTarget(phone);
+      const { exists, messages } = await recentMessages(target, count);
+      return { registered: target.exists, chatExists: exists, bodies: messages.filter((m) => m.fromMe).map((m) => m.body) };
+    },
+
+    async openAndFill({ phone, text }) {
+      const target = await resolveTarget(phone);
+      if (!target.exists) throw fail(MSG.NOT_REGISTERED, { code: 'NOT_REGISTERED' });
+      await WPP().chat.openChatBottom(target.id);
+      await WPP().chat.setInputText(text, target.id);
+      return true;
+    },
+
+    /** 人工模式：等用户在这个对话里发出一条新消息，并等到「已发出」。 */
+    async waitOutgoing({ phone }, reqId) {
+      const state = { cancelled: false };
+      waits.set(reqId, state);
+      try {
+        const target = await resolveTarget(phone);
+        const baseline = new Set((await recentMessages(target, 30)).messages.filter((m) => m.fromMe).map((m) => m.id));
+        let seenAt = 0;
+        for (;;) {
+          if (state.cancelled) throw fail(MSG.CANCELLED, { code: 'CANCELLED' });
+          const { messages } = await recentMessages(target, 10);
+          const fresh = messages.filter((m) => m.fromMe && !baseline.has(m.id));
+          if (fresh.length) {
+            const msg = fresh[fresh.length - 1];
+            if (msg.ack >= 1) return { id: msg.id, text: msg.body };
+            seenAt ||= Date.now();
+            if (Date.now() - seenAt > ACK_TIMEOUT_MS) throw fail(MSG.ACK_TIMEOUT, { possiblySent: true });
+          }
+          await sleep(1500);
+        }
+      } finally {
+        waits.delete(reqId);
+      }
+    },
+
+    cancel({ reqId }) {
+      const w = waits.get(reqId);
+      if (w) w.cancelled = true;
+      return true;
+    },
+
+    subscribeIncoming() {
+      forwardIncoming = true;
+      subscribe();
+      return true;
+    },
+  };
+
+  window.addEventListener('message', async (event) => {
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (!msg || msg.tag !== TAG || msg.dir !== 'req') return;
+    const fn = methods[msg.method];
+    if (!fn) {
+      post({ dir: 'res', id: msg.id, ok: false, error: { message: `未知方法：${msg.method}` } });
+      return;
+    }
+    try {
+      const result = await fn(msg.params || {}, msg.id);
+      post({ dir: 'res', id: msg.id, ok: true, result });
+    } catch (err) {
+      post({
+        dir: 'res',
+        id: msg.id,
+        ok: false,
+        error: { message: err?.message || String(err), possiblySent: Boolean(err?.possiblySent), code: err?.code || '' },
+      });
+    }
+  });
+})();

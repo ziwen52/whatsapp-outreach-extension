@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   templates: '', // 开场白模板，多条之间用单独一行 --- 分隔
   defaultName: '', // {客户名} 为空时使用的默认称呼
   sendMode: 'manual', // manual 人工确认 / batch 批次半自动 / auto 全自动
+  sendDriver: 'dom', // 发送驱动：dom（默认，页面元素）/ wajs（试验，WPPConnect/WA-JS）
   intervalMinSec: 45, // 每条间隔（秒），实际会再加 ±20% 随机抖动
   intervalMaxSec: 90,
   batchSize: 8, // 每批数量

@@ -6,6 +6,20 @@
 
 ## [未发布]
 
+## [0.4.0] - 2026-12-01
+
+### 新增
+- 阶段 4：可切换的发送驱动，新增 wa-js 驱动（试验性）
+  - 发送逻辑抽象为驱动接口（`isReady`、`checkNumber`、`sendText`、`onIncomingMessage`），放在 `content/drivers/`：`dom-driver.js`（原 DOM 方式）和 `wajs-driver.js`（WPPConnect/WA-JS）。
+  - wa-js 4.8.5（Apache-2.0）随插件打包在 `vendor/wppconnect-wa.js`，由后台用 `chrome.scripting.executeScript`（MAIN world）注入；与扩展之间用带固定标识的 `window.postMessage` 通信。
+  - wa-js 方式：发送用 `WPP.chat.sendTextMessage`（等到「已发出」），号码是否注册用 `WPP.contact.queryExists`，断点续发核对用 `WPP.chat.getMessages`，人工模式用 `WPP.chat.openChatBottom` + `WPP.chat.setInputText` 填好内容；均已对照该版本核对。不刷新页面。
+  - 设置页新增「发送驱动」：DOM（默认）/ wa-js（试验）。wa-js 初始化失败、缺少所需函数或连续出错 3 次自动切回 DOM 并在侧边栏提示。
+  - 选用 wa-js 时监听 `conn.stream_mode_changed`：出现 TOS_BLOCK / SMB_TOS_BLOCK 等封禁状态立即停止所有发送，侧边栏醒目提示，解除提示前不能开始。
+  - 隐私：注入前关闭 wa-js 默认开启的 Google Analytics 统计和第三方链接预览服务器。
+  - 「检查页面元素」同时显示 wa-js 版本、就绪状态、连接状态和所需函数是否齐全。
+  - 新增 `scripting` 权限；新增 `THIRD_PARTY_NOTICES.md`。
+
+
 ## [0.3.0] - 2026-11-30
 
 ### 新增

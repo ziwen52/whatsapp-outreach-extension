@@ -39,6 +39,7 @@ async function call(type) {
 
 async function refreshSettings() {
   const s = await getSettings();
+  $('driverHint').textContent = s.sendDriver === 'wajs' ? '发送驱动：wa-js（试验）' : '发送驱动：DOM';
   for (const input of document.querySelectorAll('input[name="sendMode"]')) input.checked = input.value === s.sendMode;
   $('modeHint').textContent = MODE_HINT[s.sendMode] || '';
   $('dailyLimit').textContent = String(s.dailyLimit);
@@ -114,6 +115,12 @@ function renderRecent(list) {
 
 function renderState(state) {
   lastState = state;
+  $('blockedBanner').hidden = !state.blocked;
+  $('blockedText').textContent = state.blocked
+    ? `${state.blocked.at} 检测到连接状态 ${state.blocked.mode}，WhatsApp 可能已封禁或限制此账号。请先在手机上确认账号状态。解除提示前不能开始发送。`
+    : '';
+  $('driverNotice').hidden = !state.driverNotice;
+  $('driverNoticeText').textContent = state.driverNotice || '';
   const task = state.current;
   const badge = $('phaseBadge');
   badge.className = 'badge';
@@ -141,7 +148,7 @@ function renderState(state) {
 
   const main = $('btnMain');
   main.textContent = state.phase === 'paused' ? '继续' : '开始';
-  main.disabled = state.phase === 'running' || state.phase === 'waiting';
+  main.disabled = state.phase === 'running' || state.phase === 'waiting' || Boolean(state.blocked);
   $('btnSkip').disabled = !task || task.stage === 'sending';
   $('btnStop').disabled = state.phase === 'idle';
 }
@@ -191,13 +198,23 @@ async function checkPage() {
   };
   const [tab] = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
   if (!tab) return add('没有打开 WhatsApp 网页版，请先打开 https://web.whatsapp.com', 'bad');
+  const { sendDriver } = await getSettings();
   let res;
   try {
-    res = await chrome.tabs.sendMessage(tab.id, { type: 'wa:checkSelectors' });
+    res = await chrome.tabs.sendMessage(tab.id, { type: 'wa:checkSelectors', driver: sendDriver });
   } catch {
     return add('WhatsApp 页面上还没有加载插件脚本，请刷新 WhatsApp 页面后再试。', 'bad');
   }
   if (!res?.ok) return add(`检查失败：${res?.error || '未知错误'}`, 'bad');
+  if (sendDriver === 'wajs') {
+    const w = res.wajs;
+    if (!w) add('wa-js：未加载（初始化失败，可能已自动切回 DOM）', 'bad');
+    else {
+      add(`wa-js ${w.version}：${w.ready ? '已就绪' : '未就绪'}，连接状态 ${w.streamMode || '未知'}`, w.ready ? 'ok' : 'bad');
+      add(w.missing.length ? `✘ 缺少函数：${w.missing.join('、')}` : `✔ 所需函数齐全（WPP.chat ${w.chatKeys} 个、WPP.contact ${w.contactKeys} 个）`, w.missing.length ? 'bad' : 'ok');
+    }
+    add('以下是 DOM 驱动的页面元素（wa-js 发送不依赖它们）：', 'na');
+  }
   for (const item of res.report) {
     if (item.found) {
       add(`✔ ${item.desc}：${item.selector}（${item.count} 个）`, 'ok');
@@ -231,6 +248,10 @@ $('autoOk').addEventListener('click', async () => {
 $('btnMain').addEventListener('click', () => runAction(lastState?.phase === 'paused' ? 'run:resume' : 'run:start', $('btnMain')));
 $('btnSkip').addEventListener('click', () => runAction('run:skip', $('btnSkip')));
 $('btnStop').addEventListener('click', () => runAction('run:stop', $('btnStop')));
+$('btnClearBlock').addEventListener('click', () => {
+  if (confirm('确认账号已经恢复正常了吗？解除后可以重新开始发送。')) runAction('run:clearBlock', $('btnClearBlock'));
+});
+$('btnDismissNotice').addEventListener('click', () => runAction('run:dismissNotice', $('btnDismissNotice')));
 $('btnOpenData').addEventListener('click', () => openDataPage().catch((err) => log.error('打开数据表失败', err)));
 $('btnOptions').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('btnCheck').addEventListener('click', () => checkPage().catch((err) => log.error(err)));

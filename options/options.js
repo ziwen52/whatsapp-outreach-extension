@@ -1,4 +1,4 @@
-// 设置页：数据源、开场白模板、默认称呼、发送节奏。
+// 设置页：数据源、发送驱动、开场白模板、默认称呼、发送节奏。
 import { DATA_SOURCE_OPTIONS } from '../datasource/index.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
 import { splitTemplates } from '../shared/template.js';
@@ -49,6 +49,7 @@ async function init() {
     label.append(radio, ' ', opt.label);
     container.append(label);
   }
+  for (const radio of document.querySelectorAll('input[name="sendDriver"]')) radio.checked = radio.value === settings.sendDriver;
   templatesEl.value = settings.templates;
   defaultNameEl.value = settings.defaultName;
   for (const key of [...NUMBER_FIELDS, ...TIME_FIELDS]) $(key).value = settings[key];
@@ -63,8 +64,10 @@ $('btnSave').addEventListener('click', async () => {
   $('pacingError').textContent = pacing.error || '';
   if (pacing.error) return;
   const checked = container.querySelector('input[name="dataSource"]:checked');
+  const driver = document.querySelector('input[name="sendDriver"]:checked');
   await saveSettings({
     ...(checked ? { dataSource: checked.value } : {}),
+    ...(driver ? { sendDriver: driver.value } : {}),
     templates: templatesEl.value,
     defaultName: defaultNameEl.value.trim(),
     ...pacing.values,

@@ -1,8 +1,10 @@
-// 后台 service worker（ES module）：打开侧边栏、转发消息给发送队列、响应闹钟。
+// 后台 service worker（ES module）：打开侧边栏、转发消息给发送队列、响应闹钟、按需注入 wa-js。
 // 所有状态都在 storage 里，这里不保存任何内存状态，service worker 随时被回收也没关系。
 import { createLogger } from '../shared/logger.js';
 import * as queue from './queue.js';
 import { ALARM_NEXT, ALARM_WATCHDOG } from './scheduler.js';
+import { injectWajs } from './injector.js';
+import { getSettings } from '../shared/storage.js';
 
 const log = createLogger('后台');
 
@@ -35,8 +37,17 @@ const handlers = {
   'run:resume': () => queue.resume(),
   'run:skip': () => queue.skip(),
   'run:stop': () => queue.stop(),
+  'run:clearBlock': () => queue.clearBlock(),
+  'run:dismissNotice': () => queue.dismissDriverNotice(),
   // WhatsApp 页面的内容脚本
-  'content:ready': (msg, sender) => queue.onContentReady(sender.tab?.id, msg.url),
+  'content:ready': async (msg, sender) => {
+    const res = await queue.onContentReady(sender.tab?.id, msg.url);
+    const { sendDriver } = await getSettings();
+    return { ...res, driver: sendDriver };
+  },
+  'content:injectWajs': (msg, sender) => injectWajs(sender.tab?.id),
+  'content:driverInitFailed': (msg, sender) => queue.onDriverInitFailed(sender.tab?.id, msg),
+  'content:streamMode': (msg, sender) => queue.onStreamMode(sender.tab?.id, msg),
   'content:checked': (msg, sender) => queue.onContentChecked(sender.tab?.id, msg),
   'content:opened': (msg, sender) => queue.onContentOpened(sender.tab?.id, msg),
   'content:sent': (msg, sender) => queue.onContentSent(sender.tab?.id, msg),

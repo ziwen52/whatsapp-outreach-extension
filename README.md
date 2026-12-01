@@ -7,6 +7,7 @@
 - 三种发送模式：人工确认（默认，填好内容后由你按回车）、批次半自动、全自动。
 - 节奏控制：随机间隔、批次与批间休息、每日上限、单次会话上限、允许发送的时间段；连续失败自动暂停。
 - 断点续发：中断后先核对聊天记录，绝不重复发送。
+- 两种发送驱动：DOM（默认，模拟页面操作）和 wa-js（试验，基于 [WPPConnect/WA-JS](https://github.com/wppconnect-team/wa-js)，不刷新页面）；wa-js 出错时自动切回 DOM，检测到账号封禁状态立即停止发送。
 - 数据源：第一版使用插件内置的本地数据表（支持粘贴、CSV、Excel 导入），计划以后接入飞书电子表格。
 - 数据表列：手机号、客户名、公司、国家、话术模板、状态、发送时间、已发内容、失败原因、最后回复时间、备注。
 
@@ -29,4 +30,9 @@
 
 ## 许可证
 
-[MIT](LICENSE)。第三方库见 [vendor/README.md](vendor/README.md)（SheetJS，Apache-2.0）。
+[MIT](LICENSE)。
+
+本插件随附以下第三方库，均为 Apache-2.0 许可证，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [vendor/README.md](vendor/README.md)：
+
+- [SheetJS](https://sheetjs.com/)（`vendor/xlsx.js`）：读取 Excel 文件。
+- [WPPConnect/WA-JS](https://github.com/wppconnect-team/wa-js)（`vendor/wppconnect-wa.js`）：wa-js 发送驱动。本插件注入它时关闭了其默认的 Google Analytics 统计和第三方链接预览服务器。

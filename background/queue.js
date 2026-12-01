@@ -20,9 +20,9 @@
 // 所有操作用同一把队列锁串行执行；页面回报都带 recordId，与当前任务不符的直接忽略。
 import * as ds from '../datasource/index.js';
 import { STATUS } from '../datasource/index.js';
-import { KEYS, get, update, withLock, getSettings } from '../shared/storage.js';
+import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { chooseOpening, allOpenings } from '../shared/template.js';
-import { buildSendUrl, REASON } from '../content/whatsapp-driver.js';
+import { buildSendUrl, REASON, DRIVER } from '../content/drivers/common.js';
 import * as scheduler from './scheduler.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -42,7 +42,13 @@ const RECENT_LIMIT = 10;
 const DELAY = Object.freeze({ failed: 5000, retry: 10_000, short: 1500 });
 const WATCHDOG = Object.freeze({ open: 150_000, sending: 120_000 });
 // 可恢复（发送前就失败，一定没发出）的失败原因：自动重试 1 次。「号码未注册」等不重试。
-const RETRYABLE = new Set([REASON.TIMEOUT, REASON.FILL_FAILED, REASON.NO_SEND_BUTTON]);
+// 按前缀匹配（wa-js 的原因后面会附带细节）。
+const RETRYABLE = [REASON.TIMEOUT, REASON.FILL_FAILED, REASON.NO_SEND_BUTTON, REASON.DRIVER_NOT_READY, REASON.CHECK_FAILED];
+const isRetryable = (reason) => RETRYABLE.some((r) => String(reason).startsWith(r));
+// wa-js 连续出错这么多次自动切回 DOM 驱动
+const MAX_DRIVER_ERRORS = 3;
+// 封禁类连接状态（WPP.on('conn.stream_mode_changed')），出现时立即停止一切发送
+export const BLOCK_MODES = Object.freeze(['TOS_BLOCK', 'SMB_TOS_BLOCK']);
 
 const DEFAULT_RUN_STATE = Object.freeze({
   phase: PHASE.IDLE,
@@ -59,6 +65,9 @@ const DEFAULT_RUN_STATE = Object.freeze({
   batchCount: 0,
   consecutiveFailures: 0,
   recent: [],
+  blocked: null, // { mode, at }：账号被封禁 / 限制，解除前不能开始
+  wajsErrors: 0, // wa-js 驱动连续出错次数
+  driverNotice: '', // 驱动自动切换等提示
 });
 
 const serial = (fn) => withLock(QUEUE_LOCK, fn);
@@ -147,8 +156,13 @@ function isSendUrlFor(url, phone) {
 
 // ---------- 打开对话 ----------
 
-/** 在 WhatsApp 标签页里打开对话：优先让内容脚本跳转，失败时直接改标签页地址；没有标签页就新建。 */
+/**
+ * 在 WhatsApp 标签页里开始任务：
+ * - wa-js：不刷新页面，直接让内容脚本执行（wa:run）；内容脚本不在时打开 WhatsApp 首页，加载后由 content:ready 接手；
+ * - DOM：优先让内容脚本跳转到 /send 链接，失败时直接改标签页地址；没有标签页就新建。
+ */
 async function openInWhatsAppTab(task, preferredTabId) {
+  if (task.driver === DRIVER.WAJS) return runInWhatsAppTab(task, preferredTabId);
   const text = task.stage === STAGE.CHECKING ? '' : task.text;
   const url = buildSendUrl(task.phone, text);
   const tabs = await chrome.tabs.query({ url: WA_URL_PATTERN });
@@ -170,8 +184,30 @@ async function openInWhatsAppTab(task, preferredTabId) {
   return tab.id;
 }
 
+async function runInWhatsAppTab(task, preferredTabId) {
+  const home = 'https://web.whatsapp.com/';
+  const tabs = await chrome.tabs.query({ url: WA_URL_PATTERN });
+  let tab = tabs.find((t) => t.id === preferredTabId) || tabs[0];
+  if (!tab) {
+    tab = await chrome.tabs.create({ url: home, active: true });
+    return tab.id;
+  }
+  let handled = false;
+  try {
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'wa:run', task: { ...task, tabId: tab.id } });
+    handled = Boolean(res?.ok);
+  } catch {
+    handled = false;
+  }
+  if (!handled) await chrome.tabs.update(tab.id, { url: home });
+  await chrome.tabs.update(tab.id, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  return tab.id;
+}
+
 function makeTask(record, stage, { text = '', checkTexts = [], retries = 0 } = {}) {
   return {
+    driver: DRIVER.DOM, // beginTask 时按设置填写
     recordId: record.id,
     phone: record.手机号,
     name: record.客户名,
@@ -186,10 +222,11 @@ function makeTask(record, stage, { text = '', checkTexts = [], retries = 0 } = {
   };
 }
 
-/** 先把任务写入 storage，再跳转页面；页面加载后由 content.js 接着执行。 */
+/** 先把任务写入 storage，再跳转页面（DOM）或通知页面执行（wa-js）；页面加载后由 content.js 接着执行。 */
 async function beginTask(task) {
   const now = Date.now();
-  const t = { ...task, navigatedAt: now, stageSince: now };
+  const { sendDriver } = await getSettings();
+  const t = { ...task, driver: sendDriver === DRIVER.WAJS ? DRIVER.WAJS : DRIVER.DOM, navigatedAt: now, stageSince: now };
   const state = await patchRunState({
     phase: PHASE.RUNNING,
     current: t,
@@ -419,7 +456,7 @@ async function handleFailure(task, reason, { possiblySent = false } = {}) {
     await toChecking({ ...task, retries: task.retries + 1 }, `${label(task)}：${reason}，正在核对是否已经发出……`);
     return;
   }
-  if (RETRYABLE.has(reason) && task.retries < MAX_RETRIES) {
+  if (isRetryable(reason) && task.retries < MAX_RETRIES) {
     await patchRunState((s) => ({
       current: null,
       retry: { recordId: task.recordId, retries: task.retries + 1, text: task.text, stage: task.stage },
@@ -440,13 +477,46 @@ function currentFor(state, recordId, stages) {
   return t;
 }
 
+/** 驱动自动切回 DOM（wa-js 初始化失败或连续出错）。 */
+async function fallbackToDom(why) {
+  const settings = await getSettings();
+  if (settings.sendDriver !== DRIVER.WAJS) return;
+  await saveSettings({ sendDriver: DRIVER.DOM });
+  await patchRunState({ wajsErrors: 0, driverNotice: `wa-js 驱动${why}，已自动切回 DOM 驱动。可在设置里再切换回来。` });
+  log.warn('wa-js 驱动自动切回 DOM：', why);
+}
+
+/** 记录 wa-js 驱动的成败：初始化失败或连续出错 3 次时切回 DOM。 */
+async function noteDriver(task, msg) {
+  if (task.driver !== DRIVER.WAJS) return;
+  if (msg.driverInitFailed) {
+    await fallbackToDom(`初始化失败（${msg.reason}）`);
+    return;
+  }
+  if (msg.driverError) {
+    const state = await patchRunState((s) => ({ wajsErrors: s.wajsErrors + 1 }));
+    if (state.wajsErrors >= MAX_DRIVER_ERRORS) await fallbackToDom(`连续出错 ${state.wajsErrors} 次`);
+  } else if (msg.type === 'content:sent' || (msg.type === 'content:checked' && msg.ok)) {
+    await patchRunState({ wajsErrors: 0 });
+  }
+}
+
+function blockedMessage(blocked) {
+  return `账号状态异常（${blocked.mode}），可能已被 WhatsApp 封禁或限制。已停止所有发送。请先在手机上确认账号状态，确认恢复正常后再点「解除提示」。`;
+}
+
 // ---------- 对外操作（侧边栏） ----------
 
 export function start() {
   return serial(async () => {
     const state = await getRunState();
     if (state.phase !== PHASE.IDLE) return state;
+    if (state.blocked) {
+      await patchRunState({ message: blockedMessage(state.blocked) });
+      return getRunState();
+    }
     await patchRunState({
+      driverNotice: '',
       phase: PHASE.RUNNING,
       session: { count: 0, startedAt: Date.now() },
       batchCount: 0,
@@ -464,6 +534,10 @@ export function resume() {
   return serial(async () => {
     const state = await getRunState();
     if (state.phase !== PHASE.PAUSED) return state;
+    if (state.blocked) {
+      await patchRunState({ message: blockedMessage(state.blocked) });
+      return getRunState();
+    }
     await patchRunState({
       phase: PHASE.RUNNING,
       batchCount: state.pauseReason === 'batch' ? 0 : state.batchCount,
@@ -571,11 +645,12 @@ export function onContentReady(tabId, url) {
 }
 
 /** 核对结果。 */
-export function onContentChecked(tabId, { recordId, ok, found, text, reason, fatal }) {
+export function onContentChecked(tabId, { recordId, ok, found, text, reason, fatal, ...extra }) {
   return serial(async () => {
     const state = await getRunState();
     const task = currentFor(state, recordId, [STAGE.CHECKING]);
     if (!task) return {};
+    await noteDriver(task, { type: 'content:checked', ok, reason, ...extra });
     if (!ok) {
       if (fatal) await stopInner(`${reason}。已停止。`);
       else await handleFailure(task, reason || '未知原因');
@@ -605,11 +680,12 @@ export function onContentChecked(tabId, { recordId, ok, found, text, reason, fat
 }
 
 /** 对话打开结果。返回 action：'click' 自动发送 / 'wait' 等用户按回车 / 'none'。 */
-export function onContentOpened(tabId, { recordId, ok, reason, fatal, usedFallback }) {
+export function onContentOpened(tabId, { recordId, ok, reason, fatal, usedFallback, ...extra }) {
   return serial(async () => {
     const state = await getRunState();
     const task = currentFor(state, recordId, [STAGE.OPENING]);
     if (!task) return { action: 'none' };
+    await noteDriver(task, { type: 'content:opened', ok, reason, ...extra });
     if (ok) {
       const settings = await getSettings();
       const fill = usedFallback ? '（备用方式写入）' : '';
@@ -644,6 +720,7 @@ export function onContentSent(tabId, { recordId, text }) {
     const state = await getRunState();
     const task = currentFor(state, recordId, [STAGE.WAITING_SEND, STAGE.SENDING]);
     if (!task) return {};
+    await noteDriver(task, { type: 'content:sent' });
     await markSent(task, text, 'sent');
     await scheduleAfter('sent');
     return {};
@@ -651,11 +728,12 @@ export function onContentSent(tabId, { recordId, text }) {
 }
 
 /** 发送阶段失败。possiblySent：可能已经发出（需要核对）。 */
-export function onContentFailed(tabId, { recordId, reason, possiblySent }) {
+export function onContentFailed(tabId, { recordId, reason, possiblySent, ...extra }) {
   return serial(async () => {
     const state = await getRunState();
     const task = currentFor(state, recordId, [STAGE.WAITING_SEND, STAGE.SENDING]);
     if (!task) return {};
+    await noteDriver(task, { type: 'content:failed', reason, ...extra });
     await handleFailure(task, reason || '未知原因', { possiblySent: Boolean(possiblySent) });
     return {};
   });
@@ -678,5 +756,41 @@ export function onBrowserStartup() {
     if (state.phase !== PHASE.IDLE || state.current) {
       await stopInner('浏览器重新启动，发送已停止，请重新点击「开始」。');
     }
+  });
+}
+
+// ---------- wa-js 驱动事件 ----------
+
+/** 页面加载时 wa-js 初始化失败（尚无任务时也会报告）：切回 DOM。 */
+export function onDriverInitFailed(tabId, { reason }) {
+  return serial(async () => {
+    const settings = await getSettings();
+    if (settings.sendDriver === DRIVER.WAJS) await fallbackToDom(`初始化失败（${reason}）`);
+  });
+}
+
+/** 连接状态变化：封禁类状态立即停止所有发送，并记录 blocked，解除前不能开始。 */
+export function onStreamMode(tabId, { mode }) {
+  return serial(async () => {
+    if (!BLOCK_MODES.includes(String(mode))) return;
+    const blocked = { mode: String(mode), at: formatDateTime() };
+    log.error('检测到封禁类连接状态：', mode);
+    await stopInner(blockedMessage(blocked));
+    await patchRunState({ blocked });
+  });
+}
+
+/** 用户确认账号已恢复正常后解除提示。 */
+export function clearBlock() {
+  return serial(async () => {
+    await patchRunState({ blocked: null, message: '已解除账号异常提示。' });
+    return getRunState();
+  });
+}
+
+export function dismissDriverNotice() {
+  return serial(async () => {
+    await patchRunState({ driverNotice: '' });
+    return getRunState();
   });
 }

@@ -33,6 +33,17 @@
   </fieldset>
 
   <fieldset>
+    <legend>发送驱动</legend>
+    <label><input type="radio" name="sendDriver" value="dom"> DOM（默认）：模拟在页面上操作，打开对话会刷新页面</label>
+    <label><input type="radio" name="sendDriver" value="wajs"> wa-js（试验）：用 WPPConnect/WA-JS 直接调用 WhatsApp Web 内部函数，不刷新页面</label>
+    <p class="hint">
+      wa-js 依赖 WhatsApp Web 的内部实现，WhatsApp 更新后可能失效；初始化失败或连续出错 3 次会自动切回 DOM。<br>
+      选用 wa-js 时会监听账号连接状态，一旦出现 TOS_BLOCK / SMB_TOS_BLOCK 等封禁状态，立即停止所有发送。<br>
+      wa-js 已关闭其默认的 Google Analytics 统计和第三方链接预览服务器，不会向这些服务发送数据。
+    </p>
+  </fieldset>
+
+  <fieldset>
     <legend>开场白模板</legend>
     <textarea id="templates" spellcheck="false" placeholder="Hi {客户名}, this is ... from ...&#10;---&#10;{客户名}您好，我是……"></textarea>
     <p class="hint">

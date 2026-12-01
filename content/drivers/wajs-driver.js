@@ -1,0 +1,186 @@
+// wa-js 驱动（试验性）：通过注入页面的 WPPConnect/WA-JS（全局对象 WPP）直接调用 WhatsApp Web 内部函数，
+// 不刷新页面、不依赖页面元素定位。
+//
+// 本文件运行在内容脚本（隔离环境）里；WPP 运行在页面自己的环境（MAIN world）里，由后台注入
+// vendor/wppconnect-wa.js 和 wajs-bridge.js。两边只通过 window.postMessage 通信，只接受带固定标识的消息。
+// 驱动接口见 common.js。
+import { REASON, DriverError, sleep, abortError, matchesAnyText } from './common.js';
+
+export const name = 'wajs';
+
+const TAG = '__WA_OUTREACH_BRIDGE_V1__';
+const INIT_TIMEOUT_MS = 60_000;
+const CALL_TIMEOUT_MS = 30_000;
+
+let seq = 0;
+const pending = new Map(); // 请求 id → { resolve, reject, timer }
+const listeners = { stream_mode: new Set(), incoming: new Set(), ready: new Set() };
+
+window.addEventListener('message', (event) => {
+  if (event.source !== window) return;
+  const msg = event.data;
+  if (!msg || msg.tag !== TAG) return;
+  if (msg.dir === 'res') {
+    const p = pending.get(msg.id);
+    if (!p) return;
+    pending.delete(msg.id);
+    clearTimeout(p.timer);
+    if (msg.ok) p.resolve(msg.result);
+    else p.reject(Object.assign(new Error(msg.error?.message || '未知错误'), msg.error || {}));
+  } else if (msg.dir === 'evt') {
+    for (const cb of listeners[msg.event] || []) {
+      try {
+        cb(msg.data);
+      } catch (err) {
+        console.warn('[建联助手:wa-js] 事件回调出错', err);
+      }
+    }
+  }
+});
+
+/** 调用桥接脚本里的方法。timeout 为 0 表示不限时（可通过 signal 取消）。 */
+function call(method, params = {}, { timeout = CALL_TIMEOUT_MS, signal } = {}) {
+  const id = `${Date.now()}-${++seq}`;
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortError());
+    const timer = timeout
+      ? setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`wa-js 调用 ${method} 超时`));
+        }, timeout)
+      : null;
+    pending.set(id, { resolve, reject, timer });
+    signal?.addEventListener(
+      'abort',
+      () => {
+        if (!pending.has(id)) return;
+        pending.delete(id);
+        clearTimeout(timer);
+        window.postMessage({ tag: TAG, dir: 'req', id: `${id}-cancel`, method: 'cancel', params: { reqId: id } }, location.origin);
+        reject(abortError());
+      },
+      { once: true },
+    );
+    window.postMessage({ tag: TAG, dir: 'req', id, method, params }, location.origin);
+  });
+}
+
+// ---------- 初始化 ----------
+
+let readyStatus = null;
+
+/** 查询桥接状态；桥接还没注入时返回 null。 */
+export async function getStatus() {
+  try {
+    return await call('status', {}, { timeout: 2000 });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 请后台注入 wa-js 和桥接脚本，等待 WPP 就绪并检查所需函数。
+ * 返回 { ok: true, status } 或 { ok: false, reason }。失败后可再次调用重试。
+ */
+export async function init({ signal, timeout = INIT_TIMEOUT_MS } = {}) {
+  if (readyStatus) return { ok: true, status: readyStatus };
+  let injected;
+  try {
+    injected = await chrome.runtime.sendMessage({ type: 'content:injectWajs' });
+  } catch (err) {
+    return { ok: false, reason: `${REASON.DRIVER_NOT_READY}：无法联系后台（${err.message}）` };
+  }
+  if (!injected?.ok) return { ok: false, reason: `${REASON.DRIVER_NOT_READY}：注入失败（${injected?.error || '未知原因'}）` };
+
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const status = await getStatus();
+    if (status?.loaded && status.missing.length) {
+      return { ok: false, reason: `${REASON.DRIVER_NOT_READY}：当前 wa-js 缺少函数 ${status.missing.join('、')}` };
+    }
+    if (status?.ready) {
+      readyStatus = status;
+      return { ok: true, status };
+    }
+    if (Date.now() >= deadline) return { ok: false, reason: `${REASON.DRIVER_NOT_READY}：等待 WPP 就绪超时（${Math.round(timeout / 1000)} 秒）` };
+    await sleep(1000, signal);
+  }
+}
+
+/** 连接状态变化（例如 TOS_BLOCK 封禁）时回调。 */
+export function onStreamMode(callback) {
+  listeners.stream_mode.add(callback);
+  return () => listeners.stream_mode.delete(callback);
+}
+
+// ---------- 驱动接口 ----------
+
+export async function isReady() {
+  const status = await getStatus();
+  return Boolean(status?.ready && !status.missing.length);
+}
+
+export async function checkNumber(phone) {
+  try {
+    return await call('checkNumber', { phone });
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** 直接发送并等到「已发出」。失败抛出 DriverError。 */
+export async function sendText(phone, text, { signal } = {}) {
+  try {
+    const res = await call('sendText', { phone, text }, { timeout: 120_000, signal });
+    return { text: res.text ?? text, matched: true };
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    if (err.code === 'NOT_REGISTERED') throw new DriverError(REASON.NOT_REGISTERED);
+    throw new DriverError(err.message || REASON.SEND_ERROR, { possiblySent: err.possiblySent !== false, driverError: true });
+  }
+}
+
+export function onIncomingMessage(callback) {
+  listeners.incoming.add(callback);
+  call('subscribeIncoming').catch(() => {});
+  return () => listeners.incoming.delete(callback);
+}
+
+// ---------- 各阶段用到的辅助方法 ----------
+
+/**
+ * 断点续发核对：这个对话里自己发出的最近 50 条消息中是否有 texts 之一。
+ * 返回 { ok: true, found, text } 或 { ok: false, reason, driverError }。
+ */
+export async function findSentMessage(phone, texts) {
+  let res;
+  try {
+    res = await call('recentOutgoing', { phone, count: 50 });
+  } catch (err) {
+    return { ok: false, reason: `${REASON.CHECK_FAILED}：${err.message}`, driverError: true };
+  }
+  if (!res.registered) return { ok: false, reason: REASON.NOT_REGISTERED };
+  const hit = res.bodies.slice().reverse().find((body) => matchesAnyText(body, texts));
+  return hit ? { ok: true, found: true, text: hit } : { ok: true, found: false };
+}
+
+/** 人工模式：打开对话并把开场白填进输入框。 */
+export async function openAndFill(phone, text) {
+  try {
+    await call('openAndFill', { phone, text });
+  } catch (err) {
+    if (err.code === 'NOT_REGISTERED') throw new DriverError(REASON.NOT_REGISTERED);
+    throw new DriverError(REASON.FILL_FAILED, { possiblySent: false, driverError: true });
+  }
+}
+
+/** 人工模式：等用户在这个对话里发出新消息并已发出（不限时，可通过 signal 取消）。 */
+export async function waitForOutgoing(phone, { signal } = {}) {
+  try {
+    const res = await call('waitOutgoing', { phone }, { timeout: 0, signal });
+    return { text: res.text, matched: true };
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    throw new DriverError(err.message, { possiblySent: true, driverError: !err.possiblySent });
+  }
+}

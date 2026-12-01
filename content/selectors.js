@@ -57,10 +57,15 @@ export const SELECTORS = {
     situational: true,
     candidates: ['#main div[data-id^="true_"]', '#main div.message-out', '#main [class*="message-out"]'],
   },
+  incomingMessage: {
+    desc: '对方发来的消息',
+    situational: true,
+    candidates: ['#main div[data-id^="false_"]', '#main div.message-in', '#main [class*="message-in"]'],
+  },
   messageText: {
     desc: '消息文字',
     situational: true,
-    within: 'outgoingMessage',
+    within: 'outgoingMessage', // 自检时在自己发出的消息里检查；代码里也用于对方消息
     candidates: ['span.selectable-text', '[data-pre-plain-text] span[dir]', '.copyable-text'],
   },
   messageAck: {
