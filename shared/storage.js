@@ -9,6 +9,8 @@ export const KEYS = Object.freeze({
   LOCAL_RECORDS: 'ds_local_records',
   RUN_STATE: 'run_state',
   AUTOREPLY_STATE: 'autoreply_state',
+  LOGS: 'logs', // 运行日志（最近 2000 条，见 shared/logger.js）
+  ALERT: 'last_alert', // 最近一次错误，侧边栏醒目提示
 });
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -37,11 +39,21 @@ export const DEFAULT_SETTINGS = Object.freeze({
 const LOCK_NAME = 'wa-outreach:storage-write';
 
 const fallbackChains = new Map();
+const LOCK_TIMEOUT_MS = 180_000;
 
-/** 用指定名字的锁串行执行 fn（跨页面 / service worker 共享）。不同名字的锁互不影响。 */
+/**
+ * 用指定名字的锁串行执行 fn（跨页面 / service worker 共享）。不同名字的锁互不影响。
+ * 等待锁超过 3 分钟抛错（不会在没拿到锁的情况下执行 fn），避免某一方卡住导致全部死锁。
+ */
 export function withLock(name, fn) {
   if (globalThis.navigator?.locks?.request) {
-    return navigator.locks.request(name, () => fn());
+    const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(LOCK_TIMEOUT_MS) : undefined;
+    return navigator.locks.request(name, signal ? { signal } : {}, () => fn()).catch((err) => {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw new Error(`等待「${name}」超时（${LOCK_TIMEOUT_MS / 1000} 秒），可能有操作卡住了`);
+      }
+      throw err;
+    });
   }
   // 没有 Web Locks 时退化为本上下文内的 Promise 链。
   const run = (fallbackChains.get(name) ?? Promise.resolve()).then(() => fn());

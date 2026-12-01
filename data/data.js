@@ -4,9 +4,10 @@ import * as ds from '../datasource/index.js';
 import { COLUMNS, STATUS, STATUS_LIST } from '../datasource/index.js';
 import { normalizePhone } from '../shared/phone.js';
 import { parseCSV, toCSV } from '../shared/csv.js';
-import { createLogger } from '../shared/logger.js';
+import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
 
 const log = createLogger('数据表');
+installGlobalErrorHandlers('数据表');
 const $ = (id) => document.getElementById(id);
 
 const state = {
@@ -434,6 +435,7 @@ async function importRows(rows, { ignoredColumns = [], fileName = '' } = {}) {
   }
 
   if (toAdd.length) await ds.addRecords(toAdd);
+  log.step('导入数据', { result: `${fileName || '粘贴'}：新增 ${added}、重复 ${duplicates.length}、不合格 ${invalid}` });
   showImportResult({ added, duplicates, invalid, ignoredColumns, fileName });
 }
 
@@ -525,6 +527,7 @@ async function deleteSelected() {
   if (!ids.length) return;
   if (!confirm(`确定删除选中的 ${ids.length} 条记录吗？删除后不能恢复。`)) return;
   const n = await ds.deleteRecords(ids);
+  log.step('删除记录', { result: `${n} 条` });
   state.selected.clear();
   toast(`已删除 ${n} 条记录`);
   await reload();
@@ -546,6 +549,7 @@ async function resetSelectedToPending() {
   for (const r of targets) {
     await ds.updateRecord(r.id, { 状态: STATUS.PENDING, 失败原因: '' });
   }
+  log.step('改回待发送', { result: `${targets.length} 条` });
   toast(`已将 ${targets.length} 条记录改回「待发送」`);
   await reload();
 }

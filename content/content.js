@@ -24,12 +24,33 @@
 
   async function send(message) {
     try {
-      return await chrome.runtime.sendMessage(message);
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('后台 3 分钟没有响应')), 180_000);
+      });
+      return await Promise.race([chrome.runtime.sendMessage(message), timeout]).finally(() => clearTimeout(timer));
     } catch (err) {
       console.warn('[建联助手:页面] 与后台通信失败：', err?.message || err);
       return null;
     }
   }
+
+  /** 写日志：内容脚本不能直接写存储，交给后台（号码由后台只保留后四位）。 */
+  function report(level, action, result = '', phone = '') {
+    const text = result instanceof Error ? result.message : String(result ?? '');
+    chrome.runtime
+      .sendMessage({ type: 'log:add', entries: [{ level, scope: 'WhatsApp', action, result: text, phone }] })
+      .catch(() => {});
+  }
+
+  // 本扩展脚本里未捕获的异常 / 未处理的 Promise 错误：写日志（后台会在侧边栏提示）。
+  const ownScript = (text) => String(text || '').includes(chrome.runtime.getURL(''));
+  window.addEventListener('error', (event) => {
+    if (ownScript(event.filename) || ownScript(event.error?.stack)) report('error', '页面脚本未捕获的异常', event.error || event.message);
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    if (ownScript(event.reason?.stack)) report('error', '页面脚本未处理的异步错误', event.reason);
+  });
 
   function cancelCurrent() {
     controller?.abort();
@@ -60,6 +81,7 @@
     if (domWatching) return;
     domWatching = true;
     const dom = await loadDriver('dom');
+    report('info', '开始监听新消息', 'DOM 驱动：只能看到当前打开的对话');
     dom.onIncomingMessage((m) => send({ type: 'content:incoming', driver: 'dom', ...m }));
     dom.onUnreadChange((count) => send({ type: 'content:domUnread', count }));
   }
@@ -79,7 +101,8 @@
       }
       return { ok: true, text: sent.text };
     } catch (err) {
-      return { ok: false, error: err.message, possiblySent: Boolean(err.possiblySent) };
+      if (!err?.message) report('error', '发送自动回复出错', err, phone);
+      return { ok: false, error: err?.message || String(err), possiblySent: Boolean(err?.possiblySent) };
     }
   }
 
@@ -151,7 +174,10 @@
     try {
       let sent;
       if (reply.action === 'click') sent = await dom.sendText(task.phone, task.text, { signal, before });
-      else if (reply.action === 'wait') sent = await dom.detectSent({ expectedText: task.text, before, signal });
+      else if (reply.action === 'wait') {
+        // 人工确认：最多等 30 分钟，超时后后台会停止并保持「发送中」，下次开始先核对。
+        sent = await dom.detectSent({ expectedText: task.text, before, signal, appearTimeoutReason: dom.REASON.MANUAL_TIMEOUT });
+      }
       else return;
       await send({ type: 'content:sent', recordId: task.recordId, text: sent.text, matched: sent.matched });
     } catch (err) {
@@ -234,15 +260,18 @@
         else await runDomSend(dom, task, signal);
       }
     } catch (err) {
-      if (!isAbort(err)) console.error('[建联助手:页面] 执行任务出错', err);
+      if (!isAbort(err)) {
+        console.error('[建联助手:页面] 执行任务出错', err);
+        report('error', '执行任务出错', err, task.phone);
+      }
     }
   }
 
   async function main() {
     const res = await send({ type: 'content:ready', url: initialUrl });
     if (!res?.ok) return;
-    if (res.driver === 'wajs') watchStreamMode();
-    else watchDomIncoming();
+    const watching = res.driver === 'wajs' ? watchStreamMode() : watchDomIncoming();
+    watching.catch((err) => report('error', '启动消息监听出错', err));
     if (!res.task) return;
     if (res.navigate) {
       const dom = await loadDriver('dom');
@@ -252,5 +281,8 @@
     await runTask(res.task);
   }
 
-  main();
+  main().catch((err) => {
+    console.error('[建联助手:页面] 初始化出错', err);
+    report('error', '页面脚本初始化出错', err);
+  });
 })();

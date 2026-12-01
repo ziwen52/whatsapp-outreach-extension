@@ -4,7 +4,7 @@
 // 本文件运行在内容脚本（隔离环境）里；WPP 运行在页面自己的环境（MAIN world）里，由后台注入
 // vendor/wppconnect-wa.js 和 wajs-bridge.js。两边只通过 window.postMessage 通信，只接受带固定标识的消息。
 // 驱动接口见 common.js。
-import { REASON, DriverError, sleep, abortError, matchesAnyText } from './common.js';
+import { REASON, DriverError, MANUAL_WAIT_MS, sleep, abortError, matchesAnyText, withTimeout } from './common.js';
 
 export const name = 'wajs';
 
@@ -86,7 +86,7 @@ export async function init({ signal, timeout = INIT_TIMEOUT_MS } = {}) {
   if (readyStatus) return { ok: true, status: readyStatus };
   let injected;
   try {
-    injected = await chrome.runtime.sendMessage({ type: 'content:injectWajs' });
+    injected = await withTimeout(chrome.runtime.sendMessage({ type: 'content:injectWajs' }), 30_000, '后台注入超时（30 秒）');
   } catch (err) {
     return { ok: false, reason: `${REASON.DRIVER_NOT_READY}：无法联系后台（${err.message}）` };
   }
@@ -123,7 +123,8 @@ export async function isReady() {
 export async function checkNumber(phone) {
   try {
     return await call('checkNumber', { phone });
-  } catch {
+  } catch (err) {
+    console.warn('[建联助手:wa-js] 查询号码失败，按「不确定」处理', err?.message || err);
     return 'unknown';
   }
 }
@@ -142,7 +143,7 @@ export async function sendText(phone, text, { signal, chatId } = {}) {
 
 export function onIncomingMessage(callback) {
   listeners.incoming.add(callback);
-  call('subscribeIncoming').catch(() => {});
+  call('subscribeIncoming').catch((err) => console.warn('[建联助手:wa-js] 订阅新消息失败', err?.message || err));
   return () => listeners.incoming.delete(callback);
 }
 
@@ -174,13 +175,14 @@ export async function openAndFill(phone, text) {
   }
 }
 
-/** 人工模式：等用户在这个对话里发出新消息并已发出（不限时，可通过 signal 取消）。 */
+/** 人工模式：等用户在这个对话里发出新消息并已发出（最多 30 分钟，可通过 signal 取消）。 */
 export async function waitForOutgoing(phone, { signal } = {}) {
   try {
-    const res = await call('waitOutgoing', { phone }, { timeout: 0, signal });
+    const res = await call('waitOutgoing', { phone, timeoutMs: MANUAL_WAIT_MS }, { timeout: MANUAL_WAIT_MS + 15_000, signal });
     return { text: res.text, matched: true };
   } catch (err) {
     if (err?.name === 'AbortError') throw err;
+    if (err.code === 'MANUAL_TIMEOUT') throw new DriverError(REASON.MANUAL_TIMEOUT);
     throw new DriverError(err.message, { possiblySent: true, driverError: !err.possiblySent });
   }
 }

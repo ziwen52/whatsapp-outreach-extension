@@ -16,6 +16,7 @@ import * as ds from '../datasource/index.js';
 import { STATUS } from '../datasource/index.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { decideReply } from '../shared/replies.js';
+import { withTimeout } from '../content/drivers/common.js';
 import { getRunState, runExclusive } from './queue.js';
 import * as scheduler from './scheduler.js';
 import { createLogger } from '../shared/logger.js';
@@ -108,6 +109,7 @@ export function onIncoming(tabId, msg) {
     if (id && state.seenIds.includes(id)) return {};
     await patchState((s) => ({ seenIds: id ? [id, ...s.seenIds].slice(0, SEEN_LIMIT) : s.seenIds }));
 
+    log.step('收到新消息', { phone: phone || chatId, result: `驱动 ${msg.driver || '?'}` });
     if (!phone) {
       await patchState((s) => ({ recent: withRecent(s.recent, { phone: chatId || '未知', result: '未处理', detail: '无法识别对方号码' }) }));
       return {};
@@ -121,7 +123,10 @@ export function onIncoming(tabId, msg) {
 
     const settings = await getSettings();
     if (!settings.autoReplyEnabled) return {};
-    const skip = (detail) => patchState((s) => ({ recent: withRecent(s.recent, { phone, name, result: '未回复', detail }) }));
+    const skip = (detail) => {
+      log.step('不自动回复', { phone, result: detail });
+      return patchState((s) => ({ recent: withRecent(s.recent, { phone, name, result: '未回复', detail }) }));
+    };
 
     if ((await getRunState()).blocked) {
       await skip('账号状态异常，已停止自动回复');
@@ -163,6 +168,7 @@ export function onIncoming(tabId, msg) {
       dueAt: Date.now() + delay,
       tries: 0,
     };
+    log.step('自动回复排队', { phone, result: `规则「${item.ruleLabel}」，${Math.round(delay / 1000)} 秒后` });
     // 先占位（rules[规则] = 'pending'），保证同一规则不会因为连续几条消息而重复回复。
     await patchState((s) => ({
       pending: [...s.pending, item],
@@ -192,9 +198,12 @@ async function sendToPage(item, driver) {
   const tab = await findWhatsAppTab();
   if (!tab) return { ok: false, error: '没有打开 WhatsApp 网页版', possiblySent: false };
   try {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: 'wa:reply', phone: item.phone, chatId: item.chatId, text: item.text, driver });
+    const sending = chrome.tabs.sendMessage(tab.id, { type: 'wa:reply', phone: item.phone, chatId: item.chatId, text: item.text, driver });
+    const res = await withTimeout(sending, 180_000, 'TIMEOUT');
     return res || { ok: false, error: '页面没有响应', possiblySent: false };
   } catch (err) {
+    // 超时：页面可能已经在发送，按「可能已发出」处理，不再重发。
+    if (err.message === 'TIMEOUT') return { ok: false, error: '页面 3 分钟没有回报发送结果', possiblySent: true };
     return { ok: false, error: `页面没有响应（${err.message}）`, possiblySent: false };
   }
 }
@@ -224,6 +233,7 @@ function takeDue() {
 }
 
 function release(item, result, detail) {
+  log.step(result === '回复失败' ? '自动回复失败' : '取消自动回复', { phone: item.phone, level: result === '回复失败' ? 'warn' : 'info', result: detail });
   return serial(() =>
     patchState((s) => ({
       contacts: contactWith(s, item.phone, (c) => {
@@ -266,6 +276,7 @@ export async function processDue() {
       continue;
     }
     if (res.ok) {
+      log.step('已自动回复', { phone: item.phone, result: `规则「${item.ruleLabel}」` });
       await serial(() =>
         patchState((st) => ({
           sentLog: [...st.sentLog, Date.now()],
@@ -274,6 +285,7 @@ export async function processDue() {
         })),
       );
     } else if (res.possiblySent) {
+      log.step('自动回复未确认', { phone: item.phone, level: 'warn', result: `${res.error}（可能已发出，不再重发）` });
       // 可能已经发出：保留占位，不再重发。
       await serial(() =>
         patchState((st) => ({
@@ -293,6 +305,7 @@ export async function processDue() {
 
 /** 自动回复总开关。关闭时清空待发的回复。 */
 export async function setEnabled(enabled) {
+  log.step(enabled ? '开启自动回复' : '关闭自动回复');
   await saveSettings({ autoReplyEnabled: Boolean(enabled) });
   if (!enabled) await clearPending('自动回复已关闭');
   return getAutoReplyState();

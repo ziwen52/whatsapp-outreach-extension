@@ -2,6 +2,10 @@
 import { DATA_SOURCE_OPTIONS } from '../datasource/index.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
 import { splitTemplates } from '../shared/template.js';
+import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
+
+const log = createLogger('设置');
+installGlobalErrorHandlers('设置');
 import { parseRulesText, newRuleId, splitKeywords } from '../shared/replies.js';
 
 const $ = (id) => document.getElementById(id);
@@ -159,6 +163,7 @@ $('btnSave').addEventListener('click', async () => {
     autoReplyHourlyLimit: hourly,
     autoReplyOnlyKnown: $('autoReplyOnlyKnown').checked,
   });
+  log.step('保存设置', { result: `驱动 ${driver?.value || '-'}，话术 ${rules.rules.length} 条` });
   $('savedMsg').hidden = false;
   setTimeout(() => ($('savedMsg').hidden = true), 1500);
 });

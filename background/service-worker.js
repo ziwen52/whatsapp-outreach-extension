@@ -1,6 +1,6 @@
 // 后台 service worker（ES module）：打开侧边栏、转发消息给发送队列、响应闹钟、按需注入 wa-js。
 // 所有状态都在 storage 里，这里不保存任何内存状态，service worker 随时被回收也没关系。
-import { createLogger } from '../shared/logger.js';
+import { createLogger, installGlobalErrorHandlers, appendEntries } from '../shared/logger.js';
 import * as queue from './queue.js';
 import { ALARM_NEXT, ALARM_WATCHDOG } from './scheduler.js';
 import { injectWajs } from './injector.js';
@@ -8,6 +8,7 @@ import * as autoreply from './autoreply.js';
 import { getSettings } from '../shared/storage.js';
 
 const log = createLogger('后台');
+installGlobalErrorHandlers('后台');
 
 // 点击扩展图标时打开侧边栏。每次 service worker 启动都设置一次，保证生效。
 chrome.sidePanel
@@ -57,6 +58,11 @@ const handlers = {
     return {};
   },
   'content:incoming': (msg, sender) => autoreply.onIncoming(sender.tab?.id, msg),
+  // WhatsApp 页面的日志（内容脚本不能直接写存储，交给后台写入）
+  'log:add': (msg) => {
+    appendEntries((msg.entries || []).slice(0, 50).map((e) => ({ ...e, scope: `页面:${e.scope || ''}` })));
+    return {};
+  },
   'content:domUnread': (msg, sender) => autoreply.onDomUnread(sender.tab?.id, msg),
   'content:checked': (msg, sender) => queue.onContentChecked(sender.tab?.id, msg),
   'content:opened': (msg, sender) => queue.onContentOpened(sender.tab?.id, msg),

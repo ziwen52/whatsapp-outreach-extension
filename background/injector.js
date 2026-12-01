@@ -1,5 +1,8 @@
 // 把 wa-js（vendor/wppconnect-wa.js）和桥接脚本（content/drivers/wajs-bridge.js）注入 WhatsApp Web 页面。
 // 用 chrome.scripting.executeScript 的 world: 'MAIN'，脚本都随插件打包，不从网上加载。
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('注入');
 
 /**
  * 注入前写入 window.WPPConfig（wa-js 加载时读取）：
@@ -38,5 +41,6 @@ export async function injectWajs(tabId) {
     await runInMain(tabId, { files: [FILES.wajs] });
   }
   if (!present.bridge) await runInMain(tabId, { files: [FILES.bridge] });
+  if (!present.wpp || !present.bridge) log.step('注入 wa-js', { result: `wa-js ${present.wpp ? '已存在' : '已注入'}，桥接脚本${present.bridge ? '已存在' : '已注入'}` });
   return { injected: !present.wpp || !present.bridge };
 }

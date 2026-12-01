@@ -59,6 +59,9 @@ button.link:hover { color: #1f2328; text-decoration: underline; }
 .switch-label strong { color: var(--muted); }
 .switch input:checked ~ .switch-label strong { color: var(--primary); }
 .banner.small { padding: 6px 10px; font-size: 12px; margin: 0; }
+.tools { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; }
+.row-actions { display: flex; gap: 12px; align-items: center; }
+.report .head { font-weight: 600; color: #1f2328; list-style: none; margin: 6px 0 2px -18px; }
 .banner { border-radius: 8px; padding: 10px 14px; }
 .banner p { margin: 6px 0; white-space: pre-wrap; }
 .banner.danger { background: #fdecea; border: 2px solid var(--danger); color: #8e1d12; }

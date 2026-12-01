@@ -53,6 +53,12 @@
     - 回复识别不受开关影响：数据表里这个号码的记录改「已回复」并写「最后回复时间」（「发送中」的只写时间）。
     - 自动回复总开关在侧边栏最上方，默认关闭；状态在 `autoreply_state` 键。同一客户同一规则只回复一次（排队时先占位）；回复前随机等 20~60 秒（alarms）；每小时上限；默认只回复数据表里的号码；`run_state.blocked` 时不回复并清空待回复。
     - DOM 驱动只能回复当前打开且属于该客户的对话，且要在队列锁内、队列没有当前任务时发送；输入框里有草稿时不发。
+13. **日志与错误**（`shared/logger.js`）：
+    - 关键步骤用 `log.step(动作, { phone, result })` 记录；`info/warn/error` 同时持久化（`logs` 键，最近 2000 条），可在侧边栏导出 txt。
+    - 号码只保留后四位，文字里的长数字串自动打码；**不记录消息正文、开场白、话术内容和任何凭证**。
+    - 每个扩展页面和 service worker 都调用 `installGlobalErrorHandlers(模块名)`；error 级别写入 `last_alert`，侧边栏醒目提示。不能静默吞掉错误，`catch` 里要么处理、要么记日志。
+    - 内容脚本不能直接写存储，用消息 `log:add` 交给后台写入。
+14. **所有等待都要有超时**：循环等待要有截止时间；跨页面消息用 `withTimeout`（`content/drivers/common.js`）；`withLock` 等锁超过 3 分钟抛错；人工确认等用户按回车最多 30 分钟（超时停止，记录保持「发送中」待核对）。
 
 ## 数据表列名（固定）
 
@@ -102,6 +108,7 @@ vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PA
   - `node -e "import('./shared/template.js').then(m => m.runSelfTests())"`
   - `node -e "import('./background/scheduler.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/replies.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/logger.js').then(m => m.runSelfTests())"`
 - 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）；同时更新 `vendor/README.md`（版本、来源、校验值）和 `THIRD_PARTY_NOTICES.md`（许可证）。
 
 ## Git 与发布

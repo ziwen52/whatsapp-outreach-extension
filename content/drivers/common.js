@@ -21,12 +21,14 @@ export const REASON = Object.freeze({
   DRIVER_NOT_READY: 'wa-js 驱动未就绪',
   CHECK_FAILED: '核对聊天记录失败',
   SEND_ERROR: 'wa-js 发送出错',
+  MANUAL_TIMEOUT: '等待手动发送超时',
 });
 
 export const OPEN_TIMEOUT_MS = 30_000; // 页面加载完成后，等待对话打开的时间
 export const LOAD_TIMEOUT_MS = 60_000; // 等待 WhatsApp 页面本身加载完成的时间
 export const ACK_TIMEOUT_MS = 60_000; // 消息出现后，等待「已发出」的时间
 export const APPEAR_TIMEOUT_MS = 20_000; // 自动发送后，等待消息出现在聊天记录里的时间
+export const MANUAL_WAIT_MS = 30 * 60_000; // 人工确认模式下，等用户按回车的最长时间
 
 /**
  * 驱动抛出的错误。
@@ -48,6 +50,15 @@ export function abortError() {
 
 export function isAbort(err) {
   return err?.name === 'AbortError';
+}
+
+/** 给 promise 加超时：超时后 reject（Error(message)）。所有跨页面的消息往来都要用。 */
+export function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message || `等待超时（${Math.round(ms / 1000)} 秒）`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 export function sleep(ms, signal) {

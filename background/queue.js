@@ -22,7 +22,7 @@ import * as ds from '../datasource/index.js';
 import { STATUS } from '../datasource/index.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { chooseOpening, allOpenings } from '../shared/template.js';
-import { buildSendUrl, REASON, DRIVER } from '../content/drivers/common.js';
+import { buildSendUrl, REASON, DRIVER, withTimeout } from '../content/drivers/common.js';
 import * as scheduler from './scheduler.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -142,7 +142,7 @@ async function findRecord(id) {
 async function notifyCancel(tabId) {
   if (!tabId) return;
   try {
-    await chrome.tabs.sendMessage(tabId, { type: 'wa:cancel' });
+    await withTimeout(chrome.tabs.sendMessage(tabId, { type: 'wa:cancel' }), 10_000);
   } catch {
     // 页面可能已关闭或正在加载，忽略。
   }
@@ -176,7 +176,7 @@ async function openInWhatsAppTab(task, preferredTabId) {
   }
   let handled = false;
   try {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: 'wa:open', phone: task.phone, text });
+    const res = await withTimeout(chrome.tabs.sendMessage(tab.id, { type: 'wa:open', phone: task.phone, text }), 10_000);
     handled = Boolean(res?.ok);
   } catch {
     handled = false; // 内容脚本还没注入（例如扩展刚重新加载）
@@ -197,7 +197,7 @@ async function runInWhatsAppTab(task, preferredTabId) {
   }
   let handled = false;
   try {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: 'wa:run', task: { ...task, tabId: tab.id } });
+    const res = await withTimeout(chrome.tabs.sendMessage(tab.id, { type: 'wa:run', task: { ...task, tabId: tab.id } }), 10_000);
     handled = Boolean(res?.ok);
   } catch {
     handled = false;
@@ -230,6 +230,10 @@ async function beginTask(task) {
   const now = Date.now();
   const { sendDriver } = await getSettings();
   const t = { ...task, driver: sendDriver === DRIVER.WAJS ? DRIVER.WAJS : DRIVER.DOM, navigatedAt: now, stageSince: now };
+  log.step(t.stage === STAGE.CHECKING ? '核对是否已发过' : '打开对话', {
+    phone: t.phone,
+    result: `驱动 ${t.driver}${t.attempts > 1 ? `，第 ${t.attempts} 次打开` : ''}${t.retries ? `，重试 ${t.retries}` : ''}`,
+  });
   const state = await patchRunState({
     phase: PHASE.RUNNING,
     current: t,
@@ -245,7 +249,7 @@ async function beginTask(task) {
       current: s.current?.recordId === t.recordId ? { ...s.current, tabId } : s.current,
     }));
   } catch (err) {
-    log.error('打开 WhatsApp 失败', err);
+    log.error('打开 WhatsApp 失败', err, `号码 ${t.phone}`);
     await stopInner(`打开 WhatsApp 失败：${err.message}`);
   }
 }
@@ -260,12 +264,16 @@ async function toChecking(task, message) {
 
 // ---------- 调度 ----------
 
+const WAIT_LABEL = { interval: '间隔等待', batchRest: '批间休息', window: '等待发送时间段', retry: '稍后重试', short: '短暂等待' };
+
 async function waitUntil(at, reason, message) {
+  log.step(WAIT_LABEL[reason] || '等待', { result: `约 ${Math.max(0, Math.round((at - Date.now()) / 1000))} 秒后继续` });
   await patchRunState({ phase: PHASE.WAITING, nextAt: at, waitReason: reason, ...(message ? { message } : {}) });
   await scheduler.scheduleNext(at, () => tick().catch((err) => log.error(err)));
 }
 
 async function pauseInner(reason, message) {
+  log.step('自动暂停', { level: 'warn', result: message });
   await scheduler.cancelNext();
   await scheduler.clearWatchdog();
   await patchRunState({ phase: PHASE.PAUSED, pauseReason: reason, nextAt: 0, waitReason: '', message });
@@ -276,6 +284,7 @@ async function pauseInner(reason, message) {
  * 或正在核对（checking），保持「发送中」，下次开始时先核对，绝不直接重发。
  */
 async function stopInner(message) {
+  log.step('停止发送', { result: message });
   const state = await getRunState();
   const task = state.current;
   await scheduler.cancelNext();
@@ -412,6 +421,7 @@ async function advance() {
 // ---------- 结果处理 ----------
 
 async function markSent(task, text, how) {
+  log.step(how === 'checked' ? '核对确认已发送' : '已发送', { phone: task.phone, result: `驱动 ${task.driver || 'dom'}` });
   await scheduler.clearWatchdog();
   const sentText = text || task.text;
   await safeUpdateRecord(task.recordId, { 状态: STATUS.SENT, 发送时间: formatDateTime(), 已发内容: sentText, 失败原因: '' });
@@ -431,6 +441,7 @@ async function markSent(task, text, how) {
 }
 
 async function markFailed(task, reason) {
+  log.step('发送失败', { phone: task.phone, level: 'warn', result: reason });
   await scheduler.clearWatchdog();
   await safeUpdateRecord(task.recordId, { 状态: STATUS.FAILED, 失败原因: reason });
   await patchRunState((s) => ({
@@ -449,6 +460,7 @@ async function markFailed(task, reason) {
  * - 其他（号码未注册等）→ 直接标失败。
  */
 async function handleFailure(task, reason, { possiblySent = false } = {}) {
+  log.step('出现问题', { phone: task.phone, level: 'warn', result: `${reason}${possiblySent ? '（可能已发出，先核对）' : ''}` });
   await scheduler.clearWatchdog();
   if (possiblySent) {
     if (task.retries >= MAX_RETRIES) {
@@ -486,7 +498,7 @@ async function fallbackToDom(why) {
   if (settings.sendDriver !== DRIVER.WAJS) return;
   await saveSettings({ sendDriver: DRIVER.DOM });
   await patchRunState({ wajsErrors: 0, driverNotice: `wa-js 驱动${why}，已自动切回 DOM 驱动。可在设置里再切换回来。` });
-  log.warn('wa-js 驱动自动切回 DOM：', why);
+  log.step('自动切回 DOM 驱动', { level: 'warn', result: why });
 }
 
 /** 记录 wa-js 驱动的成败：初始化失败或连续出错 3 次时切回 DOM。 */
@@ -512,6 +524,7 @@ function blockedMessage(blocked) {
 
 export function start() {
   return serial(async () => {
+    log.step('点击开始');
     const state = await getRunState();
     if (state.phase !== PHASE.IDLE) return state;
     if (state.blocked) {
@@ -535,6 +548,7 @@ export function start() {
 /** 暂停后继续（批次发完、连续失败）。 */
 export function resume() {
   return serial(async () => {
+    log.step('点击继续');
     const state = await getRunState();
     if (state.phase !== PHASE.PAUSED) return state;
     if (state.blocked) {
@@ -565,6 +579,7 @@ export function skip() {
     const state = await getRunState();
     const task = state.current;
     if (!task) return state;
+    log.step('手动跳过', { phone: task.phone });
     if (task.stage === STAGE.SENDING) {
       await patchRunState({ message: '正在确认自动发送的结果，暂时不能跳过。' });
       return getRunState();
@@ -654,6 +669,7 @@ export function onContentChecked(tabId, { recordId, ok, found, text, reason, fat
     const task = currentFor(state, recordId, [STAGE.CHECKING]);
     if (!task) return {};
     await noteDriver(task, { type: 'content:checked', ok, reason, ...extra });
+    log.step('核对结果', { phone: task.phone, result: !ok ? reason || '失败' : found ? '聊天记录里已有' : '没有发过' });
     if (!ok) {
       if (fatal) await stopInner(`${reason}。已停止。`);
       else await handleFailure(task, reason || '未知原因');
@@ -689,6 +705,7 @@ export function onContentOpened(tabId, { recordId, ok, reason, fatal, usedFallba
     const task = currentFor(state, recordId, [STAGE.OPENING]);
     if (!task) return { action: 'none' };
     await noteDriver(task, { type: 'content:opened', ok, reason, ...extra });
+    log.step('对话打开结果', { phone: task.phone, result: ok ? '已填好内容' : reason || '失败' });
     if (ok) {
       const settings = await getSettings();
       const fill = usedFallback ? '（备用方式写入）' : '';
@@ -737,6 +754,11 @@ export function onContentFailed(tabId, { recordId, reason, possiblySent, ...extr
     const task = currentFor(state, recordId, [STAGE.WAITING_SEND, STAGE.SENDING]);
     if (!task) return {};
     await noteDriver(task, { type: 'content:failed', reason, ...extra });
+    if (String(reason).startsWith(REASON.MANUAL_TIMEOUT)) {
+      // 30 分钟没按回车：停止；这条保持「发送中」，下次开始先核对聊天记录。
+      await stopInner('等你手动发送已超过 30 分钟，发送已停止。');
+      return {};
+    }
     await handleFailure(task, reason || '未知原因', { possiblySent: Boolean(possiblySent) });
     return {};
   });
@@ -777,7 +799,7 @@ export function onStreamMode(tabId, { mode }) {
   return serial(async () => {
     if (!BLOCK_MODES.includes(String(mode))) return;
     const blocked = { mode: String(mode), at: formatDateTime() };
-    log.error('检测到封禁类连接状态：', mode);
+    log.step('检测到封禁类连接状态，停止一切发送', { level: 'error', result: String(mode) });
     await stopInner(blockedMessage(blocked));
     await patchRunState({ blocked });
   });

@@ -2,10 +2,12 @@
 // 以及「开始 / 继续」「跳过」「停止」。运行状态由后台队列维护，这里只通过消息读取和操作。
 import * as ds from '../datasource/index.js';
 import { STATUS } from '../datasource/index.js';
+import { withTimeout } from '../content/drivers/common.js';
 import { KEYS, onKeyChanged, getSettings, saveSettings } from '../shared/storage.js';
-import { createLogger } from '../shared/logger.js';
+import { createLogger, installGlobalErrorHandlers, getLogs, formatLogs, clearLogs, getAlert, clearAlert, formatTime } from '../shared/logger.js';
 
 const log = createLogger('侧边栏');
+installGlobalErrorHandlers('侧边栏');
 const $ = (id) => document.getElementById(id);
 
 const MODE_HINT = {
@@ -32,7 +34,7 @@ let lastSettings = null;
 let lastAutoReply = null;
 
 async function call(type) {
-  const res = await chrome.runtime.sendMessage({ type });
+  const res = await withTimeout(chrome.runtime.sendMessage({ type }), 120_000, '后台 2 分钟没有响应');
   if (!res?.ok) throw new Error(res?.error || '后台没有响应');
   return res;
 }
@@ -225,7 +227,7 @@ $('autoReplySwitch').addEventListener('change', async (e) => {
     return;
   }
   try {
-    const res = await chrome.runtime.sendMessage({ type: 'autoreply:setEnabled', enabled });
+    const res = await withTimeout(chrome.runtime.sendMessage({ type: 'autoreply:setEnabled', enabled }), 60_000, '后台没有响应');
     if (!res?.ok) throw new Error(res?.error || '后台没有响应');
   } catch (err) {
     $('autoReplyInfo').textContent = `操作失败：${err.message}`;
@@ -248,7 +250,7 @@ async function openDataPage() {
   }
 }
 
-/** 在 WhatsApp 页面上检查各元素的选择器是否还能找到。 */
+/** 页面自检：逐项检查页面元素（checkSelectors）；wa-js 驱动时再逐项检查用到的 WPP 函数。 */
 async function checkPage() {
   const list = $('checkReport');
   list.hidden = false;
@@ -259,32 +261,65 @@ async function checkPage() {
     li.className = cls;
     list.append(li);
   };
+  add(`页面自检（${formatTime()}）`, 'head');
   const [tab] = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
   if (!tab) return add('没有打开 WhatsApp 网页版，请先打开 https://web.whatsapp.com', 'bad');
   const { sendDriver } = await getSettings();
   let res;
   try {
-    res = await chrome.tabs.sendMessage(tab.id, { type: 'wa:checkSelectors', driver: sendDriver });
+    res = await withTimeout(chrome.tabs.sendMessage(tab.id, { type: 'wa:checkSelectors', driver: sendDriver }), 90_000, '页面 90 秒没有响应');
   } catch {
     return add('WhatsApp 页面上还没有加载插件脚本，请刷新 WhatsApp 页面后再试。', 'bad');
   }
   if (!res?.ok) return add(`检查失败：${res?.error || '未知错误'}`, 'bad');
+  let problems = 0;
   if (sendDriver === 'wajs') {
+    add('wa-js 驱动', 'head');
     const w = res.wajs;
-    if (!w) add('wa-js：未加载（初始化失败，可能已自动切回 DOM）', 'bad');
-    else {
-      add(`wa-js ${w.version}：${w.ready ? '已就绪' : '未就绪'}，连接状态 ${w.streamMode || '未知'}`, w.ready ? 'ok' : 'bad');
-      add(w.missing.length ? `✘ 缺少函数：${w.missing.join('、')}` : `✔ 所需函数齐全（WPP.chat ${w.chatKeys} 个、WPP.contact ${w.contactKeys} 个）`, w.missing.length ? 'bad' : 'ok');
+    if (!w) {
+      problems += 1;
+      add('✘ wa-js 未加载（初始化失败，可能已自动切回 DOM，详见日志）', 'bad');
+    } else {
+      add(`${w.ready ? '✔' : '✘'} wa-js ${w.version}：${w.ready ? '已就绪' : '未就绪'}，连接状态 ${w.streamMode || '未知'}`, w.ready ? 'ok' : 'bad');
+      if (!w.ready) problems += 1;
+      for (const f of w.functions || []) {
+        if (!f.ok && !f.optional) problems += 1;
+        add(`${f.ok ? '✔' : f.optional ? '·' : '✘'} ${f.name}${f.ok ? '' : f.optional ? '：没有（可选，@lid 对话查不到号码）' : '：没有找到'}`, f.ok ? 'ok' : f.optional ? 'na' : 'bad');
+      }
     }
-    add('以下是 DOM 驱动的页面元素（wa-js 发送不依赖它们）：', 'na');
   }
+  add(sendDriver === 'wajs' ? '页面元素（DOM 驱动用；wa-js 发送不依赖它们）' : '页面元素', 'head');
   for (const item of res.report) {
     if (item.found) {
-      add(`✔ ${item.desc}：${item.selector}（${item.count} 个）`, 'ok');
+      add(`✔ 找到 ${item.desc}：${item.selector}（${item.count} 个）`, 'ok');
     } else {
       const broken = !item.note.includes('正常') && !item.note.includes('需要先');
-      add(`${broken ? '✘' : '·'} ${item.desc}：${item.note}`, broken ? 'bad' : 'na');
+      if (broken && sendDriver !== 'wajs') problems += 1;
+      add(`${broken ? '✘ 没找到' : '· 未出现'} ${item.desc}：${item.note}`, broken ? 'bad' : 'na');
     }
+  }
+  add(problems ? `发现 ${problems} 个问题，请把这份结果截图或导出日志发给开发者。` : '自检通过。', problems ? 'bad' : 'ok');
+  log.step('页面自检', { level: problems ? 'warn' : 'info', result: problems ? `发现 ${problems} 个问题` : '通过' });
+}
+
+// ---------- 日志与错误提示 ----------
+
+async function exportLogs() {
+  const entries = await getLogs();
+  const blob = new Blob(['\ufeff' + formatLogs(entries)], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `建联助手日志-${formatTime().replace(/[-: ]/g, '').replace(/^(\d{8})(\d{6})$/, '$1-$2')}.txt`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  $('logInfo').textContent = `已导出 ${entries.length} 条日志。`;
+}
+
+async function refreshAlert() {
+  const alert = await getAlert();
+  $('errorAlert').hidden = !alert;
+  if (alert) {
+    $('errorAlertText').textContent = `${alert.at} [${alert.scope}] ${alert.message}${alert.count > 1 ? `（共 ${alert.count} 个错误，详见日志）` : ''}`;
   }
 }
 
@@ -317,12 +352,29 @@ $('btnClearBlock').addEventListener('click', () => {
 $('btnDismissNotice').addEventListener('click', () => runAction('run:dismissNotice', $('btnDismissNotice')));
 $('btnOpenData').addEventListener('click', () => openDataPage().catch((err) => log.error('打开数据表失败', err)));
 $('btnOptions').addEventListener('click', () => chrome.runtime.openOptionsPage());
-$('btnCheck').addEventListener('click', () => checkPage().catch((err) => log.error(err)));
+$('btnCheck').addEventListener('click', () =>
+  checkPage().catch((err) => {
+    log.error('页面自检出错', err);
+    $('checkReport').hidden = false;
+    $('checkReport').textContent = `自检出错：${err.message}`;
+  }),
+);
+$('btnExportLogs').addEventListener('click', () => exportLogs().catch((err) => log.error('导出日志失败', err)));
+$('btnAlertExport').addEventListener('click', () => exportLogs().catch((err) => log.error('导出日志失败', err)));
+$('btnAlertDismiss').addEventListener('click', () => clearAlert());
+$('btnClearLogs').addEventListener('click', async () => {
+  if (!confirm('确定清空全部日志吗？清空后不能恢复。')) return;
+  await clearLogs();
+  await clearAlert();
+  $('logInfo').textContent = '日志已清空。';
+});
 
 ds.onChange(refreshCount);
 onKeyChanged(KEYS.RUN_STATE, refreshState);
 onKeyChanged(KEYS.SETTINGS, refreshSettings);
 onKeyChanged(KEYS.AUTOREPLY_STATE, refreshAutoReply);
+onKeyChanged(KEYS.ALERT, refreshAlert);
+refreshAlert();
 refreshAutoReply();
 setInterval(renderNext, 1000);
 refreshSettings();

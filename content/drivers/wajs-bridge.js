@@ -20,6 +20,7 @@
     ACK_TIMEOUT: '消息一直显示「发送中」，未能确认发出',
     SEND_ERROR: 'wa-js 发送出错',
     CANCELLED: '已取消',
+    MANUAL_TIMEOUT: '等待手动发送超时',
   };
   const SEND_TIMEOUT_MS = 90_000;
   const ACK_TIMEOUT_MS = 60_000;
@@ -36,15 +37,29 @@
     return err;
   }
 
-  function missingFunctions() {
+  // 可选函数：缺少时相应功能降级（@lid 对话查不到号码），不影响发送。
+  const OPTIONAL = { contact: ['getPnLidEntry'] };
+
+  /** 逐项检查用到的 WPP 函数：[{ name, ok, optional }]。 */
+  function checkFunctions() {
     const w = WPP();
-    if (!w) return ['WPP'];
-    const missing = [];
-    for (const [ns, fns] of Object.entries(REQUIRED)) {
-      for (const fn of fns) if (typeof w[ns]?.[fn] !== 'function') missing.push(`WPP.${ns}.${fn}`);
-    }
-    if (typeof w.on !== 'function') missing.push('WPP.on');
-    return missing;
+    const list = [];
+    const add = (spec, optional) => {
+      for (const [ns, fns] of Object.entries(spec)) {
+        for (const fn of fns) list.push({ name: `WPP.${ns}.${fn}`, ok: typeof w?.[ns]?.[fn] === 'function', optional });
+      }
+    };
+    add(REQUIRED, false);
+    list.push({ name: 'WPP.on', ok: typeof w?.on === 'function', optional: false });
+    add(OPTIONAL, true);
+    return list;
+  }
+
+  function missingFunctions() {
+    if (!WPP()) return ['WPP'];
+    return checkFunctions()
+      .filter((f) => !f.ok && !f.optional)
+      .map((f) => f.name);
   }
 
   function isReady() {
@@ -173,6 +188,7 @@
         version: w?.version ?? '',
         supportedWhatsappWeb: w?.supportedWhatsappWeb ?? '',
         missing: missingFunctions(),
+        functions: checkFunctions(),
         streamMode,
         chatKeys: w ? Object.keys(w.chat || {}).length : 0,
         contactKeys: w ? Object.keys(w.contact || {}).length : 0,
@@ -223,7 +239,8 @@
     },
 
     /** 人工模式：等用户在这个对话里发出一条新消息，并等到「已发出」。 */
-    async waitOutgoing({ phone }, reqId) {
+    async waitOutgoing({ phone, timeoutMs = 30 * 60_000 }, reqId) {
+      const deadline = Date.now() + timeoutMs;
       const state = { cancelled: false };
       waits.set(reqId, state);
       try {
@@ -232,6 +249,7 @@
         let seenAt = 0;
         for (;;) {
           if (state.cancelled) throw fail(MSG.CANCELLED, { code: 'CANCELLED' });
+          if (Date.now() >= deadline) throw fail(MSG.MANUAL_TIMEOUT, { code: 'MANUAL_TIMEOUT' });
           const { messages } = await recentMessages(target, 10);
           const fresh = messages.filter((m) => m.fromMe && !baseline.has(m.id));
           if (fresh.length) {

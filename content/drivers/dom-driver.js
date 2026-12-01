@@ -11,6 +11,7 @@ import {
   LOAD_TIMEOUT_MS,
   ACK_TIMEOUT_MS,
   APPEAR_TIMEOUT_MS,
+  MANUAL_WAIT_MS,
   DriverError,
   sleep,
   buildSendUrl,
@@ -162,7 +163,8 @@ export async function detectSent({
   before = snapshotOutgoing(),
   signal,
   ackTimeout = ACK_TIMEOUT_MS,
-  appearTimeout = Infinity,
+  appearTimeout = MANUAL_WAIT_MS,
+  appearTimeoutReason = REASON.NOT_CONFIRMED,
 } = {}) {
   let key = null;
   const appearDeadline = Date.now() + appearTimeout;
@@ -176,7 +178,7 @@ export async function detectSent({
       }
     }
     if (key === null) {
-      if (Date.now() >= appearDeadline) throw new Error(REASON.NOT_CONFIRMED);
+      if (Date.now() >= appearDeadline) throw new Error(appearTimeoutReason);
       await sleep(500, signal);
     }
   }

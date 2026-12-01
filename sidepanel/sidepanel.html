@@ -24,6 +24,15 @@
     <ul id="autoReplyRecent" class="recent"></ul>
   </section>
 
+  <section id="errorAlert" class="banner danger" hidden>
+    <strong>⚠ 出现错误</strong>
+    <p id="errorAlertText"></p>
+    <div class="row-actions">
+      <button id="btnAlertExport" type="button">导出日志</button>
+      <button id="btnAlertDismiss" type="button" class="link">知道了</button>
+    </div>
+  </section>
+
   <section id="driverNotice" class="banner warn" hidden>
     <p id="driverNoticeText"></p>
     <button id="btnDismissNotice" type="button" class="link">知道了</button>
@@ -78,11 +87,16 @@
   </section>
 
   <button id="btnOpenData" type="button">打开数据表</button>
-  <div class="links">
-    <button id="btnOptions" type="button" class="link">设置（节奏、模板）</button>
-    <button id="btnCheck" type="button" class="link">检查页面元素</button>
-  </div>
+  <section class="tools">
+    <button id="btnCheck" type="button">页面自检</button>
+    <button id="btnExportLogs" type="button">导出日志</button>
+    <button id="btnClearLogs" type="button" class="link">清空日志</button>
+  </section>
+  <div id="logInfo" class="hint"></div>
   <ul id="checkReport" class="report" hidden></ul>
+  <div class="links">
+    <button id="btnOptions" type="button" class="link">设置（驱动、话术、节奏、模板）</button>
+  </div>
 
   <dialog id="autoDialog">
     <h2>开启全自动发送？</h2>
