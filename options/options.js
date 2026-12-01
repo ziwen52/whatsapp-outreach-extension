@@ -1,5 +1,6 @@
 // 设置页：数据源、发送驱动、开场白模板、默认称呼、自动回复话术库、发送节奏。
 import { DATA_SOURCE_OPTIONS } from '../datasource/index.js';
+import * as feishu from '../datasource/feishu-sheet.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
 import { splitTemplates } from '../shared/template.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
@@ -12,6 +13,87 @@ const $ = (id) => document.getElementById(id);
 const container = $('dataSourceOptions');
 const templatesEl = $('templates');
 const defaultNameEl = $('defaultName');
+
+// ---------- 飞书电子表格 ----------
+
+function feishuForm() {
+  return {
+    feishuAppId: $('feishuAppId').value.trim(),
+    feishuAppSecret: $('feishuAppSecret').value.trim(),
+    feishuSheetUrl: $('feishuSheetUrl').value.trim(),
+  };
+}
+
+function updateFeishuVisibility() {
+  const checked = container.querySelector('input[name="dataSource"]:checked');
+  $('feishuBox').hidden = checked?.value !== 'feishu-sheet' && !$('feishuAppId').value && !$('feishuSheetUrl').value;
+}
+
+function showParsedUrl() {
+  const url = $('feishuSheetUrl').value.trim();
+  const el = $('feishuParsed');
+  if (!url) {
+    el.textContent = '';
+    return;
+  }
+  try {
+    const { token, sheetId } = feishu.parseSheetUrl(url);
+    el.textContent = `表格 token：${token}　工作表：${sheetId || '（链接里没有 sheet=，使用第一个工作表）'}`;
+    el.style.color = '';
+  } catch (err) {
+    el.textContent = err.message;
+    el.style.color = '#c0392b';
+  }
+}
+
+function showFeishuResult(text, ok) {
+  const el = $('feishuResult');
+  el.hidden = false;
+  el.textContent = text;
+  el.className = `result ${ok ? 'ok' : 'bad'}`;
+}
+
+async function runFeishuTool(button, label, fn) {
+  const buttons = ['btnFeishuTest', 'btnFeishuTestWrite', 'btnFeishuMigrate'].map($);
+  buttons.forEach((b) => (b.disabled = true));
+  showFeishuResult(`${label}中……`, true);
+  try {
+    showFeishuResult(await fn(feishuForm()), true);
+  } catch (err) {
+    showFeishuResult(`${label}失败：${err.message}`, false);
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
+$('feishuSheetUrl').addEventListener('input', showParsedUrl);
+$('btnShowSecret').addEventListener('click', () => {
+  const input = $('feishuAppSecret');
+  input.type = input.type === 'password' ? 'text' : 'password';
+  $('btnShowSecret').textContent = input.type === 'password' ? '显示' : '隐藏';
+});
+$('btnFeishuTest').addEventListener('click', () =>
+  runFeishuTool($('btnFeishuTest'), '测试连接', async (form) => {
+    const r = await feishu.testConnection(form);
+    return (
+      `连接成功：工作表「${r.title}」（${r.sheetId}），共 ${r.total} 行数据，待发送 ${r.pending} 行。` +
+      (r.firstPhones.length ? `\n前 ${r.firstPhones.length} 个待发送号码：${r.firstPhones.join('、')}` : '')
+    );
+  }),
+);
+$('btnFeishuTestWrite').addEventListener('click', () =>
+  runFeishuTool($('btnFeishuTestWrite'), '测试写入', async (form) => {
+    const r = await feishu.testWrite(form);
+    return `写入成功：第 ${r.row} 行（${r.phone}）的「备注」已改为「${r.value}」。请到飞书表格里确认。`;
+  }),
+);
+$('btnFeishuMigrate').addEventListener('click', () => {
+  if (!confirm('把本地数据表的全部记录追加到飞书表格末尾？表格里已有的号码会跳过，本地数据不会删除。')) return;
+  runFeishuTool($('btnFeishuMigrate'), '迁移', async (form) => {
+    const r = await feishu.migrateFromLocal(form);
+    return `迁移完成：本地共 ${r.total} 条，新增到飞书 ${r.added} 条，跳过 ${r.skipped} 条（号码已在表格里或为空）。`;
+  });
+});
 
 // ---------- 话术库 ----------
 
@@ -119,8 +201,14 @@ async function init() {
     radio.disabled = !opt.available;
     radio.checked = settings.dataSource === opt.value;
     label.append(radio, ' ', opt.label);
+    radio.addEventListener('change', updateFeishuVisibility);
     container.append(label);
   }
+  $('feishuAppId').value = settings.feishuAppId || '';
+  $('feishuAppSecret').value = settings.feishuAppSecret || '';
+  $('feishuSheetUrl').value = settings.feishuSheetUrl || '';
+  showParsedUrl();
+  updateFeishuVisibility();
   for (const radio of document.querySelectorAll('input[name="sendDriver"]')) radio.checked = radio.value === settings.sendDriver;
   templatesEl.value = settings.templates;
   defaultNameEl.value = settings.defaultName;
@@ -137,11 +225,26 @@ async function init() {
 templatesEl.addEventListener('input', updateCount);
 
 $('btnSave').addEventListener('click', async () => {
+  const checked = container.querySelector('input[name="dataSource"]:checked');
   const pacing = readPacing();
   const rules = readRules();
   const hourly = Math.floor(Number($('autoReplyHourlyLimit').value));
   const fallbackOn = $('fallbackReplyEnabled').checked;
+  const usingFeishu = checked?.value === 'feishu-sheet';
+  let feishuError = '';
+  if (usingFeishu) {
+    const f = feishuForm();
+    if (!f.feishuAppId || !f.feishuAppSecret) feishuError = '使用飞书电子表格时，请填写 App ID 和 App Secret。';
+    else {
+      try {
+        feishu.parseSheetUrl(f.feishuSheetUrl);
+      } catch (err) {
+        feishuError = err.message;
+      }
+    }
+  }
   const error =
+    feishuError ||
     pacing.error ||
     rules.error ||
     (!(hourly >= 1) ? '每小时自动回复上限至少为 1。' : '') ||
@@ -149,7 +252,6 @@ $('btnSave').addEventListener('click', async () => {
   $('pacingError').hidden = !error;
   $('pacingError').textContent = error || '';
   if (error) return;
-  const checked = container.querySelector('input[name="dataSource"]:checked');
   const driver = document.querySelector('input[name="sendDriver"]:checked');
   await saveSettings({
     ...(checked ? { dataSource: checked.value } : {}),
@@ -157,13 +259,14 @@ $('btnSave').addEventListener('click', async () => {
     templates: templatesEl.value,
     defaultName: defaultNameEl.value.trim(),
     ...pacing.values,
+    ...feishuForm(),
     replyRules: rules.rules,
     fallbackReplyEnabled: fallbackOn,
     fallbackReplyText: $('fallbackReplyText').value.trim(),
     autoReplyHourlyLimit: hourly,
     autoReplyOnlyKnown: $('autoReplyOnlyKnown').checked,
   });
-  log.step('保存设置', { result: `驱动 ${driver?.value || '-'}，话术 ${rules.rules.length} 条` });
+  log.step('保存设置', { result: `数据源 ${checked?.value || '-'}，驱动 ${driver?.value || '-'}，话术 ${rules.rules.length} 条` });
   $('savedMsg').hidden = false;
   setTimeout(() => ($('savedMsg').hidden = true), 1500);
 });

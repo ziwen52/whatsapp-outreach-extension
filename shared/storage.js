@@ -11,10 +11,15 @@ export const KEYS = Object.freeze({
   AUTOREPLY_STATE: 'autoreply_state',
   LOGS: 'logs', // 运行日志（最近 2000 条，见 shared/logger.js）
   ALERT: 'last_alert', // 最近一次错误，侧边栏醒目提示
+  FEISHU_TOKEN: 'feishu_token', // 飞书 tenant_access_token 和过期时间（不写日志）
+  FEISHU_REV: 'feishu_rev', // 飞书表格写入后更新，通知页面刷新
 });
 
 export const DEFAULT_SETTINGS = Object.freeze({
-  dataSource: 'local',
+  dataSource: 'local', // local 本地数据表 / feishu-sheet 飞书电子表格
+  feishuAppId: '', // 飞书自建应用凭证（只存在本机 chrome.storage.local，不写日志）
+  feishuAppSecret: '',
+  feishuSheetUrl: '', // 电子表格链接：https://xxx.feishu.cn/sheets/<token>?sheet=<工作表ID>
   templates: '', // 开场白模板，多条之间用单独一行 --- 分隔
   defaultName: '', // {客户名} 为空时使用的默认称呼
   sendMode: 'manual', // manual 人工确认 / batch 批次半自动 / auto 全自动

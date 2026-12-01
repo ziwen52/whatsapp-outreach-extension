@@ -5,6 +5,7 @@ import * as queue from './queue.js';
 import { ALARM_NEXT, ALARM_WATCHDOG } from './scheduler.js';
 import { injectWajs } from './injector.js';
 import * as autoreply from './autoreply.js';
+import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
 import { getSettings } from '../shared/storage.js';
 
 const log = createLogger('后台');
@@ -43,6 +44,8 @@ const handlers = {
   'run:clearBlock': () => queue.clearBlock(),
   'run:dismissNotice': () => queue.dismissDriverNotice(),
   'autoreply:getState': () => autoreply.getAutoReplyState(),
+  // 飞书数据源：扩展页面的调用转到后台执行（所有飞书请求都在后台发出）
+  'ds:feishu': async (msg) => ({ result: await feishuRpc(msg.method, msg.args) }),
   'autoreply:setEnabled': (msg) => autoreply.setEnabled(msg.enabled),
   // WhatsApp 页面的内容脚本
   'content:ready': async (msg, sender) => {

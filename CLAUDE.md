@@ -13,7 +13,7 @@
 1. **运行方式**：Manifest V3，原生 JavaScript（ES modules），不使用任何打包工具；以「加载已解压的扩展程序」的方式运行。
 2. **权限最小化**：
    - `permissions`：只有 `storage`、`unlimitedStorage`、`alarms`、`tabs`、`sidePanel`、`scripting`（阶段 4 加入，用于把 wa-js 注入页面）。
-   - `host_permissions`：目前只有 `https://web.whatsapp.com/*`。
+   - `host_permissions`：`https://web.whatsapp.com/*` 和 `https://open.feishu.cn/*`（阶段 7 加入，飞书数据源）。
    - 不得擅自新增权限；确需新增时先说明理由。
 3. **统一数据源接口**：所有数据读写必须经过 `datasource/index.js`，接口固定为：
    - `listAll()`
@@ -22,7 +22,7 @@
    - `updateRecord(id, fields)`
    - `deleteRecords(ids)`
 
-   业务代码（background、data、sidepanel、content 等）不能直接访问存储中的数据表。现在只实现 `datasource/local.js`；以后新增 `datasource/feishu-sheet.js` 时，只需在 `index.js` 的 `IMPLEMENTATIONS` 里登记，其他代码无需修改。
+   业务代码（background、data、sidepanel、content 等）不能直接访问存储中的数据表。已有 `datasource/local.js`（本地）和 `datasource/feishu-sheet.js`（飞书电子表格），在 `index.js` 的 `IMPLEMENTATIONS` 里登记。
    - 列名和状态常量在 `datasource/schema.js`，通过 `index.js` 再导出（`COLUMNS`、`STATUS`、`STATUS_LIST`）。
    - 辅助接口 `onChange(callback)`：数据变化时回调，用于界面自动刷新；不支持推送的数据源用轮询实现。
    - 记录结构：`{ id, createdAt, ...11 个固定列 }`，列值一律是字符串；手机号存清洗后的纯数字。
@@ -59,6 +59,12 @@
     - 每个扩展页面和 service worker 都调用 `installGlobalErrorHandlers(模块名)`；error 级别写入 `last_alert`，侧边栏醒目提示。不能静默吞掉错误，`catch` 里要么处理、要么记日志。
     - 内容脚本不能直接写存储，用消息 `log:add` 交给后台写入。
 14. **所有等待都要有超时**：循环等待要有截止时间；跨页面消息用 `withTimeout`（`content/drivers/common.js`）；`withLock` 等锁超过 3 分钟抛错；人工确认等用户按回车最多 30 分钟（超时停止，记录保持「发送中」待核对）。
+15. **飞书电子表格数据源**（`datasource/feishu-sheet.js`）：
+    - 所有飞书请求只在后台发出；扩展页面里调用时用消息 `ds:feishu` 转给后台。接口地址和参数以飞书开放平台文档为准（文件开头列出了已核对的接口）。
+    - 凭证（App ID / App Secret）只存在 `chrome.storage.local` 的设置里；令牌存在 `feishu_token`（含过期时间），剩余不到 30 分钟自动重新获取，令牌无效时重新获取并重试一次。凭证和令牌**绝不写日志**。
+    - 表头按列名定位，不写死列号；记录 id 是「行号:手机号」。写入前核对该行手机号，不符就按手机号重新定位，找不到或多行同号时拒绝写入，绝不写错行。
+    - 写入用锁 `wa-outreach:feishu-write` 串行，可重试的错误重试 3 次；追加前按手机号去重，保证重试不会重复追加。
+    - 插件里不删除飞书表格的行。错误一律转成中文提示（`describeApiError` / `describeTokenError`）。
 
 ## 数据表列名（固定）
 
@@ -83,7 +89,7 @@
 ```
 manifest.json
 background/   service-worker.js, queue.js, scheduler.js, injector.js（注入 wa-js）, autoreply.js（回复识别与自动回复）
-datasource/   index.js, local.js（以后加 feishu-sheet.js）
+datasource/   index.js, schema.js, local.js, feishu-sheet.js（飞书电子表格）
 data/         data.html, data.js, data.css（数据表页面）
 content/      selectors.js, content.js
 content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
@@ -109,6 +115,7 @@ vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PA
   - `node -e "import('./background/scheduler.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/replies.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/logger.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./datasource/feishu-sheet.js').then(m => m.runSelfTests())"`
 - 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）；同时更新 `vendor/README.md`（版本、来源、校验值）和 `THIRD_PARTY_NOTICES.md`（许可证）。
 
 ## Git 与发布

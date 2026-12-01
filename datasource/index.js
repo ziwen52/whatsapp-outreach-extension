@@ -1,18 +1,20 @@
 // 统一数据源接口。业务代码只能通过这里读写数据表，不能直接碰存储。
-// 根据设置里的「数据源」(settings.dataSource) 选择具体实现；目前只有 local。
-// 以后新增 feishu-sheet.js 时，只需在 IMPLEMENTATIONS 里登记，其他代码不用改。
+// 根据设置里的「数据源」(settings.dataSource) 选择具体实现：local 本地数据表 / feishu-sheet 飞书电子表格。
+// 新增数据源时，只需在 IMPLEMENTATIONS 里登记，其他代码不用改。
 import { getSettings } from '../shared/storage.js';
 import * as local from './local.js';
+import * as feishuSheet from './feishu-sheet.js';
 
 export { COLUMNS, STATUS, STATUS_LIST } from './schema.js';
 
 const IMPLEMENTATIONS = {
   local,
+  'feishu-sheet': feishuSheet,
 };
 
 export const DATA_SOURCE_OPTIONS = Object.freeze([
   { value: 'local', label: '本地数据表（保存在浏览器中）', available: true },
-  { value: 'feishu-sheet', label: '飞书电子表格（即将支持）', available: false },
+  { value: 'feishu-sheet', label: '飞书电子表格', available: true },
 ]);
 
 async function current() {

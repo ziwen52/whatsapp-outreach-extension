@@ -3,7 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <title>设置 - WhatsApp 建联助手</title>
+  <meta name="color-scheme" content="light">
   <style>
+    :root { color-scheme: light; }
+    html, body { background: #fff; }
     body { font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; font-size: 14px; color: #1f2328; max-width: 720px; margin: 32px auto; padding: 0 20px; }
     h1 { font-size: 20px; }
     fieldset { border: 1px solid #d9dde3; border-radius: 8px; padding: 12px 16px; margin: 0 0 16px; }
@@ -21,6 +24,16 @@
     .grid input { font: inherit; width: 72px; padding: 4px 6px; border: 1px solid #d9dde3; border-radius: 6px; }
     .grid input[type="time"] { width: 110px; }
     .error { color: #c0392b; margin: 8px 0 0; }
+    .feishu { border-top: 1px dashed #d9dde3; margin-top: 12px; padding-top: 4px; }
+    .grid.wide input[type="text"], .grid.wide input[type="password"] { width: 100%; max-width: none; padding: 6px 8px; }
+    .grid.wide { grid-template-columns: 110px 1fr; }
+    .secret { display: flex; gap: 6px; }
+    button.small { padding: 4px 10px; margin: 0; }
+    .feishu .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+    .feishu .actions button { margin: 0; }
+    .result { white-space: pre-wrap; background: #f6f8fa; border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
+    .result.ok { color: #0f766a; }
+    .result.bad { color: #c0392b; background: #fdecea; }
     h3 { font-size: 14px; margin: 16px 0 6px; }
     table.rules { width: 100%; border-collapse: collapse; margin: 8px 0; }
     table.rules th { text-align: left; font-weight: 600; color: #6b7280; padding: 4px; }
@@ -43,7 +56,41 @@
   <fieldset>
     <legend>数据源</legend>
     <div id="dataSourceOptions"></div>
-    <p class="hint">数据表的记录从这里选择的数据源读取和写回。</p>
+    <p class="hint">数据表的记录从这里选择的数据源读取和写回。切换后点「保存」。</p>
+
+    <div id="feishuBox" class="feishu" hidden>
+      <h3>飞书电子表格</h3>
+      <div class="grid wide">
+        <span>App ID</span>
+        <span><input id="feishuAppId" type="text" placeholder="cli_xxxxxxxxxxxx" autocomplete="off" spellcheck="false"></span>
+        <span>App Secret</span>
+        <span class="secret">
+          <input id="feishuAppSecret" type="password" autocomplete="off" spellcheck="false">
+          <button id="btnShowSecret" type="button" class="secondary small">显示</button>
+        </span>
+        <span>电子表格链接</span>
+        <span><input id="feishuSheetUrl" type="text" placeholder="https://xxx.feishu.cn/sheets/XXXX?sheet=YYYY" autocomplete="off" spellcheck="false"></span>
+      </div>
+      <p id="feishuParsed" class="hint"></p>
+      <div class="actions">
+        <button id="btnFeishuTest" type="button" class="secondary">测试连接</button>
+        <button id="btnFeishuTestWrite" type="button" class="secondary">测试写入</button>
+        <button id="btnFeishuMigrate" type="button" class="secondary">把本地数据表迁移到飞书</button>
+      </div>
+      <p id="feishuResult" class="result" hidden></p>
+      <details>
+        <summary>第一次使用怎么配置？</summary>
+        <ol class="hint">
+          <li>在飞书开放平台（open.feishu.cn）创建「企业自建应用」，在「凭证与基础信息」里复制 App ID 和 App Secret。</li>
+          <li>在「权限管理」里开通「查看、评论、编辑和管理电子表格」（sheets:spreadsheet），然后「创建版本」并发布（需要管理员审核时等审核通过）。</li>
+          <li>打开要用的飞书电子表格，点右上角「…」→「…更多」→「添加文档应用」，搜索并添加你的应用，给「可编辑」权限。</li>
+          <li>表格第一行写表头，必须包含：手机号、客户名、公司、国家、话术模板、状态、发送时间、已发内容、失败原因、最后回复时间、备注（顺序随意）。</li>
+          <li>从浏览器地址栏复制表格链接（含 <code>/sheets/</code>；要用的工作表在链接里有 <code>sheet=</code>，没有就用第一个工作表）。</li>
+          <li>点「测试连接」和「测试写入」确认没问题，再选择「飞书电子表格」并保存。</li>
+        </ol>
+        <p class="hint">说明：记录用「行号」定位，写入前会核对手机号，有人插入或删除行时按手机号重新定位；有多行相同号码时不会写入。插件里不能删除飞书表格的行，请直接在飞书里删除。App Secret 只保存在本机浏览器里，不会写进日志。</p>
+      </details>
+    </div>
   </fieldset>
 
   <fieldset>
