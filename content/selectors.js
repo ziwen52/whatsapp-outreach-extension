@@ -57,7 +57,7 @@ export const SELECTORS = {
   outgoingMessage: {
     desc: '自己发出的消息',
     situational: true,
-    candidates: ['#main div[data-id^="true_"]', '#main div.message-out', '#main [class*="message-out"]'],
+    candidates: ['#main div[data-id^="true_"]', '#main [data-id*="true_"]', '#main div.message-out', '#main [class*="message-out"]'],
   },
   incomingMessage: {
     desc: '对方发来的消息',
@@ -83,13 +83,23 @@ export const SELECTORS = {
     desc: '消息已发出标记（对勾）',
     situational: true,
     within: 'outgoingMessage',
-    candidates: ['[data-icon="msg-check"]', '[data-icon^="msg-dblcheck"]', '[data-icon*="check"]'],
+    candidates: [
+      '[data-icon="msg-check"]',
+      '[data-icon^="msg-dblcheck"]',
+      '[data-icon*="check"]',
+      '[aria-label*="已读"]',
+      '[aria-label*="已送达"]',
+      '[aria-label*="已发送"]',
+      '[aria-label*="Delivered"]',
+      '[aria-label*=" Read "]',
+      '[aria-label*=" Sent "]',
+    ],
   },
   messagePending: {
     desc: '消息发送中标记（时钟）',
     situational: true,
     within: 'outgoingMessage',
-    candidates: ['[data-icon="msg-time"]', '[data-icon*="time"]', '[data-icon*="clock"]'],
+    candidates: ['[data-icon="msg-time"]', '[data-icon*="time"]', '[data-icon*="clock"]', '[aria-label*="待发送"]', '[aria-label*="Pending"]'],
   },
 };
 

@@ -179,7 +179,7 @@
         sent = await dom.detectSent({ expectedText: task.text, before, signal, appearTimeoutReason: dom.REASON.MANUAL_TIMEOUT });
       }
       else return;
-      await send({ type: 'content:sent', recordId: task.recordId, text: sent.text, matched: sent.matched });
+      await send({ type: 'content:sent', recordId: task.recordId, text: sent.text, matched: sent.matched, detectedBy: sent.detectedBy });
     } catch (err) {
       if (isAbort(err)) return;
       // 人工模式下 detectSent 失败（一直显示时钟）也可能已经发出。

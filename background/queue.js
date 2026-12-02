@@ -749,12 +749,13 @@ export function onContentOpened(tabId, { recordId, ok, reason, fatal, usedFallba
 }
 
 /** 已确认消息发出。 */
-export function onContentSent(tabId, { recordId, text }) {
+export function onContentSent(tabId, { recordId, text, detectedBy }) {
   return serial(async () => {
     const state = await getRunState();
     const task = currentFor(state, recordId, [STAGE.WAITING_SEND, STAGE.SENDING]);
     if (!task) return {};
     await noteDriver(task, { type: 'content:sent' });
+    if (detectedBy === 'text') log.step('按消息文字确认已发出（消息元素的选择器没找到，请做一次页面自检）', { phone: task.phone, level: 'warn' });
     await markSent(task, text, 'sent');
     await scheduleAfter('sent');
     return {};

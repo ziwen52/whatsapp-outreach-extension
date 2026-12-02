@@ -95,8 +95,39 @@ function messageKey(el) {
 }
 
 /** 记录当前对话里已有的「自己发出的消息」，用于之后判断哪条是新发出的。 */
-export function snapshotOutgoing() {
-  return new Set(queryAll('outgoingMessage').map(messageKey));
+/**
+ * 记下当前对话里已有的「自己发出的消息」；同时记下聊天区里已经有几处 texts 的文字（按文字识别的兜底）。
+ * 返回 Set（消息标识），附带属性 textBase。
+ */
+export function snapshotOutgoing(texts = []) {
+  const set = new Set(queryAll('outgoingMessage').map(messageKey));
+  set.textBase = countTextInChat(texts);
+  return set;
+}
+
+/**
+ * 兜底：不依赖消息元素的选择器，直接在聊天区（不含底部输入框）里找文字等于 texts 之一的地方，
+ * 返回找到的元素（每条消息只算一次：取最外层仍然匹配的元素）。WhatsApp 改版导致消息选择器失效时也能用。
+ */
+function findTextInChat(texts) {
+  const wanted = (texts || []).filter((t) => normalizeText(t));
+  const panel = query('chatPanel');
+  if (!panel || !wanted.length) return [];
+  const maxLen = Math.max(...wanted.map((t) => normalizeText(t).length)) + 20;
+  const hits = [];
+  for (const el of panel.querySelectorAll('span, div')) {
+    if (el.closest('footer') || el.closest('[contenteditable="true"]')) continue;
+    const t = normalizeText(readRichText(el));
+    if (!t || t.length > maxLen || !matchesAnyText(t, wanted)) continue;
+    const parent = el.parentElement;
+    if (parent && parent !== panel && matchesAnyText(normalizeText(readRichText(parent)), wanted)) continue; // 只算最外层
+    hits.push(el);
+  }
+  return hits;
+}
+
+function countTextInChat(texts) {
+  return findTextInChat(texts).length;
 }
 
 /**
@@ -137,7 +168,7 @@ export async function waitForChatResult(text, { timeout = OPEN_TIMEOUT_MS, loadT
     }
     if (box) {
       if (composeHasText(box, text)) {
-        return { ok: true, before: snapshotOutgoing(), usedFallback: Boolean(insertedAt) };
+        return { ok: true, before: snapshotOutgoing([text]), usedFallback: Boolean(insertedAt) };
       }
       composeSeenAt ||= Date.now();
       if (!insertedAt && Date.now() - composeSeenAt > 2500) {
@@ -189,15 +220,18 @@ async function closeDialog(dialog) {
  */
 export async function detectSent({
   expectedText = '',
-  before = snapshotOutgoing(),
+  before = snapshotOutgoing([expectedText]),
   signal,
   ackTimeout = ACK_TIMEOUT_MS,
   appearTimeout = MANUAL_WAIT_MS,
   appearTimeoutReason = REASON.NOT_CONFIRMED,
 } = {}) {
+  const textBase = before.textBase ?? 0;
+  // 1. 等新消息出现：优先按消息元素（data-id / message-out）找；找不到时按文字兜底（聊天区里这段文字比发送前多了一处）
   let key = null;
+  let textHit = null;
   const appearDeadline = Date.now() + appearTimeout;
-  while (key === null) {
+  while (key === null && textHit === null) {
     const list = queryAll('outgoingMessage');
     for (let i = list.length - 1; i >= 0; i -= 1) {
       const k = messageKey(list[i]);
@@ -206,16 +240,30 @@ export async function detectSent({
         break;
       }
     }
-    if (key === null) {
+    if (key === null && expectedText) {
+      // 文字兜底要求输入框里已经没有这段文字（说明是你发出去的，而不是对方恰好发了同样的话）
+      const box = query('composeBox');
+      if (!box || !composeHasText(box, expectedText)) {
+        const hits = findTextInChat([expectedText]);
+        if (hits.length > textBase) textHit = hits[hits.length - 1];
+      }
+    }
+    if (key === null && textHit === null) {
       if (Date.now() >= appearDeadline) throw new Error(appearTimeoutReason);
       await sleep(500, signal);
     }
   }
 
-  const findMessage = () => queryAll('outgoingMessage').find((el) => messageKey(el) === key) || null;
+  // 2. 等「已发出」：找这条消息所在的整行，看对勾 / 时钟；两者都找不到（选择器失效）时 2 秒后视为已发出
+  const rowOf = (el) => el.closest('[role="row"]') || el.closest('[data-id]') || el.closest('[class*="message-"]') || el.parentElement?.parentElement || el;
+  const findMessage = () => {
+    if (key !== null) return queryAll('outgoingMessage').find((el) => messageKey(el) === key) || null;
+    const hits = findTextInChat([expectedText]);
+    return hits.length > textBase ? rowOf(hits[hits.length - 1]) : null;
+  };
   const result = (el) => {
-    const text = readRichText(query('messageText', el) || el).trim();
-    return { text, matched: normalizeText(text) === normalizeText(expectedText) };
+    const text = key !== null ? readRichText(query('messageText', el) || el).trim() : expectedText;
+    return { text, matched: normalizeText(text) === normalizeText(expectedText), detectedBy: key !== null ? 'element' : 'text' };
   };
 
   const deadline = Date.now() + ackTimeout;
@@ -288,7 +336,7 @@ export async function checkAlreadySent(texts, { timeout = OPEN_TIMEOUT_MS, loadT
   let stableSince = Date.now();
   const settleDeadline = Date.now() + 6000;
   while (Date.now() < settleDeadline) {
-    const n = queryAll('outgoingMessage').length;
+    const n = queryAll('outgoingMessage').length + countTextInChat(texts);
     if (n !== last) {
       last = n;
       stableSince = Date.now();
@@ -303,6 +351,9 @@ export async function checkAlreadySent(texts, { timeout = OPEN_TIMEOUT_MS, loadT
     const raw = readRichText(query('messageText', messages[i]) || messages[i]).trim();
     if (matchesAnyText(raw, texts)) return { ok: true, found: true, text: raw };
   }
+  // 兜底：消息元素的选择器可能已失效，直接在聊天区里找这段文字。宁可多认（不发），绝不重复发送。
+  const hits = findTextInChat(texts);
+  if (hits.length) return { ok: true, found: true, text: readRichText(hits[hits.length - 1]).trim(), detectedBy: 'text' };
   return { ok: true, found: false };
 }
 
@@ -332,7 +383,7 @@ export async function sendText(phone, text, { signal, before } = {}) {
   }
   try {
     const sent = await detectSent({ expectedText: text, before, signal, appearTimeout: APPEAR_TIMEOUT_MS });
-    return { text: sent.text, matched: sent.matched };
+    return { text: sent.text, matched: sent.matched, detectedBy: sent.detectedBy };
   } catch (err) {
     if (err?.name === 'AbortError') throw err;
     throw new DriverError(err.message, { possiblySent: true });
