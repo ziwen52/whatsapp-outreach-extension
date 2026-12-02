@@ -683,7 +683,7 @@ export function onContentChecked(tabId, { recordId, ok, found, text, reason, fat
     const task = currentFor(state, recordId, [STAGE.CHECKING]);
     if (!task) return {};
     await noteDriver(task, { type: 'content:checked', ok, reason, ...extra });
-    log.step('核对结果', { phone: task.phone, result: !ok ? reason || '失败' : found ? '聊天记录里已有' : '没有发过' });
+    log.step('核对结果', { phone: task.phone, result: !ok ? `${reason || '失败'}${extra.dialogText ? `（弹窗原文：${extra.dialogText}）` : ''}` : found ? '聊天记录里已有' : '没有发过' });
     if (!ok) {
       if (fatal) await stopInner(`${reason}。已停止。`);
       else await handleFailure(task, reason || '未知原因');

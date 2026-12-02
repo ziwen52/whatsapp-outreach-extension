@@ -44,7 +44,9 @@ export const SELECTORS = {
     desc: '号码无效弹窗',
     situational: true,
     candidates: ['div[role="dialog"]', '[data-animate-modal-popup="true"]', '[data-testid="popup-contents"]'],
-    textPattern: /invalid|isn.t on WhatsApp|not on WhatsApp|无效|不正确|不存在|未使用 ?WhatsApp|没有使用 ?WhatsApp/i,
+    // 只认「号码无效 / 不在 WhatsApp 上」这类完整说法，避免把其他带「无效」「不存在」字样的弹窗误认成号码无效
+    textPattern:
+      /(phone number|url).{0,40}invalid|invalid.{0,20}(phone|number)|isn.t on WhatsApp|not on WhatsApp|(电话)?号码.{0,8}无效|无效的.{0,4}(电话)?号码|不在 ?WhatsApp|未使用 ?WhatsApp|没有使用 ?WhatsApp|未注册 ?WhatsApp/i,
   },
   invalidNumberDialogOk: {
     desc: '号码无效弹窗的确定按钮',

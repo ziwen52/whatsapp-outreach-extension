@@ -120,14 +120,21 @@ export async function waitForChatResult(text, { timeout = OPEN_TIMEOUT_MS, loadT
   const deadline = Date.now() + timeout;
   let composeSeenAt = 0;
   let insertedAt = 0;
+  let invalidSince = 0;
   while (Date.now() < deadline) {
-    const dialog = query('invalidNumberDialog');
-    if (dialog) {
-      const dialogText = (dialog.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-      await closeDialog(dialog);
-      return { ok: false, reason: REASON.NOT_REGISTERED, dialogText };
-    }
     const box = query('composeBox');
+    // 对话打开了就以对话为准；只有没打开对话、且「号码无效」弹窗持续出现时才判定号码未注册
+    const dialog = box ? null : findInvalidDialog();
+    if (dialog) {
+      invalidSince ||= Date.now();
+      if (Date.now() - invalidSince >= INVALID_STABLE_MS) {
+        const dialogText = (dialog.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        await closeDialog(dialog);
+        return { ok: false, reason: REASON.NOT_REGISTERED, dialogText };
+      }
+    } else {
+      invalidSince = 0;
+    }
     if (box) {
       if (composeHasText(box, text)) {
         return { ok: true, before: snapshotOutgoing(), usedFallback: Boolean(insertedAt) };
@@ -143,6 +150,27 @@ export async function waitForChatResult(text, { timeout = OPEN_TIMEOUT_MS, loadT
     await sleep(300, signal);
   }
   return { ok: false, reason: REASON.TIMEOUT };
+}
+
+// 「号码无效」弹窗要连续出现这么久才算数（避免页面加载过程中一闪而过的提示）
+const INVALID_STABLE_MS = 1500;
+const DIALOG_MAX_TEXT = 300;
+
+/** 元素是否真的显示在页面上。 */
+function isVisible(el) {
+  if (!el || el.closest('[aria-hidden="true"]')) return false;
+  const rect = el.getBoundingClientRect?.();
+  return Boolean(rect && rect.width > 0 && rect.height > 0);
+}
+
+/** 找可见的、文字简短的「号码无效」弹窗（大段文字的容器不算）。 */
+function findInvalidDialog() {
+  return (
+    queryAll('invalidNumberDialog').find((el) => {
+      const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      return text.length > 0 && text.length <= DIALOG_MAX_TEXT && isVisible(el);
+    }) || null
+  );
 }
 
 async function closeDialog(dialog) {
@@ -237,13 +265,20 @@ export async function checkAlreadySent(texts, { timeout = OPEN_TIMEOUT_MS, loadT
   }
 
   const deadline = Date.now() + timeout;
+  let invalidSince = 0;
   for (;;) {
-    const dialog = query('invalidNumberDialog');
-    if (dialog) {
-      await closeDialog(dialog);
-      return { ok: false, reason: REASON.NOT_REGISTERED };
-    }
     if (query('composeBox')) break;
+    const dialog = findInvalidDialog();
+    if (dialog) {
+      invalidSince ||= Date.now();
+      if (Date.now() - invalidSince >= INVALID_STABLE_MS) {
+        const dialogText = (dialog.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        await closeDialog(dialog);
+        return { ok: false, reason: REASON.NOT_REGISTERED, dialogText };
+      }
+    } else {
+      invalidSince = 0;
+    }
     if (Date.now() >= deadline) return { ok: false, reason: REASON.TIMEOUT };
     await sleep(300, signal);
   }
