@@ -89,9 +89,36 @@ export function insertText(box, text) {
   });
 }
 
-/** 消息的唯一标识：优先用所在行的 data-id，没有时用元素本身。 */
+/** 消息的唯一标识：data-id（自己、上层或下层）或 data-testid="conv-msg-编号"，都没有时用元素本身。 */
 function messageKey(el) {
-  return el.closest('[data-id]')?.getAttribute('data-id') || el;
+  return (
+    el.getAttribute('data-id') ||
+    el.closest('[data-id]')?.getAttribute('data-id') ||
+    el.querySelector('[data-id]')?.getAttribute('data-id') ||
+    (el.getAttribute('data-testid') || '').replace(/^conv-msg-/, '') ||
+    el
+  );
+}
+
+// ---------- 当前打开的对话 ----------
+// 新版 WhatsApp 的消息编号里不再带对方号码，所以记住「通过 /send 链接打开的是哪个号码」，
+// 并记下当时的对话标题；标题变了（用户切到了别的对话）就不再认为是这个号码。
+let currentChat = { phone: '', title: '' };
+
+function chatTitleText() {
+  return (query('chatTitle')?.textContent || '').trim();
+}
+
+/** 记下当前打开的对话属于哪个号码（打开对话成功后调用）。 */
+export function setCurrentChat(phone) {
+  currentChat = { phone: String(phone || ''), title: chatTitleText() };
+}
+
+/** 当前打开的对话的号码；不确定时返回空。 */
+export function currentChatPhone() {
+  if (!currentChat.phone || !query('composeBox')) return '';
+  const title = chatTitleText();
+  return !currentChat.title || title === currentChat.title ? currentChat.phone : '';
 }
 
 /** 记录当前对话里已有的「自己发出的消息」，用于之后判断哪条是新发出的。 */
@@ -431,8 +458,9 @@ export function onIncomingMessage(callback) {
       const chatId = chatIdOfMessage(el);
       if (chatId && !/@(c\.us|lid)$/.test(chatId)) continue; // 群聊等不处理
       const text = readRichText(query('messageText', el) || el).trim();
+      const phone = phoneOfChat(chatId) || currentChatPhone();
       try {
-        callback({ id: typeof key === 'string' ? key : '', chatId, phone: phoneOfChat(chatId), text, at: Date.now() });
+        callback({ id: typeof key === 'string' ? key : '', chatId: chatId || (phone ? `${phone}@c.us` : ''), phone, text, at: Date.now() });
       } catch (err) {
         console.warn('[建联助手:DOM 驱动] 新消息回调出错', err);
       }
@@ -455,7 +483,7 @@ export function onUnreadChange(callback) {
 export function isChatOpenFor(phone) {
   if (!query('composeBox')) return false;
   const rows = [...queryAll('outgoingMessage'), ...queryAll('incomingMessage')];
-  return rows.some((el) => phoneOfChat(chatIdOfMessage(el)) === phone);
+  return rows.some((el) => phoneOfChat(chatIdOfMessage(el)) === phone) || currentChatPhone() === String(phone);
 }
 
 /**

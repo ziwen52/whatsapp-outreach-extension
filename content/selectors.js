@@ -5,6 +5,7 @@
 // - 每个元素准备多个备选选择器，按顺序尝试，命中第一个即用。
 // - within：该元素要在另一个元素内部查找（例如消息里的文字、弹窗里的按钮）。
 // - textPattern：命中的元素文字还必须匹配这个正则（用于区分不同弹窗）。
+// - 备选选择器也可以写成 { css, filter }：filter(el) 返回 true 才算命中（用于按页面布局判断，例如消息是谁发的）。
 // - situational：只在特定情况下出现（例如号码无效弹窗），自检时找不到属于正常。
 // WhatsApp 改版导致失效时，只需修改这里，然后用侧边栏的「检查页面元素」确认。
 
@@ -58,12 +59,32 @@ export const SELECTORS = {
   outgoingMessage: {
     desc: '自己发出的消息',
     situational: true,
-    candidates: ['#main div[data-id^="true_"]', '#main [data-id*="true_"]', '#main div.message-out', '#main [class*="message-out"]'],
+    candidates: [
+      '#main div[data-id^="true_"]',
+      '#main div.message-out',
+      // 新版（2026-12 起）：data-id 只剩消息编号，每条消息是 data-testid="conv-msg-编号"，
+      // 自己 / 对方靠气泡尾巴 tail-out / tail-in 或气泡在右 / 左判断
+      { css: '#main [data-testid^="conv-msg-"]', filter: (el) => messageSide(el) === 'out' },
+      '#main [class*="message-out"]',
+    ],
   },
   incomingMessage: {
     desc: '对方发来的消息',
     situational: true,
-    candidates: ['#main div[data-id^="false_"]', '#main div.message-in', '#main [class*="message-in"]'],
+    candidates: [
+      '#main div[data-id^="false_"]',
+      '#main div.message-in',
+      { css: '#main [data-testid^="conv-msg-"]', filter: (el) => messageSide(el) === 'in' },
+      '#main [class*="message-in"]',
+    ],
+  },
+  chatTitle: {
+    desc: '对话标题（对方名字或号码）',
+    candidates: [
+      '#main header [data-testid="conversation-info-header-chat-title"]',
+      '#main header span[dir="auto"][title]',
+      '#main header span[dir="auto"]',
+    ],
   },
   unreadBadge: {
     desc: '聊天列表的未读标记',
@@ -78,7 +99,7 @@ export const SELECTORS = {
     desc: '消息文字',
     situational: true,
     within: 'outgoingMessage', // 自检时在自己发出的消息里检查；代码里也用于对方消息
-    candidates: ['span.selectable-text', '[data-pre-plain-text] span[dir]', '.copyable-text'],
+    candidates: ['[data-testid="selectable-text"]', 'span.selectable-text', '[data-pre-plain-text] span[dir]', '.copyable-text'],
   },
   messageAck: {
     desc: '消息已发出标记（对勾）',
@@ -88,6 +109,9 @@ export const SELECTORS = {
       '[data-icon="msg-check"]',
       '[data-icon^="msg-dblcheck"]',
       '[data-icon*="check"]',
+      '[data-testid="msg-check"]',
+      '[data-testid^="msg-dblcheck"]',
+      '[data-testid*="dblcheck"]',
       '[aria-label*="已读"]',
       '[aria-label*="已送达"]',
       '[aria-label*="已发送"]',
@@ -110,16 +134,37 @@ function definition(key) {
   return def;
 }
 
-function matchesText(def, el) {
-  return !def.textPattern || def.textPattern.test(el.textContent || '');
+/**
+ * 新版消息是自己发的（out）还是对方发的（in）：先看气泡尾巴 tail-out / tail-in（连着的几条只有第一条有尾巴），
+ * 没有尾巴时看气泡在消息区的右半边（自己）还是左半边（对方）。系统消息等没有气泡的返回空。
+ */
+export function messageSide(el) {
+  if (el.querySelector('[data-testid="tail-out"], [data-icon="tail-out"]')) return 'out';
+  if (el.querySelector('[data-testid="tail-in"], [data-icon="tail-in"]')) return 'in';
+  const bubble = el.querySelector('[data-testid="msg-container"]');
+  if (!bubble) return '';
+  const area = el.closest('[data-testid="conversation-panel-messages"]') || el.closest('#main');
+  const b = bubble.getBoundingClientRect();
+  const p = area?.getBoundingClientRect();
+  if (!p || !b.width) return '';
+  return (b.left + b.right) / 2 > (p.left + p.right) / 2 ? 'out' : 'in';
+}
+
+const cssOf = (c) => (typeof c === 'string' ? c : c.css);
+const filterOf = (c) => (typeof c === 'string' ? null : c.filter);
+
+function matches(def, candidate, el) {
+  if (def.textPattern && !def.textPattern.test(el.textContent || '')) return false;
+  const filter = filterOf(candidate);
+  return !filter || filter(el);
 }
 
 /** 查找第一个匹配的元素；找不到返回 null。key 是 SELECTORS 的键。 */
 export function query(key, root = document) {
   const def = definition(key);
-  for (const css of def.candidates) {
-    for (const el of root.querySelectorAll(css)) {
-      if (matchesText(def, el)) return el;
+  for (const c of def.candidates) {
+    for (const el of root.querySelectorAll(cssOf(c))) {
+      if (matches(def, c, el)) return el;
     }
   }
   return null;
@@ -128,8 +173,8 @@ export function query(key, root = document) {
 /** 查找全部匹配元素：使用第一个有结果的备选选择器（保持文档顺序）。 */
 export function queryAll(key, root = document) {
   const def = definition(key);
-  for (const css of def.candidates) {
-    const list = [...root.querySelectorAll(css)].filter((el) => matchesText(def, el));
+  for (const c of def.candidates) {
+    const list = [...root.querySelectorAll(cssOf(c))].filter((el) => matches(def, c, el));
     if (list.length) return list;
   }
   return [];
@@ -137,9 +182,9 @@ export function queryAll(key, root = document) {
 
 /** 返回第一个能命中的备选选择器（自检用）。 */
 function matchedCandidate(def, root) {
-  for (const css of def.candidates) {
-    const list = [...root.querySelectorAll(css)].filter((el) => matchesText(def, el));
-    if (list.length) return { css, count: list.length, last: list[list.length - 1] };
+  for (const c of def.candidates) {
+    const list = [...root.querySelectorAll(cssOf(c))].filter((el) => matches(def, c, el));
+    if (list.length) return { css: cssOf(c) + (filterOf(c) ? '（按气泡位置）' : ''), count: list.length, last: list[list.length - 1] };
   }
   return null;
 }

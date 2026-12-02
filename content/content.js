@@ -152,6 +152,7 @@
     let result;
     try {
       result = await dom.checkAlreadySent(task.checkTexts || [], { signal });
+      if (result.ok) dom.setCurrentChat(task.phone);
     } catch (err) {
       if (isAbort(err)) return;
       result = { ok: false, reason: err.message };
@@ -168,6 +169,7 @@
       result = { ok: false, reason: err.message };
     }
     const { before, ...report } = result;
+    if (result.ok) dom.setCurrentChat(task.phone);
     const reply = await send({ type: 'content:opened', recordId: task.recordId, ...report });
     if (!result.ok || !reply?.ok || signal.aborted) return;
 
