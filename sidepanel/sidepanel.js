@@ -325,8 +325,28 @@ async function checkPage() {
       add(`${broken ? '✘ 没找到' : '· 未出现'} ${item.desc}：${item.note}`, broken ? 'bad' : 'na');
     }
   }
+  const dg = res.diagnosis;
+  if (dg) {
+    add('消息区域结构（只含标记名称，不含消息内容，数字已打码）', 'head');
+    if (!dg.chatOpen) {
+      add('· 没有打开对话。请打开一个有你发出的消息、也有对方消息的对话后再自检。', 'na');
+    } else {
+      add(`行（role=row）：${dg.rows} 个；带 data-id 的元素：${dg.dataIdCount} 个`, 'na');
+      add(`data-id 格式：${dg.dataIdShapes.join(' | ') || '（没有）'}`, 'na');
+      add(`图标 data-icon：${dg.icons.join('、') || '（没有）'}`, 'na');
+      add(`图标说明 aria-label：${dg.iconLabels.join('、') || '（没有）'}`, 'na');
+      add(`data-testid：${dg.testIds.join('、') || '（没有）'}`, 'na');
+      add(`相关 class：${dg.classHints.join('、') || '（没有）'}`, 'na');
+      add(`对勾到消息行的路径：${dg.ackPath.length ? dg.ackPath.join(' ← ') : '（没找到对勾图标）'}`, 'na');
+    }
+  }
   add(problems ? `发现 ${problems} 个问题，请把这份结果截图或导出日志发给开发者。` : '自检通过。', problems ? 'bad' : 'ok');
   log.step('页面自检', { level: problems ? 'warn' : 'info', result: problems ? `发现 ${problems} 个问题` : '通过' });
+  if (dg?.chatOpen) {
+    log.step('消息区域结构', {
+      result: `行 ${dg.rows}；data-id ${dg.dataIdCount} 个：${dg.dataIdShapes.join(' | ')}；图标：${dg.icons.join('、')}；aria：${dg.iconLabels.join('、')}；testid：${dg.testIds.join('、')}；class：${dg.classHints.join('、')}；对勾路径：${dg.ackPath.join(' ← ')}`,
+    });
+  }
 }
 
 // ---------- 日志与错误提示 ----------

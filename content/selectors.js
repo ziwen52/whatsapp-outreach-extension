@@ -32,7 +32,8 @@ export const SELECTORS = {
     ],
   },
   sendButton: {
-    desc: '发送按钮',
+    desc: '发送按钮（输入框里有文字时才出现）',
+    situational: true,
     candidates: [
       '#main footer button[aria-label="Send"]',
       '#main footer button[aria-label="发送"]',
@@ -141,6 +142,67 @@ function matchedCandidate(def, root) {
     if (list.length) return { css, count: list.length, last: list[list.length - 1] };
   }
   return null;
+}
+
+/** 打码：数字换成 #，只留结构，不含号码和内容。 */
+function shape(text, max = 48) {
+  return String(text ?? '')
+    .replace(/\d/g, '#')
+    .replace(/[A-Za-z0-9]{12,}/g, (m) => `${m.slice(0, 3)}…(${m.length})`)
+    .slice(0, max);
+}
+
+function distinct(values, limit) {
+  const out = [];
+  for (const v of values) {
+    if (v && !out.includes(v)) out.push(v);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * 消息区域结构诊断（用于更新选择器）：只收集标记的名字和格式，**不读取任何消息内容**，数字一律打码。
+ */
+export function diagnoseMessages(root = document) {
+  const main = root.querySelector('#main') || query('chatPanel', root);
+  if (!main) return { chatOpen: false };
+  const inChat = (el) => !el.closest('footer') && !el.closest('header');
+  const all = [...main.querySelectorAll('*')].filter(inChat);
+  const dataIds = all.map((el) => el.getAttribute('data-id')).filter(Boolean);
+  const icons = all.map((el) => el.getAttribute('data-icon')).filter(Boolean);
+  const testIds = all.map((el) => el.getAttribute('data-testid')).filter(Boolean);
+  // 只取图标、按钮上的短 aria-label（不含数字），不取消息内容
+  const iconLabels = all
+    .filter((el) => el.hasAttribute('data-icon') || el.querySelector?.(':scope > [data-icon]'))
+    .map((el) => el.getAttribute('aria-label'))
+    .filter((t) => t && t.trim().length <= 20 && !/\d/.test(t));
+  const classHints = all.flatMap((el) => [...(el.classList || [])].filter((c) => /message|msg|bubble|tail|out|in$/i.test(c)));
+  const rows = main.querySelectorAll('[role="row"]').length;
+  // 带对勾图标的元素往上数几层能到「行」，以及那一层的标记
+  const ack = all.find((el) => /check/i.test(el.getAttribute('data-icon') || ''));
+  const ackPath = [];
+  for (let el = ack, i = 0; el && el !== main && i < 12; el = el.parentElement, i += 1) {
+    const marks = [
+      el.tagName.toLowerCase(),
+      el.getAttribute('role') ? `role=${el.getAttribute('role')}` : '',
+      el.hasAttribute('data-id') ? `data-id=${shape(el.getAttribute('data-id'), 24)}` : '',
+      el.getAttribute('data-testid') ? `testid=${el.getAttribute('data-testid')}` : '',
+      [...(el.classList || [])].filter((c) => /message|msg/i.test(c)).join('.'),
+    ].filter(Boolean);
+    ackPath.push(marks.join(' '));
+  }
+  return {
+    chatOpen: true,
+    rows,
+    dataIdCount: dataIds.length,
+    dataIdShapes: distinct(dataIds.map((s) => shape(s)), 6),
+    icons: distinct(icons, 25),
+    iconLabels: distinct(iconLabels, 10),
+    testIds: distinct(testIds, 20),
+    classHints: distinct(classHints, 15),
+    ackPath,
+  };
 }
 
 /**

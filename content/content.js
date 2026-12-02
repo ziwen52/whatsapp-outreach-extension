@@ -137,7 +137,7 @@
 
   async function checkPage(driverName) {
     const dom = await loadDriver('dom');
-    const result = { report: dom.checkSelectors() };
+    const result = { report: dom.checkSelectors(), diagnosis: dom.diagnoseMessages() };
     if (driverName === 'wajs') {
       const wajs = await loadDriver('wajs');
       await watchStreamMode();

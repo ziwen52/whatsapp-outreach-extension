@@ -32,7 +32,7 @@ export function maskPhone(phone) {
 export function sanitize(text) {
   return String(text ?? '')
     .replace(/\+\d[\d\s-]{5,}\d|\d{7,}/g, (m) => maskPhone(m))
-    .slice(0, 500);
+    .slice(0, 1500);
 }
 
 function describe(value) {
@@ -176,7 +176,7 @@ export async function runSelfTests() {
   check('文字里的号码打码', sanitize('号码 8613800138000 未注册') === '号码 ****8000 未注册');
   check('带 + 的号码打码', sanitize('发给 +1 415 555 2671 失败') === '发给 ****2671 失败');
   check('日期时间不受影响', sanitize('将在 2026-12-02 09:00:00 继续，第 3 行') === '将在 2026-12-02 09:00:00 继续，第 3 行');
-  check('长度限制', sanitize('a'.repeat(1000)).length === 500);
+  check('长度限制', sanitize('a'.repeat(3000)).length === 1500);
   const text = formatLogs([{ t: '2026-12-01 10:00:00', level: 'error', scope: '队列', phone: '****8000', action: '发送失败', result: '页面超时' }]);
   check('导出格式', text.includes('2026-12-01 10:00:00  [错误] [队列] ****8000  发送失败 → 页面超时'), text);
 

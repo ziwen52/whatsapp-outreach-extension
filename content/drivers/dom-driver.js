@@ -4,7 +4,7 @@
 // 驱动接口见 common.js。DOM 方式打开对话需要整页跳转，所以发送分两步：
 //   1. 后台跳转到 /send?phone=..&text=..，页面加载后 waitForChatResult() 等对话打开并填好；
 //   2. sendText()（自动模式）点击发送并确认；人工模式用 detectSent() 等用户按回车。
-import { SELECTORS, query, queryAll, checkSelectors } from '../selectors.js';
+import { SELECTORS, query, queryAll, checkSelectors, diagnoseMessages } from '../selectors.js';
 import {
   REASON,
   OPEN_TIMEOUT_MS,
@@ -19,7 +19,7 @@ import {
   matchesAnyText,
 } from './common.js';
 
-export { checkSelectors, REASON, APPEAR_TIMEOUT_MS, buildSendUrl, normalizeText };
+export { checkSelectors, diagnoseMessages, REASON, APPEAR_TIMEOUT_MS, buildSendUrl, normalizeText };
 
 export const name = 'dom';
 
