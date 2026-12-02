@@ -209,6 +209,7 @@ async function init() {
     radio.addEventListener('change', updateFeishuVisibility);
     container.append(label);
   }
+  $('defaultCountryCode').value = settings.defaultCountryCode ?? '';
   $('feishuAppId').value = settings.feishuAppId || '';
   $('feishuAppSecret').value = settings.feishuAppSecret || '';
   $('feishuSheetUrl').value = settings.feishuSheetUrl || '';
@@ -265,6 +266,7 @@ $('btnSave').addEventListener('click', async () => {
     defaultName: defaultNameEl.value.trim(),
     ...pacing.values,
     ...feishuForm(),
+    defaultCountryCode: $('defaultCountryCode').value.replace(/\D/g, ''),
     replyRules: rules.rules,
     fallbackReplyEnabled: fallbackOn,
     fallbackReplyText: $('fallbackReplyText').value.trim(),

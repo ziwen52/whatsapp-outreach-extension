@@ -18,6 +18,7 @@ export const KEYS = Object.freeze({
 
 export const DEFAULT_SETTINGS = Object.freeze({
   dataSource: 'local', // local 本地数据表 / feishu-sheet 飞书电子表格
+  defaultCountryCode: '1', // 默认国家区号：号码没写区号（不以 + / 00 开头且不超过 10 位）时自动加上；空字符串表示不加
   feishuAppId: '', // 飞书自建应用凭证（只存在本机 chrome.storage.local，不写日志）
   feishuAppSecret: '',
   feishuSheetUrl: '', // 电子表格链接：https://xxx.feishu.cn/sheets/<token>?sheet=<工作表ID>

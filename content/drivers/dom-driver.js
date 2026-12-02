@@ -123,8 +123,9 @@ export async function waitForChatResult(text, { timeout = OPEN_TIMEOUT_MS, loadT
   while (Date.now() < deadline) {
     const dialog = query('invalidNumberDialog');
     if (dialog) {
+      const dialogText = (dialog.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
       await closeDialog(dialog);
-      return { ok: false, reason: REASON.NOT_REGISTERED };
+      return { ok: false, reason: REASON.NOT_REGISTERED, dialogText };
     }
     const box = query('composeBox');
     if (box) {

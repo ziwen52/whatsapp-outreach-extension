@@ -1,7 +1,8 @@
 // 本地数据表：记录以数组形式存放在 chrome.storage.local 的 ds_local_records 键下。
 // 每条记录 = { id, createdAt, ...11 个列 }。所有写入经过 shared/storage.js 的锁串行执行。
 // 状态读写时都经过 normalizeStatus：旧版本的状态名自动换成现在的写法，自定义状态原样保留。
-import { KEYS, get, update, onKeyChanged } from '../shared/storage.js';
+import { KEYS, get, update, onKeyChanged, getSettings } from '../shared/storage.js';
+import { normalizePhone } from '../shared/phone.js';
 import { COLUMNS, STATUS, normalizeStatus } from './schema.js';
 
 const KEY = KEYS.LOCAL_RECORDS;
@@ -20,8 +21,15 @@ function pickFields(fields) {
 
 const withStatus = (r) => ({ ...r, 状态: normalizeStatus(r.状态) });
 
+/** 读取时号码按「默认国家区号」规范化（例如旧数据里没写区号的美国号码补上 1），不改存储里的原值。 */
 export async function listAll() {
-  return (await get(KEY, [])).map(withStatus);
+  const { defaultCountryCode } = await getSettings();
+  return (await get(KEY, [])).map((r) => {
+    const rec = withStatus(r);
+    const n = normalizePhone(rec.手机号, { defaultCountryCode });
+    if (n.valid) rec.手机号 = n.phone;
+    return rec;
+  });
 }
 
 export async function listPending() {

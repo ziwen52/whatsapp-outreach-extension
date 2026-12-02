@@ -57,6 +57,11 @@
     <legend>数据源</legend>
     <div id="dataSourceOptions"></div>
     <p class="hint">数据表的记录从这里选择的数据源读取和写回。切换后点「保存」。</p>
+    <div class="grid">
+      <span>默认国家区号</span>
+      <span>+<input id="defaultCountryCode" type="text" inputmode="numeric" maxlength="4" style="width: 60px"></span>
+    </div>
+    <p class="hint">号码没写国家区号时自动加上（不以 + 或 00 开头、且不超过 10 位的号码）。例如填 1（美国）：<code>(415) 555-2671</code> → <code>14155552671</code>；已经写了 <code>+1</code> 或 <code>1</code> 开头 11 位的不变。留空则不自动加。</p>
 
     <div id="feishuBox" class="feishu" hidden>
       <h3>飞书电子表格</h3>

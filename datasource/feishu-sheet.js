@@ -124,7 +124,7 @@ export function parseId(id) {
 }
 
 /** 表格数据（含表头行）→ 记录。手机号为空的行跳过；状态规范化（空视为「未建联」，自定义状态原样保留）。 */
-export function rowsToRecords(values, headerIndex) {
+export function rowsToRecords(values, headerIndex, { defaultCountryCode = '' } = {}) {
   const records = [];
   for (let i = 1; i < values.length; i += 1) {
     const cells = values[i] || [];
@@ -133,7 +133,7 @@ export function rowsToRecords(values, headerIndex) {
     const row = i + 1;
     const record = { id: '', createdAt: row };
     for (const col of COLUMNS) record[col] = cellText(cells[headerIndex[col]]).trim();
-    record.手机号 = normalizePhone(rawPhone).phone || rawPhone;
+    record.手机号 = normalizePhone(rawPhone, { defaultCountryCode }).phone || rawPhone;
     record.状态 = normalizeStatus(record.状态);
     record.id = makeId(row, record.手机号);
     records.push(record);
@@ -352,7 +352,8 @@ async function readTable(cfg) {
     );
   }
   const width = Math.max(...Object.values(header.index)) + 1;
-  return { info, values, header, width, records: rowsToRecords(values, header.index) };
+  const { defaultCountryCode } = await getSettings();
+  return { info, values, header, width, records: rowsToRecords(values, header.index, { defaultCountryCode }) };
 }
 
 let cache = null; // { key, at, table }
@@ -405,7 +406,7 @@ const impl = {
         const existing = new Set(table.records.map((r) => r.手机号));
         const toAdd = [];
         for (const r of incoming) {
-          const phone = normalizePhone(r.手机号).phone || r.手机号;
+          const phone = normalizePhone(r.手机号, { defaultCountryCode: (await getSettings()).defaultCountryCode }).phone || r.手机号;
           if (existing.has(phone)) continue;
           existing.add(phone);
           toAdd.push({ ...r, 手机号: phone, 状态: r.状态 || STATUS.PENDING });
@@ -611,11 +612,13 @@ export function runSelfTests() {
   );
   check('行 → 记录（空状态视为未建联，旧状态名自动换新，跳过没有号码的行）', recs.length === 2 && recs[0].id === '2:8613800138000' && recs[0].状态 === STATUS.PENDING && recs[1].状态 === STATUS.SENT && recs[1].id === '4:14155552671', recs);
   check('最后一行', lastFilledRow([['a'], ['b'], [''], []]) === 2);
+  const us = rowsToRecords([['手机号', '状态'], ['(415) 555-2671', ''], ['+1 212-555-0100', '']], { 手机号: 0, 状态: 1 }, { defaultCountryCode: '1' });
+  check('默认国家区号：美国 10 位号码补 1', us[0].手机号 === '14155552671' && us[1].手机号 === '12125550100', us.map((r) => r.手机号));
   check('错误码：没加文档应用', describeApiError(1310213, 'Permission Fail', 400).message.includes('添加文档应用'));
   check('错误码：令牌无效', describeApiError(99991663, '', 400).tokenInvalid);
   check('错误码：限流可重试', describeApiError(90217, '', 400).retryable);
   check('错误码：App Secret', describeTokenError(10015, '').message.includes('App Secret'));
-  const total = 15;
+  const total = 16;
   console.log(`feishu-sheet.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

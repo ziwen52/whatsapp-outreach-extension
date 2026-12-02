@@ -23,6 +23,7 @@ import * as ds from '../datasource/index.js';
 import { STATUS, isContacted } from '../datasource/index.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { chooseOpening, allOpenings } from '../shared/template.js';
+import { normalizePhone } from '../shared/phone.js';
 import { buildSendUrl, REASON, DRIVER, withTimeout } from '../content/drivers/common.js';
 import * as scheduler from './scheduler.js';
 import { createLogger } from '../shared/logger.js';
@@ -233,7 +234,7 @@ async function beginTask(task) {
   const t = { ...task, driver: sendDriver === DRIVER.WAJS ? DRIVER.WAJS : DRIVER.DOM, navigatedAt: now, stageSince: now };
   log.step(t.stage === STAGE.CHECKING ? '核对是否已发过' : '打开对话', {
     phone: t.phone,
-    result: `驱动 ${t.driver}${t.attempts > 1 ? `，第 ${t.attempts} 次打开` : ''}${t.retries ? `，重试 ${t.retries}` : ''}`,
+    result: `驱动 ${t.driver}，号码共 ${String(t.phone).length} 位（前 ${String(t.phone).slice(0, 2)}）${t.attempts > 1 ? `，第 ${t.attempts} 次打开` : ''}${t.retries ? `，重试 ${t.retries}` : ''}`,
   });
   const state = await patchRunState({
     phase: PHASE.RUNNING,
@@ -408,6 +409,17 @@ async function advance() {
     await beginTask(makeTask(record, STAGE.CHECKING, { text: remembered, checkTexts, retries: next.retry?.retries ?? 0 }));
     return;
   }
+
+  // 发送前再校验一次号码（飞书表格里可能有格式不对的号码），不合格的直接标「发送失败」，不去打开对话
+  const checked = normalizePhone(record.手机号, { defaultCountryCode: settings.defaultCountryCode });
+  if (!checked.valid) {
+    log.step('号码格式不对，跳过发送', { phone: record.手机号, level: 'warn', result: checked.reason });
+    await safeUpdateRecord(record.id, { 状态: STATUS.FAILED, 失败原因: `号码格式不对：${checked.reason}` });
+    await patchRunState((s) => ({ recent: withRecent(s.recent, record, '失败', `号码格式不对：${checked.reason}`) }));
+    await waitUntil(Date.now() + DELAY.short, 'short');
+    return;
+  }
+  record.手机号 = checked.phone;
 
   const text = next.kind === 'retry' && next.retry.text ? next.retry.text : chooseOpening(record, settings);
   if (!text) {
@@ -707,7 +719,7 @@ export function onContentOpened(tabId, { recordId, ok, reason, fatal, usedFallba
     const task = currentFor(state, recordId, [STAGE.OPENING]);
     if (!task) return { action: 'none' };
     await noteDriver(task, { type: 'content:opened', ok, reason, ...extra });
-    log.step('对话打开结果', { phone: task.phone, result: ok ? '已填好内容' : reason || '失败' });
+    log.step('对话打开结果', { phone: task.phone, result: ok ? '已填好内容' : `${reason || '失败'}${extra.dialogText ? `（弹窗原文：${extra.dialogText}）` : ''}` });
     if (ok) {
       const settings = await getSettings();
       const fill = usedFallback ? '（备用方式写入）' : '';

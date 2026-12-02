@@ -5,6 +5,7 @@ import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted } from '../d
 import { normalizePhone } from '../shared/phone.js';
 import { parseCSV, toCSV } from '../shared/csv.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
+import { getSettings } from '../shared/storage.js';
 
 const log = createLogger('数据表');
 installGlobalErrorHandlers('数据表');
@@ -303,7 +304,7 @@ async function commitCell(td) {
   }
 
   if (col === '手机号') {
-    const { phone, valid, reason } = normalizePhone(value);
+    const { phone, valid, reason } = normalizePhone(value, { defaultCountryCode: (await getSettings()).defaultCountryCode });
     if (!valid) {
       td.textContent = orig;
       toast(`号码不合格，未保存：${reason}`, 'error');
@@ -319,9 +320,17 @@ async function commitCell(td) {
 
   td.textContent = value;
   try {
-    await ds.updateRecord(id, { [col]: value });
+    const updated = await ds.updateRecord(id, { [col]: value });
     const rec = state.records.find((r) => r.id === id);
-    if (rec) rec[col] = value;
+    if (rec) {
+      rec[col] = value;
+      // 飞书记录的 id 是「行号:手机号」，改了号码或行有变动后 id 会变：换成新的 id
+      if (updated?.id && updated.id !== id) {
+        rec.id = updated.id;
+        td.closest('tr').dataset.id = updated.id;
+        if (state.selected.delete(id)) state.selected.add(updated.id);
+      }
+    }
     toast('已保存');
   } catch (err) {
     td.textContent = orig;
@@ -431,8 +440,9 @@ async function importRows(rows, { ignoredColumns = [], fileName = '' } = {}) {
   let added = 0;
   let invalid = 0;
 
+  const { defaultCountryCode } = await getSettings();
   for (const row of rows) {
-    const { phone, valid, reason } = normalizePhone(row.手机号);
+    const { phone, valid, reason } = normalizePhone(row.手机号, { defaultCountryCode });
     if (phone) {
       if (existingPhones.has(phone)) {
         duplicates.push(`${phone}（表中已有）`);

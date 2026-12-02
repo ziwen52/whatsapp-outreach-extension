@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WhatsApp 建联助手",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "从数据表读取客户号码，在 WhatsApp Web 上逐个发送开场白，并把结果写回数据表。",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "unlimitedStorage", "alarms", "tabs", "sidePanel", "scripting"],
