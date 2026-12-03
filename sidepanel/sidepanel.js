@@ -4,7 +4,7 @@ import * as ds from '../datasource/index.js';
 import { STATUS, isFollowUpStopped } from '../datasource/index.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { KEYS, onKeyChanged, getSettings, saveSettings } from '../shared/storage.js';
-import { templateLibrary } from '../shared/template.js';
+import { templateLibrary, enabledItems } from '../shared/template.js';
 import { parseDateTime, sentRounds, totalRounds } from '../shared/followup.js';
 import { createLogger, installGlobalErrorHandlers, getLogs, formatLogs, clearLogs, getAlert, clearAlert, formatTime } from '../shared/logger.js';
 
@@ -48,7 +48,7 @@ async function call(type) {
 /** 打招呼语选择：随机或指定某一条。 */
 function renderGreeting(s) {
   const sel = $('greetingSelect');
-  const items = templateLibrary(s).openers; // 和 s.templates 拆分出来的顺序一致
+  const items = enabledItems(templateLibrary(s).openers); // 只有启用的，和 s.templates 拆分出来的顺序一致
   const list = items.map((it) => it.text);
   sel.replaceChildren();
   if (!list.length) {

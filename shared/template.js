@@ -61,6 +61,7 @@ export function allOpenings(record, { templates = '', defaultName = '' } = {}) {
 // - 编辑文字不改 ID；删除后 ID 不再复用（templateSeq 只增不减）。
 // - 设置里存 openers: [{ id, text }]、followUpGroups: 第 2~5 轮各一组 [{ id, text }]、templateSeq: 下一个编号；
 //   同时保存拼接好的 templates / followUpTemplates 文字，发送逻辑照旧使用它们（顺序一致）。
+// - 停用的话术 { disabled: true }：保留在列表里（统计照旧），但不拼进文字，所以不会被随机选中。
 // - 旧版本只有文字：按顺序分配 T1、T2……（开场白在前，然后第 2~5 轮），结果是确定的，迁移前后一致。
 
 /** 记录自带「话术模板」列时的话术 ID。 */
@@ -69,8 +70,11 @@ export const FOLLOW_UP_GROUPS = 4; // 第 2~5 轮
 
 const cleanItems = (list) =>
   (Array.isArray(list) ? list : [])
-    .map((it) => ({ id: String(it?.id || ''), text: String(it?.text ?? '').trim() }))
+    .map((it) => ({ id: String(it?.id || ''), text: String(it?.text ?? '').trim(), ...(it?.disabled ? { disabled: true } : {}) }))
     .filter((it) => it.id && it.text);
+
+/** 没有停用的话术。 */
+export const enabledItems = (list) => cleanItems(list).filter((it) => !it.disabled);
 
 /** 读出话术库：{ openers, groups, seq }。旧数据没有 ID 时按顺序分配。 */
 export function templateLibrary(settings = {}) {
@@ -87,9 +91,9 @@ export function templateLibrary(settings = {}) {
   return { openers, groups, seq };
 }
 
-/** 话术库 → 要保存的设置（含拼接好的文字）。 */
+/** 话术库 → 要保存的设置（含拼接好的文字，只拼启用的）。 */
 export function libraryToSettings(lib) {
-  const join = (items) => cleanItems(items).map((it) => it.text).join('\n---\n');
+  const join = (items) => enabledItems(items).map((it) => it.text).join('\n---\n');
   const groups = Array.from({ length: FOLLOW_UP_GROUPS }, (_, i) => cleanItems(lib.groups?.[i]));
   return {
     openers: cleanItems(lib.openers),
@@ -155,8 +159,12 @@ export function runSelfTests() {
   check('跟进话术 ID', findTemplateId(rec, 'E', edited), 'T5');
   check('记录自带模板', findTemplateId({ ...rec, 话术模板: '专属 {公司}' }, '专属 某某贸易', edited), ROW_TEMPLATE_ID);
   check('对不上 → 空', findTemplateId(rec, '别的话', edited), '');
+  // 停用：保留在列表里、ID 还能查到，但不拼进文字
+  const off = libraryToSettings({ openers: [{ id: 'T1', text: 'A' }, { id: 'T2', text: 'B {客户名}', disabled: true }], groups: [[{ id: 'T3', text: 'C', disabled: true }, { id: 'T4', text: 'D' }]], seq: 5 });
+  check('停用的不参与随机', [off.templates, off.followUpTemplates[0], templateLibrary(off).openers.map((x) => Boolean(x.disabled))], ['A', 'D', [false, true]]);
+  check('停用的话术仍能按文字找到 ID（统计保留）', findTemplateId(rec, 'B 张三', off), 'T2');
   check('分隔行检测', [hasSeparatorLine('a\n ---\nb'), hasSeparatorLine('a --- b')], [true, false]);
-  const total = 19;
+  const total = 21;
   console.log(`template.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

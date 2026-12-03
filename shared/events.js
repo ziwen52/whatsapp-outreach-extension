@@ -183,6 +183,73 @@ export function buildReport(events, from, to) {
   return { rows: [...byDay].map(([day, r]) => out(day, r)), total: out('合计', total) };
 }
 
+// ---------- 话术效果 ----------
+
+/** 发送少于这个次数的话术，回复率只作参考。 */
+export const MIN_SAMPLE = 30;
+
+/**
+ * 话术效果统计，按「话术 ID + 轮次」分开：
+ * - 发送次数：这条话术在这一轮发出的次数（发送日志里的新建联 / 跟进发送）。
+ * - 回复归属：客户的一条回复，算在「回复之前插件发给他的最后一条话术」头上；同一客户对同一条话术只算一次。
+ *   回复之前插件没发过任何消息的（客户主动发来的）不算。
+ * - 平均回复用时：从那次发送到客户（第一次）回复的时间。
+ * events 要包含统计范围内的全部发送和之后的回复；范围开始之前发的消息，不会被算进去（它们的回复也不算）。
+ * 返回 Map：`${templateId}|${round}` → { templateId, round, sends, replies, totalReplyMs }。话术 ID 为空（对不上）记为「?」。
+ */
+export function templateStats(events) {
+  const stats = new Map();
+  const lastSend = new Map(); // 号码 → 最近一次发送事件
+  const counted = new Set(); // `${号码}|${话术ID}`：同一客户对同一条话术只算一次回复
+  const entry = (id, round) => {
+    const key = `${id}|${round}`;
+    if (!stats.has(key)) stats.set(key, { templateId: id, round, sends: 0, replies: 0, totalReplyMs: 0 });
+    return stats.get(key);
+  };
+  for (const ev of [...events].sort((a, b) => a.at - b.at)) {
+    if (ev.type === EVENT.NEW_SEND || ev.type === EVENT.FOLLOW_SEND) {
+      const id = ev.templateId || '?';
+      const round = Number(ev.round) || (ev.type === EVENT.NEW_SEND ? 1 : 2);
+      entry(id, round).sends += 1;
+      lastSend.set(ev.phone, { id, round, at: ev.at });
+    } else if (ev.type === EVENT.REPLY) {
+      const send = lastSend.get(ev.phone);
+      if (!send) continue;
+      const key = `${ev.phone}|${send.id}`;
+      if (counted.has(key)) continue;
+      counted.add(key);
+      const e = entry(send.id, send.round);
+      e.replies += 1;
+      e.totalReplyMs += Math.max(0, ev.at - send.at);
+    }
+  }
+  return stats;
+}
+
+/** 毫秒 → 「35 分钟」「5.2 小时」「2.3 天」。 */
+export function formatDuration(ms) {
+  if (!Number.isFinite(ms)) return '—';
+  const min = ms / 60_000;
+  if (min < 60) return `${Math.max(1, Math.round(min))} 分钟`;
+  const hours = min / 60;
+  if (hours < 48) return `${hours.toFixed(1)} 小时`;
+  return `${(hours / 24).toFixed(1)} 天`;
+}
+
+/** 一行统计的显示文字：{ sends, replies, rate, avg, fewSamples }。 */
+export function describeStat(s) {
+  const sends = s?.sends || 0;
+  const replies = s?.replies || 0;
+  return {
+    sends,
+    replies,
+    rate: rate(replies, sends),
+    rateValue: sends ? replies / sends : -1,
+    avg: replies ? formatDuration(s.totalReplyMs / replies) : '—',
+    fewSamples: sends < MIN_SAMPLE,
+  };
+}
+
 // ---- 自测 ----
 // 运行方式（在项目根目录）：
 //   node -e "import('./shared/events.js').then(m => m.runSelfTests())"
@@ -213,7 +280,28 @@ export function runSelfTests() {
   check('第 2 天（回复数可大于当天被联系人数）', r.rows[1], { 日期: '2026-03-02', 新建联数: 0, 跟进数: 1, 被联系人数: 1, 收到回复数: 2, 回复率: '200.0%', 新增高意向数: 0, 新增成交数: 1 });
   check('没有数据的一天', r.rows[2].回复率, '—');
   check('合计（人数去重）', r.total, { 日期: '合计', 新建联数: 2, 跟进数: 1, 被联系人数: 2, 收到回复数: 2, 回复率: '100.0%', 新增高意向数: 1, 新增成交数: 1 });
-  const total = 6;
+  // 话术效果
+  const H = 3_600_000;
+  const base = t('2026-04-01', 9);
+  const send = (at, phone, templateId, round = 1) => ({ at, type: round > 1 ? EVENT.FOLLOW_SEND : EVENT.NEW_SEND, phone, templateId, round });
+  const reply = (at, phone) => ({ at, type: EVENT.REPLY, phone, contacted: true });
+  const st = templateStats([
+    send(base, 'a', 'T1'),
+    send(base, 'b', 'T1'),
+    send(base, 'c', 'T2'),
+    reply(base + 2 * H, 'a'), // a 回复 T1，用时 2 小时
+    reply(base + 30 * H, 'a'), // a 第二天又回复：同一条话术只算一次
+    send(base + 48 * H, 'b', 'T3', 2), // b 没回，收到第 2 轮 T3
+    reply(base + 52 * H, 'b'), // 算在 T3（第 2 轮）头上，用时 4 小时
+    reply(base + H, 'x'), // 插件没联系过：不算
+    send(base + 72 * H, 'c', 'T1', 2), // T1 在第 2 轮也用过（本轮话术都用完时的兜底）
+  ]);
+  const pickStat = (k) => (st.get(k) ? { s: st.get(k).sends, r: st.get(k).replies, ms: st.get(k).totalReplyMs } : null);
+  check('回复算在回复之前的最后一条话术头上', [pickStat('T1|1'), pickStat('T2|1'), pickStat('T3|2')], [{ s: 2, r: 1, ms: 2 * H }, { s: 1, r: 0, ms: 0 }, { s: 1, r: 1, ms: 4 * H }]);
+  check('同一条话术不同轮次分开统计', pickStat('T1|2'), { s: 1, r: 0, ms: 0 });
+  check('显示：回复率、平均用时、样本太少', describeStat(st.get('T1|1')), { sends: 2, replies: 1, rate: '50.0%', rateValue: 0.5, avg: '2.0 小时', fewSamples: true });
+  check('用时格式', [formatDuration(20 * 60_000), formatDuration(5 * H), formatDuration(60 * H)], ['20 分钟', '5.0 小时', '2.5 天']);
+  const total = 10;
   console.log(`events.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

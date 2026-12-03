@@ -57,6 +57,15 @@
     .round textarea { min-height: 80px; }
     .tpl-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
     .tpl-item { display: grid; grid-template-columns: 44px 1fr auto; gap: 6px; align-items: start; }
+    .tpl-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .tpl-stats { font-size: 12px; color: #374151; line-height: 1.6; }
+    .tpl-stats .muted, .tpl-other .muted { color: #9ca3af; }
+    .few { color: #a36200; background: #fdf1dc; border-radius: 4px; padding: 0 4px; font-size: 11px; }
+    .tpl-actions { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+    .tpl-off { font-size: 13px; color: #6b7280; white-space: nowrap; cursor: pointer; }
+    .tpl-item.disabled textarea { color: #9ca3af; background: #f6f8fa; text-decoration: line-through; }
+    .tpl-item.disabled .tpl-id::after { content: " 停用"; display: block; font-size: 11px; color: #a36200; }
+    .tpl-other { font-size: 12px; line-height: 1.6; margin-top: 6px; }
     .tpl-item .tpl-id { font-family: ui-monospace, Consolas, monospace; color: #6b7280; padding-top: 8px; font-size: 13px; }
     .tpl-item textarea { min-height: 56px; max-width: none; width: 100%; }
     .tpl-empty { color: #6b7280; font-size: 13px; }
@@ -122,6 +131,30 @@
       选用 wa-js 时会监听账号连接状态，一旦出现 TOS_BLOCK / SMB_TOS_BLOCK 等封禁状态，立即停止所有发送。<br>
       wa-js 已关闭其默认的 Google Analytics 统计和第三方链接预览服务器，不会向这些服务发送数据。
     </p>
+  </fieldset>
+
+  <fieldset>
+    <legend>话术效果统计</legend>
+    <div class="grid">
+      <span>统计范围</span>
+      <span>
+        <label class="inline"><input type="radio" name="statsRange" value="all" checked> 全部</label>
+        <label class="inline"><input type="radio" name="statsRange" value="30"> 最近 30 天</label>
+      </span>
+      <span>排序</span>
+      <span>
+        <select id="statsSort">
+          <option value="">原来的顺序</option>
+          <option value="rate">按回复率（高 → 低）</option>
+        </select>
+      </span>
+    </div>
+    <p class="hint">
+      下面每条话术旁边显示发送次数、回复次数、回复率、平均回复用时，按轮次分开统计。<br>
+      客户的一条回复算在「回复之前插件发给他的最后一条话术」头上；同一客户对同一条话术只算一次。客户主动发来的不算。<br>
+      发送少于 30 次的，回复率只作参考。插件不会自动调整话术，觉得哪条效果不好，勾选「停用」即可（不再被随机选中，统计保留）。按回复率排序只改变显示顺序。
+    </p>
+    <div id="otherStats" class="tpl-other" hidden></div>
   </fieldset>
 
   <fieldset>
