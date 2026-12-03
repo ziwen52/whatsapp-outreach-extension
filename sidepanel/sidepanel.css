@@ -63,6 +63,11 @@ button.link:hover { color: #1f2328; text-decoration: underline; }
 .greeting { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
 .greeting select { flex: 1; min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; color: #1f2328; }
 #greetingPreview { white-space: pre-wrap; max-height: 72px; overflow: auto; }
+.followup .row { display: flex; justify-content: space-between; align-items: center; }
+.switch.small { font-size: 13px; gap: 6px; }
+.switch.small .slider { width: 34px; height: 20px; }
+.switch.small .slider::after { width: 14px; height: 14px; }
+.switch.small input:checked + .slider::after { left: 17px; }
 .tools { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; }
 .row-actions { display: flex; gap: 12px; align-items: center; }
 .report .head { font-weight: 600; color: #1f2328; list-style: none; margin: 6px 0 2px -18px; }

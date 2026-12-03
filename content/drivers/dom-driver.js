@@ -17,7 +17,10 @@ import {
   buildSendUrl,
   normalizeText,
   matchesAnyText,
+  repliesSince,
+  isSystemMessage,
 } from './common.js';
+import { messageSide } from '../selectors.js';
 
 export { checkSelectors, diagnoseMessages, REASON, APPEAR_TIMEOUT_MS, buildSendUrl, normalizeText };
 
@@ -499,4 +502,134 @@ export async function replyInOpenChat(phone, text, { signal } = {}) {
   await sleep(300, signal);
   if (!composeHasText(box, text)) throw new DriverError(REASON.FILL_FAILED);
   return sendText(phone, text, { signal, before });
+}
+
+// ---------- 读取聊天记录 ----------
+
+/** 一条消息是自己发的（out）还是对方发的（in）。 */
+function sideOf(el) {
+  const id = el.getAttribute('data-id') || '';
+  if (id.startsWith('true_')) return 'out';
+  if (id.startsWith('false_')) return 'in';
+  if (el.classList.contains('message-out')) return 'out';
+  if (el.classList.contains('message-in')) return 'in';
+  return messageSide(el);
+}
+
+function typeOf(el, text) {
+  if (el.querySelector('audio, [data-icon*="audio"], [data-icon*="ptt"], [data-testid*="audio"], [data-testid*="ptt"]')) return 'ptt';
+  if (el.querySelector('[data-testid*="sticker"]')) return 'sticker';
+  if (el.querySelector('[data-testid*="document"], [data-icon*="document"]')) return 'document';
+  if (el.querySelector('video, [data-testid*="video"]')) return 'video';
+  if (el.querySelector('img[src^="blob:"], img[src^="data:image"], [data-testid*="image"]')) return text ? 'image' : 'image';
+  return text ? 'chat' : 'other';
+}
+
+/** 消息时间：旧版 data-pre-plain-text 有完整日期；新版只有「10:21」，读不准日期时返回 NaN。 */
+function timeOf(el) {
+  const pre = el.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text') || '';
+  const m = /\[(\d{1,2}):(\d{2})(?:\s*([AP]M))?,\s*(\d{1,4})[/.-](\d{1,2})[/.-](\d{1,4})\]/i.exec(pre);
+  if (!m) return NaN;
+  let h = Number(m[1]);
+  if (m[3]) h = (h % 12) + (/pm/i.test(m[3]) ? 12 : 0);
+  const [a, b, c] = [Number(m[4]), Number(m[5]), Number(m[6])];
+  // 常见格式：月/日/年（英文）或 年/月/日（中文）
+  const [y, mo, d] = a > 31 ? [a, b, c] : [c < 100 ? 2000 + c : c, a, b];
+  return new Date(y, mo - 1, d, h, Number(m[2])).getTime();
+}
+
+/** 读取当前对话里已加载的全部消息（从旧到新）：{ fromMe, at, type, text }。 */
+export function readChatMessages() {
+  return queryAll('chatMessage')
+    .map((el) => {
+      const side = sideOf(el);
+      if (!side) return null;
+      const text = readRichText(query('messageText', el)).trim();
+      return { fromMe: side === 'out', at: timeOf(el), type: typeOf(el, text), text };
+    })
+    .filter(Boolean);
+}
+
+/**
+ * 打开对话后等聊天记录加载（/send?phone= 链接，不预填）：等页面加载、对话打开或号码无效弹窗，再等消息数量稳定。
+ * 返回 { ok: true } 或 { ok: false, reason, fatal }。
+ */
+export async function openChatForReading({ timeout = OPEN_TIMEOUT_MS, loadTimeout = LOAD_TIMEOUT_MS, signal } = {}) {
+  const loadDeadline = Date.now() + loadTimeout;
+  while (!query('appReady')) {
+    if (query('loginQr')) return { ok: false, fatal: true, reason: REASON.NOT_LOGGED_IN };
+    if (Date.now() >= loadDeadline) return { ok: false, reason: REASON.TIMEOUT };
+    await sleep(500, signal);
+  }
+  const deadline = Date.now() + timeout;
+  let invalidSince = 0;
+  for (;;) {
+    if (query('composeBox')) break;
+    const dialog = findInvalidDialog();
+    if (dialog) {
+      invalidSince ||= Date.now();
+      if (Date.now() - invalidSince >= INVALID_STABLE_MS) {
+        const dialogText = (dialog.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        await closeDialog(dialog);
+        return { ok: false, reason: REASON.NOT_REGISTERED, dialogText };
+      }
+    } else {
+      invalidSince = 0;
+    }
+    if (Date.now() >= deadline) return { ok: false, reason: REASON.TIMEOUT };
+    await sleep(300, signal);
+  }
+  let last = -1;
+  let stableSince = Date.now();
+  const settleDeadline = Date.now() + 6000;
+  while (Date.now() < settleDeadline) {
+    const n = queryAll('chatMessage').length;
+    if (n !== last) {
+      last = n;
+      stableSince = Date.now();
+    } else if (Date.now() - stableSince >= 1500) {
+      break;
+    }
+    await sleep(300, signal);
+  }
+  return { ok: true };
+}
+
+function assertChatOpenFor(phone) {
+  if (!query('chatPanel') || !query('composeBox')) throw new DriverError('没有打开对话，读不到聊天记录');
+  if (currentChatPhone() !== String(phone)) {
+    throw new DriverError('DOM 驱动只能读取当前打开的对话：请先在 WhatsApp 里打开这位客户的对话（或切换到 wa-js 驱动）');
+  }
+}
+
+/** 最近 limit 条消息（从旧到新）。只能读当前打开的、属于这个号码的对话，且只能读到页面已加载的部分。 */
+export async function getRecentMessages(phone, limit = 20) {
+  assertChatOpenFor(phone);
+  return readChatMessages().slice(-limit);
+}
+
+/**
+ * since 之后对方有没有发来消息。DOM 读不准消息日期，所以优先按位置判断：
+ * 找到我们上次发出的那条（lastSentTexts 之一），看它后面有没有对方的消息。
+ * 找不到上次发出的消息、又有对方消息时无法判断 → 抛错（调用方推迟，不发送）。
+ */
+export async function hasReplySince(phone, since, { lastSentTexts = [] } = {}) {
+  assertChatOpenFor(phone);
+  const messages = readChatMessages();
+  if (!messages.length) throw new DriverError('没有读到任何消息（聊天记录可能还没加载），无法确认对方是否回复');
+  let lastMine = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].fromMe && matchesAnyText(messages[i].text, lastSentTexts)) {
+      lastMine = i;
+      break;
+    }
+  }
+  if (lastMine >= 0) return { replies: repliesSince(messages, 0, lastMine), total: messages.length };
+  if (Number.isFinite(Number(since)) && messages.every((m) => Number.isFinite(m.at))) {
+    return { replies: repliesSince(messages, Number(since)), total: messages.length };
+  }
+  // 不看时间（DOM 读到的时间可能为空），只要有任何一条对方消息就无法判断
+  const anyIncoming = messages.some((m) => !m.fromMe && !isSystemMessage(m));
+  if (!anyIncoming) return { replies: [], total: messages.length };
+  throw new DriverError('在聊天记录里找不到上次发出的消息，无法确认对方是否回复');
 }

@@ -8,6 +8,8 @@
 //   → 确认发出后 content:sent；失败 content:failed（possiblySent 表示可能已经发出）
 // 所有回报都可能带 driverError（wa-js 驱动自身出错，后台据此决定是否自动切回 DOM）。
 // 另外：监听对方发来的新消息 → content:incoming（回复识别、自动回复）；按后台指示发送自动回复（wa:reply）。
+// - followup_check：自动跟进前，实时读取聊天记录，确认上次发送之后对方有没有回复 → content:followupChecked
+// - wa:recentMessages：数据表页面查看某位客户最近的聊天（实时读取，不缓存）
 (() => {
   if (window.__waOutreachLoaded) return;
   window.__waOutreachLoaded = true;
@@ -121,6 +123,9 @@
       case 'wa:reply':
         sendReply(msg).then(sendResponse);
         return true;
+      case 'wa:recentMessages':
+        readRecent(msg).then(sendResponse);
+        return true;
       case 'wa:cancel':
         cancelCurrent();
         sendResponse({ ok: true });
@@ -144,6 +149,51 @@
       result.wajs = await wajs.getStatus();
     }
     return result;
+  }
+
+  /** 读取某位客户最近的聊天（数据表页面查看用）。 */
+  async function readRecent({ phone, limit = 20, driver }) {
+    try {
+      let messages;
+      if (driver === 'wajs') {
+        const wajs = await loadDriver('wajs');
+        const init = await wajs.init();
+        if (!init.ok) return { ok: false, error: init.reason };
+        messages = await wajs.getRecentMessages(phone, limit);
+      } else {
+        const dom = await loadDriver('dom');
+        messages = await dom.getRecentMessages(phone, limit);
+      }
+      return { ok: true, messages };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  /** 自动跟进前的确认：上次发送之后对方有没有回复。读取失败时 ok: false（后台推迟，不发送）。 */
+  async function runFollowupCheck(driverName, task, signal) {
+    const report = (data) => send({ type: 'content:followupChecked', recordId: task.recordId, ...data });
+    try {
+      let result;
+      if (driverName === 'wajs') {
+        const wajs = await loadDriver('wajs');
+        const init = await wajs.init({ signal });
+        if (!init.ok) return report({ ok: false, reason: init.reason, driverError: true, driverInitFailed: true });
+        result = await wajs.hasReplySince(task.phone, task.since);
+      } else {
+        const dom = await loadDriver('dom');
+        const opened = await dom.openChatForReading({ signal });
+        if (!opened.ok) return report(opened);
+        dom.setCurrentChat(task.phone);
+        result = await dom.hasReplySince(task.phone, task.since, { lastSentTexts: task.checkTexts || [] });
+      }
+      if (signal.aborted) return;
+      const replies = result.replies.slice(-10).map((m) => ({ fromMe: false, at: m.at, type: m.type, text: String(m.text || '').slice(0, 500) }));
+      await report({ ok: true, replied: replies.length > 0, replies });
+    } catch (err) {
+      if (isAbort(err)) return;
+      await report({ ok: false, reason: err?.message || String(err), driverError: Boolean(err?.driverError) });
+    }
   }
 
   // ---------- DOM 驱动 ----------
@@ -254,7 +304,9 @@
     controller = new AbortController();
     const { signal } = controller;
     try {
-      if (task.driver === 'wajs') {
+      if (task.stage === 'followup_check') {
+        await runFollowupCheck(task.driver, task, signal);
+      } else if (task.driver === 'wajs') {
         await runWajs(await loadDriver('wajs'), task, signal);
       } else {
         const dom = await loadDriver('dom');
@@ -277,7 +329,7 @@
     if (!res.task) return;
     if (res.navigate) {
       const dom = await loadDriver('dom');
-      dom.openChat(res.task.phone, res.task.stage === 'checking' ? '' : res.task.text);
+      dom.openChat(res.task.phone, res.task.stage === 'checking' || res.task.stage === 'followup_check' ? '' : res.task.text);
       return;
     }
     await runTask(res.task);

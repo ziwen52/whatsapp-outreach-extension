@@ -67,6 +67,13 @@
     - 支持 `/sheets/` 和 `/wiki/` 两种链接；`/wiki/` 链接的 token 是知识库节点 token，先用 `GET /open-apis/wiki/v2/spaces/get_node` 换成 `obj_token`（缓存在 `feishu_wiki`），需要应用开通 `wiki:node:read` 或 `wiki:wiki:readonly`。
     - 插件里不删除飞书表格的行。错误一律转成中文提示（`describeApiError` / `describeTokenError`）。
 
+16. **自动跟进（多轮建联）**（规则在 `shared/followup.js`，调度在 `background/queue.js` 的 `followup_check` 阶段）：
+    - 第 1 轮是初次打招呼，第 2~N 轮是跟进；每轮发出后写「跟进轮次」「上次发送时间」「下次跟进时间」，状态「待跟进」；最后一轮发完「已结束-无回复」；总轮数为 1 时保持原来的「已建联·等待回复」。
+    - **发送跟进前必须实时读取聊天记录**（驱动的 `hasReplySince`）：已回复 → 改状态、不发送；读取失败 → 推迟 1 小时、不发送。任何新代码都不得绕过这一步，宁可少发。
+    - 拒绝词命中 → 「已拒绝」+ 黑名单（`shared/blacklist.js`）；黑名单号码在发送、跟进、自动回复、导入时一律跳过。
+    - 同一客户不收重复话术（`followup_history` 记录发过的内容）。会话上限只限新建联；每日上限、时间段、间隔对跟进同样生效。
+    - 驱动新增 `getRecentMessages(phone, limit)`、`hasReplySince(phone, since, { lastSentTexts })`；系统消息（加密提示等）不算回复。DOM 驱动读不到准确日期，按「上次发出的消息之后有没有对方消息」判断，判断不了就报错。
+    - 飞书表格缺少跟进列时，`updateRecord` 返回 `skippedColumns`，队列据此不安排跟进。
 ## 数据表列名与状态
 
 列名固定（不得更改、不得改用英文键名对外展示）。表头**只必须有「手机号」「状态」**，其他列可选，没有的列不读不写（`REQUIRED_COLUMNS`）：
@@ -113,7 +120,7 @@ content/      selectors.js, content.js
 content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
 sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css
 options/      options.html, options.js
-shared/       phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）
+shared/       phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）
 vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS）
 ```
 
@@ -133,6 +140,7 @@ vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PA
   - `node -e "import('./background/scheduler.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/replies.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/logger.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/followup.js').then(m => m.runSelfTests())"`
   - `node -e "import('./datasource/feishu-sheet.js').then(m => m.runSelfTests())"`
 - 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）；同时更新 `vendor/README.md`（版本、来源、校验值）和 `THIRD_PARTY_NOTICES.md`（许可证）。
 

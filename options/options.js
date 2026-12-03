@@ -8,6 +8,9 @@ import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
 const log = createLogger('设置');
 installGlobalErrorHandlers('设置');
 import { parseRulesText, newRuleId, splitKeywords } from '../shared/replies.js';
+import { getBlacklist, setBlacklistPhones } from '../shared/blacklist.js';
+import { totalRounds, UNIT_LABEL } from '../shared/followup.js';
+import { normalizePhone } from '../shared/phone.js';
 
 const $ = (id) => document.getElementById(id);
 const container = $('dataSourceOptions');
@@ -99,6 +102,78 @@ $('btnFeishuMigrate').addEventListener('click', () => {
     return `迁移完成：本地共 ${r.total} 条，新增到飞书 ${r.added} 条，跳过 ${r.skipped} 条（号码已在表格里或为空）。`;
   });
 });
+
+// ---------- 自动跟进 ----------
+
+/** 第 2~5 轮：等待时间 + 话术组。 */
+function buildRoundRows(settings) {
+  const box = $('followUpRounds2');
+  box.replaceChildren();
+  for (let round = 2; round <= 5; round += 1) {
+    const w = (settings.followUpWaits || [])[round - 2] || { value: 72, unit: 'hour' };
+    const div = document.createElement('div');
+    div.className = 'round';
+    div.dataset.round = String(round);
+    const h = document.createElement('h4');
+    h.textContent = `第 ${round} 轮（第 ${round - 1} 轮发出后没有回复时发送）`;
+    const wait = document.createElement('div');
+    wait.className = 'wait';
+    const value = document.createElement('input');
+    value.type = 'number';
+    value.min = '1';
+    value.step = '1';
+    value.className = 'wait-value';
+    value.value = w.value;
+    const unit = document.createElement('select');
+    unit.className = 'wait-unit';
+    for (const [k, label] of Object.entries(UNIT_LABEL)) unit.append(new Option(k === 'minute' ? `${label}（测试用）` : label, k));
+    unit.value = w.unit in UNIT_LABEL ? w.unit : 'hour';
+    wait.append(`第 ${round - 1} 轮发出后等待`, value, unit);
+    const tpl = document.createElement('textarea');
+    tpl.className = 'round-templates';
+    tpl.spellcheck = false;
+    tpl.placeholder = `第 ${round} 轮的跟进话术，多条用单独一行 --- 分隔，随机选一条；支持 {客户名} 等变量`;
+    tpl.value = (settings.followUpTemplates || [])[round - 2] || '';
+    div.append(h, wait, tpl);
+    box.append(div);
+  }
+  updateRoundVisibility();
+}
+
+function updateRoundVisibility() {
+  const rounds = Number($('followUpRounds').value);
+  for (const div of $('followUpRounds2').children) div.hidden = Number(div.dataset.round) > rounds;
+}
+
+/** 读取跟进设置；显示中的轮次必须有话术和等待时间。 */
+function readFollowUp() {
+  const rounds = Number($('followUpRounds').value);
+  const waits = [];
+  const templates = [];
+  for (const div of $('followUpRounds2').children) {
+    const round = Number(div.dataset.round);
+    const value = Number(div.querySelector('.wait-value').value);
+    const unit = div.querySelector('.wait-unit').value;
+    const text = div.querySelector('.round-templates').value;
+    if (round <= rounds) {
+      if (!(value > 0)) return { error: `第 ${round - 1}→${round} 轮的等待时间要大于 0。` };
+      if (!splitTemplates(text).length) return { error: `第 ${round} 轮的跟进话术还没有填写。` };
+    }
+    waits.push({ value: value > 0 ? value : 72, unit });
+    templates.push(text);
+  }
+  return {
+    values: {
+      followUpRounds: rounds,
+      followUpWaits: waits,
+      followUpTemplates: templates,
+      followUpPriority: document.querySelector('input[name="followUpPriority"]:checked')?.value || 'followup',
+      refusalKeywords: $('refusalKeywords').value.trim(),
+    },
+  };
+}
+
+$('followUpRounds').addEventListener('change', updateRoundVisibility);
 
 // ---------- 话术库 ----------
 
@@ -210,6 +285,13 @@ async function init() {
     container.append(label);
   }
   $('defaultCountryCode').value = settings.defaultCountryCode ?? '';
+  $('followUpRounds').value = String(totalRounds(settings));
+  buildRoundRows(settings);
+  for (const r of document.querySelectorAll('input[name="followUpPriority"]')) r.checked = r.value === (settings.followUpPriority || 'followup');
+  $('refusalKeywords').value = settings.refusalKeywords || '';
+  const black = Object.keys(await getBlacklist());
+  $('blacklistText').value = black.join('\n');
+  $('blacklistCount').textContent = `（${black.length} 个号码）`;
   $('feishuAppId').value = settings.feishuAppId || '';
   $('feishuAppSecret').value = settings.feishuAppSecret || '';
   $('feishuSheetUrl').value = settings.feishuSheetUrl || '';
@@ -236,6 +318,7 @@ $('btnSave').addEventListener('click', async () => {
   const rules = readRules();
   const hourly = Math.floor(Number($('autoReplyHourlyLimit').value));
   const fallbackOn = $('fallbackReplyEnabled').checked;
+  const followUp = readFollowUp();
   const usingFeishu = checked?.value === 'feishu-sheet';
   let feishuError = '';
   if (usingFeishu) {
@@ -250,6 +333,7 @@ $('btnSave').addEventListener('click', async () => {
     }
   }
   const error =
+    followUp.error ||
     feishuError ||
     pacing.error ||
     rules.error ||
@@ -267,6 +351,7 @@ $('btnSave').addEventListener('click', async () => {
     ...pacing.values,
     ...feishuForm(),
     defaultCountryCode: $('defaultCountryCode').value.replace(/\D/g, ''),
+    ...followUp.values,
     replyRules: rules.rules,
     fallbackReplyEnabled: fallbackOn,
     fallbackReplyText: $('fallbackReplyText').value.trim(),
@@ -274,6 +359,16 @@ $('btnSave').addEventListener('click', async () => {
     autoReplyOnlyKnown: $('autoReplyOnlyKnown').checked,
   });
   log.step('保存设置', { result: `数据源 ${checked?.value || '-'}，驱动 ${driver?.value || '-'}，话术 ${rules.rules.length} 条` });
+  // 每行（或逗号分隔）一个号码，按号码规则清洗（含默认国家区号）；不合格的行忽略
+  const cc = $('defaultCountryCode').value.replace(/\D/g, '');
+  const phones = $('blacklistText')
+    .value.split(/[\n,，;；]+/)
+    .map((line) => normalizePhone(line, { defaultCountryCode: cc }))
+    .filter((n) => n.valid)
+    .map((n) => n.phone);
+  const n = await setBlacklistPhones(phones);
+  $('blacklistText').value = [...new Set(phones)].join('\n');
+  $('blacklistCount').textContent = `（${n} 个号码）`;
   $('savedMsg').hidden = false;
   setTimeout(() => ($('savedMsg').hidden = true), 1500);
 });

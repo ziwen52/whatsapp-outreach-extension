@@ -5,7 +5,9 @@ import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted } from '../d
 import { normalizePhone } from '../shared/phone.js';
 import { parseCSV, toCSV } from '../shared/csv.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
-import { getSettings } from '../shared/storage.js';
+import { getSettings, saveSettings } from '../shared/storage.js';
+import { blacklistSet } from '../shared/blacklist.js';
+import { typeName } from '../shared/followup.js';
 
 const log = createLogger('数据表');
 installGlobalErrorHandlers('数据表');
@@ -69,7 +71,9 @@ function buildHeader() {
   tr.append(th);
   const idx = document.createElement('th');
   idx.textContent = '#';
-  tr.append(idx);
+  const chat = document.createElement('th');
+  chat.textContent = '聊天';
+  tr.append(idx, chat);
   for (const col of COLUMNS) {
     const h = document.createElement('th');
     h.textContent = col;
@@ -142,7 +146,15 @@ function renderRow(record, index) {
   const tdIdx = document.createElement('td');
   tdIdx.className = 'idx';
   tdIdx.textContent = index;
-  tr.append(tdCheck, tdIdx);
+  const tdChat = document.createElement('td');
+  tdChat.className = 'chat';
+  const chatBtn = document.createElement('button');
+  chatBtn.type = 'button';
+  chatBtn.className = 'chat-btn';
+  chatBtn.textContent = '查看';
+  chatBtn.title = '实时读取最近 20 条聊天';
+  tdChat.append(chatBtn);
+  tr.append(tdCheck, tdIdx, tdChat);
 
   for (const col of COLUMNS) {
     const td = document.createElement('td');
@@ -215,6 +227,15 @@ function bindEvents() {
 
   const tbody = $('tbody');
   tbody.addEventListener('change', onTableChange);
+  tbody.addEventListener('click', (e) => {
+    const btn = e.target.closest?.('.chat-btn');
+    if (!btn) return;
+    const rec = state.records.find((r) => r.id === btn.closest('tr').dataset.id);
+    if (rec) showChat(rec).catch((err) => toast(`读取聊天失败：${err.message}`, 'error'));
+  });
+  $('chatClose').addEventListener('click', () => $('chatDialog').close());
+  $('chatRefresh').addEventListener('click', () => loadChat());
+  getSettings().then((st) => ($('exportLastMessage').checked = Boolean(st.exportIncludeLastMessage)));
   tbody.addEventListener('focusin', (e) => {
     const td = e.target.closest?.('td[data-col]');
     if (td && td.dataset.orig === undefined) td.dataset.orig = td.textContent;
@@ -258,6 +279,61 @@ function bindEvents() {
 
   $('btnDelete').addEventListener('click', () => withBusy($('btnDelete'), deleteSelected));
   $('btnResetPending').addEventListener('click', () => withBusy($('btnResetPending'), resetSelectedToPending));
+}
+
+// ---------- 查看聊天 ----------
+
+let chatPhone = '';
+
+async function showChat(record) {
+  chatPhone = record.手机号;
+  $('chatTitle').textContent = `${record.客户名 || '（无客户名）'}  ${record.手机号}`;
+  if (!$('chatDialog').open) $('chatDialog').showModal();
+  await loadChat();
+}
+
+async function loadChat() {
+  const body = $('chatBody');
+  body.replaceChildren();
+  const p = document.createElement('p');
+  p.className = 'hint';
+  p.textContent = '正在从 WhatsApp 读取……';
+  body.append(p);
+  let res;
+  try {
+    res = await chrome.runtime.sendMessage({ type: 'chat:recent', phone: chatPhone, limit: 20 });
+  } catch (err) {
+    res = { ok: false, error: err.message };
+  }
+  body.replaceChildren();
+  if (!res?.ok) {
+    const e = document.createElement('p');
+    e.className = 'hint';
+    e.style.color = '#c0392b';
+    e.textContent = `读取失败：${res?.error || '后台没有响应'}`;
+    body.append(e);
+    return;
+  }
+  if (!res.messages.length) {
+    const e = document.createElement('p');
+    e.className = 'hint';
+    e.textContent = '还没有聊天记录。';
+    body.append(e);
+    return;
+  }
+  for (const m of res.messages) {
+    const div = document.createElement('div');
+    div.className = `bubble${m.fromMe ? ' me' : ''}`;
+    const kind = typeName(m.type);
+    div.textContent = m.text || `[${kind}]`;
+    const meta = document.createElement('span');
+    meta.className = 'meta';
+    const when = Number.isFinite(m.at) ? new Date(m.at).toLocaleString('zh-CN', { hour12: false }) : '';
+    meta.textContent = `${m.fromMe ? '我' : '客户'}${kind !== '文字' && m.text ? ` · ${kind}` : ''}${when ? ` · ${when}` : ''}`;
+    div.append(meta);
+    body.append(div);
+  }
+  body.scrollTop = body.scrollHeight;
 }
 
 async function onTableChange(e) {
@@ -441,8 +517,14 @@ async function importRows(rows, { ignoredColumns = [], fileName = '' } = {}) {
   let invalid = 0;
 
   const { defaultCountryCode } = await getSettings();
+  const black = await blacklistSet();
+  let blacklisted = 0;
   for (const row of rows) {
     const { phone, valid, reason } = normalizePhone(row.手机号, { defaultCountryCode });
+    if (phone && black.has(phone)) {
+      blacklisted += 1;
+      continue;
+    }
     if (phone) {
       if (existingPhones.has(phone)) {
         duplicates.push(`${phone}（表中已有）`);
@@ -471,10 +553,10 @@ async function importRows(rows, { ignoredColumns = [], fileName = '' } = {}) {
 
   if (toAdd.length) await ds.addRecords(toAdd);
   log.step('导入数据', { result: `${fileName || '粘贴'}：新增 ${added}、重复 ${duplicates.length}、不合格 ${invalid}` });
-  showImportResult({ added, duplicates, invalid, ignoredColumns, fileName });
+  showImportResult({ added, duplicates, invalid, ignoredColumns, fileName, blacklisted });
 }
 
-function showImportResult({ added, duplicates, invalid, ignoredColumns, fileName }) {
+function showImportResult({ added, duplicates, invalid, ignoredColumns, fileName, blacklisted = 0 }) {
   const box = $('importResult');
   box.replaceChildren();
 
@@ -489,6 +571,7 @@ function showImportResult({ added, duplicates, invalid, ignoredColumns, fileName
   box.append(close, title);
 
   const notes = [];
+  if (blacklisted) notes.push(`有 ${blacklisted} 个号码在黑名单里（回复过拒绝词或手动加入），已跳过，永不再联系。`);
   if (invalid) notes.push(`不合格的 ${invalid} 条号码也已导入，状态标为「发送失败」，失败原因列写明了原因。`);
   if (duplicates.length) notes.push(`重复的 ${duplicates.length} 个号码已跳过：`);
   for (const text of notes) {
@@ -530,10 +613,13 @@ function exportCsv() {
     toast('当前没有可导出的记录', 'error');
     return;
   }
+  saveSettings({ exportIncludeLastMessage: $('exportLastMessage').checked }).catch(() => {});
+  const includeLast = $('exportLastMessage').checked;
+  const cols = COLUMNS.filter((c) => includeLast || c !== '最后客户消息');
   const rows = [
-    COLUMNS,
+    cols,
     ...records.map((r) =>
-      COLUMNS.map((col) => {
+      cols.map((col) => {
         const v = r[col] ?? '';
         return col === '手机号' && /^\d+$/.test(v) ? `="${v}"` : v;
       }),

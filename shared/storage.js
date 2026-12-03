@@ -14,6 +14,8 @@ export const KEYS = Object.freeze({
   FEISHU_TOKEN: 'feishu_token', // 飞书 tenant_access_token 和过期时间（不写日志）
   FEISHU_REV: 'feishu_rev', // 飞书表格写入后更新，通知页面刷新
   FEISHU_WIKI: 'feishu_wiki', // 知识库节点 token → 表格真实 token 的缓存
+  BLACKLIST: 'blacklist', // 黑名单：号码 → { at, reason }，永不再联系
+  FOLLOWUP_HISTORY: 'followup_history', // 每个号码收到过的话术（防止同一客户收到重复话术）
 });
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -40,6 +42,20 @@ export const DEFAULT_SETTINGS = Object.freeze({
   replyRules: [], // 话术库：[{ id, keywords: '价格, price', reply, enabled }]
   fallbackReplyEnabled: false, // 客户首次回复、没命中规则时的兜底话术
   fallbackReplyText: '',
+  // 自动跟进（多轮建联）
+  followUpRounds: 3, // 总轮数（含第 1 轮初次打招呼），1~5；1 表示不跟进
+  followUpWaits: [
+    // 第 n→n+1 轮之间的等待时间；unit：minute（测试用）/ hour / day
+    { value: 48, unit: 'hour' },
+    { value: 72, unit: 'hour' },
+    { value: 72, unit: 'hour' },
+    { value: 72, unit: 'hour' },
+  ],
+  followUpTemplates: ['', '', '', ''], // 第 2~5 轮的话术组，每组多条用单独一行 --- 分隔
+  followUpPaused: false, // 侧边栏「暂停所有跟进」
+  followUpPriority: 'followup', // 跟进和新建联谁优先：followup / new
+  refusalKeywords: 'stop, unsubscribe, no thanks, not interested, 不需要, 别发了', // 拒绝类关键词
+  exportIncludeLastMessage: false, // 导出 CSV 时是否包含「最后客户消息」
   windowStart: '09:00', // 允许发送的时间段
   windowEnd: '20:00',
 });

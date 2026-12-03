@@ -48,6 +48,13 @@
     details.import { margin: 12px 0; }
     details.import textarea { min-height: 100px; }
     #fallbackReplyText { min-height: 60px; }
+    label.inline { display: inline-block; margin-right: 16px; }
+    .round { border: 1px solid #eef0f3; border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
+    .round h4 { margin: 0 0 6px; font-size: 14px; }
+    .round .wait { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; color: #6b7280; }
+    .round .wait input { width: 72px; padding: 4px 6px; border: 1px solid #d9dde3; border-radius: 6px; font: inherit; }
+    .round .wait select { padding: 4px; font: inherit; }
+    .round textarea { min-height: 80px; }
   </style>
 </head>
 <body>
@@ -157,6 +164,41 @@
     </div>
     <label><input id="autoReplyOnlyKnown" type="checkbox"> 只对数据表里有记录的号码自动回复（推荐）</label>
     <p class="hint">不论是否开启自动回复，收到客户消息后都会把数据表里这个号码的状态改为「主动联系·等待Amazon主页」，并写入「最后回复时间」（你手动填的自定义状态不会被改）。</p>
+  </fieldset>
+
+  <fieldset>
+    <legend>自动跟进（多轮建联）</legend>
+    <p class="hint">
+      第 1 轮是初次打招呼（用上面的开场白模板），第 2 轮起是跟进。某一轮发出后，在设定时间内客户没有回复，就自动发下一轮；所有轮次发完仍没回复，状态改为「已结束-无回复」，不再联系。<br>
+      每次跟进前都会实时读取聊天记录确认客户没有回复（任何消息都算回复，包括图片、语音、表情）；读取失败时不发送，1 小时后再试。跟进同样受时间段、每日上限和随机间隔限制，和新建联共用每日上限。
+    </p>
+    <div class="grid">
+      <span>总轮数</span>
+      <span>
+        <select id="followUpRounds">
+          <option value="1">1 轮（不跟进）</option>
+          <option value="2">2 轮</option>
+          <option value="3">3 轮</option>
+          <option value="4">4 轮</option>
+          <option value="5">5 轮</option>
+        </select>
+        （含第 1 轮初次打招呼）
+      </span>
+    </div>
+    <div id="followUpRounds2"></div>
+    <div class="grid">
+      <span>谁优先</span>
+      <span>
+        <label class="inline"><input type="radio" name="followUpPriority" value="followup"> 跟进优先</label>
+        <label class="inline"><input type="radio" name="followUpPriority" value="new"> 新建联优先</label>
+      </span>
+    </div>
+    <h3>拒绝词</h3>
+    <textarea id="refusalKeywords" rows="2" spellcheck="false"></textarea>
+    <p class="hint">用逗号或换行分隔，不区分大小写（英文按整词匹配，stop 不会匹配 stopped）。客户消息里出现任何一个，状态改为「已拒绝」，号码加入黑名单，永不再联系。</p>
+    <h3>黑名单 <span id="blacklistCount" class="hint"></span></h3>
+    <textarea id="blacklistText" rows="4" spellcheck="false" placeholder="每行一个号码"></textarea>
+    <p class="hint">黑名单里的号码不会被发送、跟进或自动回复，导入时也会自动跳过。每行一个号码，可以手动增删。</p>
   </fieldset>
 
   <fieldset>

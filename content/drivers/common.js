@@ -7,8 +7,29 @@
 //   checkNumber(phone)           → Promise<'registered' | 'not_registered' | 'unknown'>
 //   sendText(phone, text, opts)  → Promise<{ text }>  发送并确认已发出；失败抛出 DriverError
 //   onIncomingMessage(callback)  → 取消订阅的函数；callback({ phone, chatId, text, at })
+//   getRecentMessages(phone, limit) → Promise<[{ fromMe, at, type, text }]>（从旧到新；at 是毫秒，读不到时间时为 NaN）
+//   hasReplySince(phone, since, { lastSentTexts }) → Promise<{ replies: [对方消息] }>；读取失败时抛错（调用方不得因此发送）
 
 export const DRIVER = Object.freeze({ DOM: 'dom', WAJS: 'wajs' });
+
+// 系统消息类型（加密提示、群通知等），不算对方回复
+const SYSTEM_TYPES = new Set(['notification', 'notification_template', 'group_notification', 'gp2', 'broadcast_notification', 'e2e_notification', 'protocol']);
+
+export function isSystemMessage(msg) {
+  return SYSTEM_TYPES.has(String(msg?.type || ''));
+}
+
+/**
+ * 在聊天消息（从旧到新）里找 since 之后对方发来的消息：任何类型都算（文字、图片、语音、表情……），系统消息除外。
+ * afterIndex ≥ 0 时不看时间，只看这一条之后的消息（DOM 驱动读不到准确时间时用）。
+ */
+export function repliesSince(messages, since, afterIndex = -1) {
+  return (messages || []).filter((m, i) => {
+    if (m.fromMe || isSystemMessage(m)) return false;
+    if (afterIndex >= 0) return i > afterIndex;
+    return Number(m.at) > since;
+  });
+}
 
 export const REASON = Object.freeze({
   NOT_REGISTERED: '号码未注册 WhatsApp',

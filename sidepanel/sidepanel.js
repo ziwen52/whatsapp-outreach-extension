@@ -5,6 +5,7 @@ import { STATUS } from '../datasource/index.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { KEYS, onKeyChanged, getSettings, saveSettings } from '../shared/storage.js';
 import { splitTemplates } from '../shared/template.js';
+import { parseDateTime, sentRounds, totalRounds } from '../shared/followup.js';
 import { createLogger, installGlobalErrorHandlers, getLogs, formatLogs, clearLogs, getAlert, clearAlert, formatTime } from '../shared/logger.js';
 
 const log = createLogger('侧边栏');
@@ -28,6 +29,8 @@ const WAIT_TEXT = {
   window: '不在发送时间段',
   retry: '稍后重试',
   short: '即将继续',
+  followup: '等待下一条跟进',
+  daily: '今日已达上限',
 };
 
 let lastState = null;
@@ -69,7 +72,9 @@ function renderGreeting(s) {
 
 async function refreshSettings() {
   const s = await getSettings();
+  const first = !lastSettings;
   lastSettings = s;
+  if (first) refreshCount();
   renderGreeting(s);
   renderAutoReply();
   $('driverHint').textContent = s.sendDriver === 'wajs' ? '发送驱动：wa-js（试验）' : '发送驱动：DOM';
@@ -93,9 +98,48 @@ function askAutoMode() {
 
 // ---------- 运行状态 ----------
 
+/** 自动跟进：今日待跟进数量、接下来 5 条、暂停开关。 */
+function renderFollowUp(all) {
+  const s = lastSettings;
+  if (!s) return;
+  const total = totalRounds(s);
+  const paused = Boolean(s.followUpPaused);
+  $('followUpSwitch').checked = !paused && total > 1;
+  $('followUpSwitch').disabled = total <= 1;
+  $('followUpState').textContent = total <= 1 ? '未启用（总轮数为 1）' : paused ? '已暂停' : '已开启';
+  const now = Date.now();
+  const endOfToday = new Date().setHours(23, 59, 59, 999);
+  const list = all
+    .filter((r) => r.状态 === STATUS.FOLLOW_UP)
+    .map((r) => {
+      const at = parseDateTime(r.下次跟进时间);
+      return { r, at: Number.isNaN(at) ? now : at };
+    })
+    .sort((a, b) => a.at - b.at);
+  $('followUpToday').textContent = String(list.filter((x) => x.at <= endOfToday).length);
+  const ul = $('followUpNext');
+  ul.replaceChildren();
+  for (const { r, at } of list.slice(0, 5)) {
+    const li = document.createElement('li');
+    const d = new Date(at);
+    const sameDay = d.toDateString() === new Date().toDateString();
+    const when = at <= now ? '已到期' : `${sameDay ? '' : `${d.getMonth() + 1}/${d.getDate()} `}${d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })}`;
+    li.textContent = `${when}  ${r.客户名 || r.手机号}  第 ${sentRounds(r) + 1} 轮`;
+    li.className = at <= now ? 'ok' : 'skip';
+    ul.append(li);
+  }
+  if (!list.length) {
+    const li = document.createElement('li');
+    li.className = 'muted';
+    li.textContent = '暂无待跟进的客户';
+    ul.append(li);
+  }
+}
+
 async function refreshCount() {
   try {
     const all = await ds.listAll();
+    renderFollowUp(all);
     const remaining = all.filter((r) => r.状态 === STATUS.PENDING || r.状态 === STATUS.SENDING).length;
     $('pendingCount').textContent = String(remaining);
   } catch (err) {
@@ -382,6 +426,12 @@ for (const input of document.querySelectorAll('input[name="sendMode"]')) {
     }
   });
 }
+$('followUpSwitch').addEventListener('change', async (e) => {
+  await saveSettings({ followUpPaused: !e.target.checked });
+  log.step(e.target.checked ? '恢复所有跟进' : '暂停所有跟进');
+  await refreshSettings();
+  await refreshCount();
+});
 $('greetingSelect').addEventListener('change', async (e) => {
   await saveSettings({ greetingIndex: Number(e.target.value) });
   log.step('选择打招呼语', { result: e.target.value === '-1' ? '每次随机' : `第 ${Number(e.target.value) + 1} 条` });

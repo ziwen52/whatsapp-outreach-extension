@@ -4,7 +4,7 @@
 // 本文件运行在内容脚本（隔离环境）里；WPP 运行在页面自己的环境（MAIN world）里，由后台注入
 // vendor/wppconnect-wa.js 和 wajs-bridge.js。两边只通过 window.postMessage 通信，只接受带固定标识的消息。
 // 驱动接口见 common.js。
-import { REASON, DriverError, MANUAL_WAIT_MS, sleep, abortError, matchesAnyText, withTimeout } from './common.js';
+import { REASON, DriverError, MANUAL_WAIT_MS, sleep, abortError, matchesAnyText, withTimeout, repliesSince } from './common.js';
 
 export const name = 'wajs';
 
@@ -139,6 +139,23 @@ export async function sendText(phone, text, { signal, chatId } = {}) {
     if (err.code === 'NOT_REGISTERED') throw new DriverError(REASON.NOT_REGISTERED);
     throw new DriverError(err.message || REASON.SEND_ERROR, { possiblySent: err.possiblySent !== false, driverError: true });
   }
+}
+
+/** 最近 limit 条消息（从旧到新）。读取失败时抛 DriverError。 */
+export async function getRecentMessages(phone, limit = 20, { chatId } = {}) {
+  try {
+    const res = await call('messages', { phone, chatId, limit });
+    return res.messages || [];
+  } catch (err) {
+    if (err.code === 'NOT_REGISTERED') throw new DriverError(REASON.NOT_REGISTERED);
+    throw new DriverError(`读取聊天记录失败：${err.message}`, { driverError: true });
+  }
+}
+
+/** since（毫秒）之后对方有没有发来任何消息。读取失败时抛错，调用方不得因此发送。 */
+export async function hasReplySince(phone, since) {
+  const messages = await getRecentMessages(phone, 50);
+  return { replies: repliesSince(messages, Number(since) || 0), total: messages.length };
 }
 
 export function onIncomingMessage(callback) {

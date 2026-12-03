@@ -470,6 +470,8 @@ const impl = {
         }
         const updated = { ...rec, ...patch };
         updated.id = makeId(target, updated.手机号);
+        // 表格里没有的列没写进去：告诉调用方（例如缺少跟进所需的列时不安排跟进）
+        updated.skippedColumns = Object.keys(patch).filter((col) => !(col in table.header.index));
         log.step('写入飞书表格', { phone: updated.手机号, result: `第 ${target} 行：${Object.keys(patch).join('、')}` });
         return updated;
       }),

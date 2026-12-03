@@ -13,8 +13,15 @@ export const COLUMNS = Object.freeze([
   '已发内容',
   '失败原因',
   '最后回复时间',
+  '跟进轮次', // 已经发到第几轮（第 1 轮是初次打招呼）
+  '上次发送时间', // 最近一轮发出的时间
+  '下次跟进时间', // 到这个时间还没回复就发下一轮；空表示不再跟进
+  '最后客户消息', // 客户最近一条消息（截断到 200 字），聊天内容不另外保存
   '备注',
 ]);
+
+/** 自动跟进需要的列（飞书表格缺少时不安排跟进）。 */
+export const FOLLOW_UP_COLUMNS = Object.freeze(['跟进轮次', '上次发送时间', '下次跟进时间']);
 
 export const REQUIRED_COLUMNS = Object.freeze(['手机号', '状态']);
 
@@ -30,6 +37,9 @@ export const STATUS = Object.freeze({
   NOT_REGISTERED: '号码未注册',
   FAILED: '发送失败',
   SKIPPED: '跳过',
+  FOLLOW_UP: '待跟进', // 已发过，到「下次跟进时间」还没回复就发下一轮
+  ENDED_NO_REPLY: '已结束-无回复', // 所有轮次都发完了仍没回复，不再联系
+  REFUSED: '已拒绝', // 对方回复了拒绝类关键词，号码进入黑名单，永不再联系
 });
 
 /** 内置状态（下拉框里的选项）。 */
@@ -42,10 +52,12 @@ const ALIASES = {
   已发送: STATUS.SENT,
   已回复: STATUS.REPLIED,
   失败: STATUS.FAILED,
+  已结束: STATUS.ENDED_NO_REPLY,
+  拒绝: STATUS.REFUSED,
 };
 
 // 比较时忽略空格和中间的点（· ・ • ‧ . 。），不区分大小写
-const keyOf = (s) => String(s).replace(/[\s·・•‧.。]/g, '').toLowerCase();
+const keyOf = (s) => String(s).replace(/[\s·・•‧.。\-－—–_]/g, '').toLowerCase();
 const BY_KEY = new Map([...STATUS_LIST.map((s) => [keyOf(s), s]), ...Object.entries(ALIASES).map(([k, v]) => [keyOf(k), v])]);
 
 /** 规范化状态：空 → 未建联；内置状态的不同写法、旧状态名 → 标准写法；其他（自定义状态）原样返回。 */
@@ -59,10 +71,12 @@ export function isBuiltinStatus(status) {
   return STATUS_LIST.includes(status);
 }
 
-/** 已经建联过（已建联、已回复，以及所有自定义状态）。同号码的「未建联」记录会自动跳过。 */
+const NOT_CONTACTED = [STATUS.PENDING, STATUS.SENDING, STATUS.NOT_REGISTERED, STATUS.FAILED, STATUS.SKIPPED];
+
+/** 已经建联过（已建联、待跟进、已回复、已结束、已拒绝，以及所有自定义状态）。同号码的「未建联」记录会自动跳过。 */
 export function isContacted(status) {
-  return status === STATUS.SENT || status === STATUS.REPLIED || !isBuiltinStatus(status);
+  return !NOT_CONTACTED.includes(status);
 }
 
 /** 收到客户回复时，这些状态会改为「主动联系·等待Amazon主页」；自定义状态是你手动判断的，不会被覆盖。 */
-export const REPLY_UPDATABLE = Object.freeze([STATUS.PENDING, STATUS.SENT, STATUS.FAILED, STATUS.SKIPPED]);
+export const REPLY_UPDATABLE = Object.freeze([STATUS.PENDING, STATUS.SENT, STATUS.FAILED, STATUS.SKIPPED, STATUS.FOLLOW_UP, STATUS.ENDED_NO_REPLY]);

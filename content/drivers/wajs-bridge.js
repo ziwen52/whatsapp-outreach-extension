@@ -10,6 +10,7 @@
   window.__waOutreachBridge = true;
 
   const TAG = '__WA_OUTREACH_BRIDGE_V1__';
+  // 读取聊天记录用 WPP.chat.getMessages（已对照 4.8.5 核对：Object.keys(WPP.chat) 里有 getMessages）
   const REQUIRED = {
     chat: ['sendTextMessage', 'getMessages', 'get', 'openChatBottom', 'setInputText'],
     contact: ['queryExists'],
@@ -222,6 +223,27 @@
       }
       if (!result || !(Number(result.ack) >= 1)) throw fail(MSG.ACK_TIMEOUT, { possiblySent: true });
       return { id: idString(result.id), ack: Number(result.ack), text };
+    },
+
+    /** 最近 limit 条消息（从旧到新）：{ fromMe, at（毫秒）, type, text }。图片等的 body 是缩略图，只取 caption。 */
+    async messages({ phone, chatId, limit = 20 }) {
+      const target = chatId ? { exists: true, id: chatId, ids: [chatId] } : await resolveTarget(phone);
+      if (!target.exists) throw fail(MSG.NOT_REGISTERED, { code: 'NOT_REGISTERED' });
+      const found = findChat(target);
+      if (!found) return { chatExists: false, messages: [] };
+      const list = await WPP().chat.getMessages(found.id, { count: Math.min(Math.max(1, limit), 200) });
+      const toMs = (t) => (Number(t) > 0 ? (Number(t) < 1e12 ? Number(t) * 1000 : Number(t)) : NaN);
+      const messages = (list || []).map((m) => {
+        const type = String(m.type || '');
+        return {
+          fromMe: Boolean(m.id?.fromMe),
+          at: toMs(m.t),
+          type,
+          text: String(type === 'chat' ? m.body ?? '' : m.caption ?? '').slice(0, 2000),
+        };
+      });
+      messages.sort((a, b) => (a.at || 0) - (b.at || 0));
+      return { chatExists: true, messages };
     },
 
     async recentOutgoing({ phone, count = 50 }) {

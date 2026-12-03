@@ -14,6 +14,8 @@
 //     pending: [待发送的回复], sentLog: [最近一小时的发送时间], recent: [最近 10 条记录], seenIds: [], domUnread }
 import * as ds from '../datasource/index.js';
 import { STATUS, REPLY_UPDATABLE } from '../datasource/index.js';
+import { matchRefusal, lastMessageText } from '../shared/followup.js';
+import { addToBlacklist, blacklistSet } from '../shared/blacklist.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { decideReply } from '../shared/replies.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -86,12 +88,25 @@ async function scheduleProcessing() {
 // ---------- 收到新消息 ----------
 
 /** 回复识别：更新数据表里这个号码的记录。返回匹配到的记录。 */
-async function markReplied(phone, at) {
+async function markReplied(phone, at, text) {
   const records = (await ds.listAll()).filter((r) => r.手机号 === phone);
   const time = formatDateTime(new Date(at));
+  const settings = await getSettings();
+  const refusal = matchRefusal(text, settings.refusalKeywords);
+  if (refusal && records.length) {
+    await addToBlacklist(phone, `回复了拒绝词「${refusal}」`);
+    log.step('对方回复了拒绝词，标为已拒绝并加入黑名单', { phone, result: refusal });
+  }
   for (const r of records) {
-    const fields = { 最后回复时间: time };
-    if (REPLY_UPDATABLE.includes(r.状态)) fields.状态 = STATUS.REPLIED;
+    const fields = { 最后回复时间: time, 最后客户消息: lastMessageText({ text }) };
+    if (refusal && r.状态 !== STATUS.SENDING) {
+      fields.状态 = STATUS.REFUSED;
+      fields.下次跟进时间 = '';
+      fields.失败原因 = `对方回复了拒绝词「${refusal}」，已加入黑名单`;
+    } else if (REPLY_UPDATABLE.includes(r.状态)) {
+      fields.状态 = STATUS.REPLIED;
+      fields.下次跟进时间 = '';
+    }
     try {
       await ds.updateRecord(r.id, fields);
     } catch (err) {
@@ -115,7 +130,7 @@ export function onIncoming(tabId, msg) {
       return {};
     }
 
-    const records = await markReplied(phone, at);
+    const records = await markReplied(phone, at, text);
     const name = records[0]?.客户名 || '';
     const contact = state.contacts[phone] || null;
     // 记录客户的第一次回复时间（不论是否开启自动回复），用于判断「首次回复」。
@@ -123,6 +138,8 @@ export function onIncoming(tabId, msg) {
 
     const settings = await getSettings();
     if (!settings.autoReplyEnabled) return {};
+    // 回复了拒绝词或在黑名单里的号码：永不再联系，也不自动回复
+    if (matchRefusal(text, settings.refusalKeywords) || (await blacklistSet()).has(phone)) return {};
     const skip = (detail) => {
       log.step('不自动回复', { phone, result: detail });
       return patchState((s) => ({ recent: withRecent(s.recent, { phone, name, result: '未回复', detail }) }));

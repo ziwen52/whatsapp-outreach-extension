@@ -7,6 +7,7 @@ import { injectWajs } from './injector.js';
 import * as autoreply from './autoreply.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
 import { getSettings } from '../shared/storage.js';
+import { withTimeout } from '../content/drivers/common.js';
 
 const log = createLogger('后台');
 installGlobalErrorHandlers('后台');
@@ -15,6 +16,12 @@ installGlobalErrorHandlers('后台');
 chrome.sidePanel
   .setPanelBehavior({ openPanelOnActionClick: true })
   .catch((err) => log.error('设置侧边栏行为失败', err));
+
+// 每 10 分钟检查一次到期的跟进（chrome.alarms，service worker 被回收也会唤醒）
+const ALARM_FOLLOWUP = 'wa-outreach:followup-check';
+chrome.alarms.get(ALARM_FOLLOWUP).then((a) => {
+  if (!a) chrome.alarms.create(ALARM_FOLLOWUP, { periodInMinutes: 10, delayInMinutes: 1 });
+});
 
 chrome.runtime.onInstalled.addListener((details) => {
   log.info('扩展已安装或更新：', details.reason);
@@ -32,6 +39,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM_NEXT) queue.tick().catch((err) => log.error(err));
   else if (alarm.name === ALARM_WATCHDOG) queue.onWatchdog().catch((err) => log.error(err));
   else if (alarm.name === autoreply.ALARM_AUTOREPLY) autoreply.processDue().catch((err) => log.error(err));
+  else if (alarm.name === ALARM_FOLLOWUP) queue.followUpCheck().catch((err) => log.error(err));
 });
 
 const handlers = {
@@ -68,6 +76,20 @@ const handlers = {
   },
   'content:domUnread': (msg, sender) => autoreply.onDomUnread(sender.tab?.id, msg),
   'content:checked': (msg, sender) => queue.onContentChecked(sender.tab?.id, msg),
+  'content:followupChecked': (msg, sender) => queue.onContentFollowupChecked(sender.tab?.id, msg),
+  // 数据表页面：实时读取某位客户最近的聊天（不缓存）
+  'chat:recent': async (msg) => {
+    const [tab] = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
+    if (!tab) throw new Error('没有打开 WhatsApp 网页版');
+    const { sendDriver } = await getSettings();
+    const res = await withTimeout(
+      chrome.tabs.sendMessage(tab.id, { type: 'wa:recentMessages', phone: msg.phone, limit: msg.limit || 20, driver: sendDriver }),
+      60_000,
+      'WhatsApp 页面 60 秒没有响应',
+    );
+    if (!res?.ok) throw new Error(res?.error || '读取聊天记录失败');
+    return { messages: res.messages, driver: sendDriver };
+  },
   'content:opened': (msg, sender) => queue.onContentOpened(sender.tab?.id, msg),
   'content:sent': (msg, sender) => queue.onContentSent(sender.tab?.id, msg),
   'content:failed': (msg, sender) => queue.onContentFailed(sender.tab?.id, msg),

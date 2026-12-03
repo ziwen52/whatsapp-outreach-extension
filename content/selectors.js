@@ -78,6 +78,21 @@ export const SELECTORS = {
       '#main [class*="message-in"]',
     ],
   },
+  chatMessage: {
+    desc: '聊天消息（双方）',
+    situational: true,
+    candidates: [
+      '#main div[data-id^="true_"], #main div[data-id^="false_"]',
+      '#main div.message-out, #main div.message-in',
+      { css: '#main [data-testid^="conv-msg-"]', filter: (el) => messageSide(el) !== '' },
+    ],
+  },
+  messageMeta: {
+    desc: '消息时间',
+    situational: true,
+    within: 'chatMessage',
+    candidates: ['[data-testid="msg-meta"]', '[data-pre-plain-text]'],
+  },
   chatTitle: {
     desc: '对话标题（对方名字或号码）',
     candidates: [

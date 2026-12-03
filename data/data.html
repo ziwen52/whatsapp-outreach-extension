@@ -22,6 +22,7 @@
     <button id="btnCsvImport" type="button" title="支持 .csv 和 .xlsx，首行是表头">导入 CSV / Excel</button>
     <input id="fileCsv" type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <button id="btnCsvExport" type="button" title="导出当前筛选结果">导出 CSV</button>
+    <label class="muted" title="「最后客户消息」是客户发来的内容，默认不导出"><input id="exportLastMessage" type="checkbox"> 含最后客户消息</label>
     <span class="sep"></span>
     <span id="selectedInfo" class="muted"></span>
     <button id="btnResetPending" type="button" disabled>选中改回未建联</button>
@@ -49,6 +50,16 @@
     </table>
     <p id="emptyHint" class="empty" hidden></p>
   </div>
+
+  <dialog id="chatDialog" class="chat-dialog">
+    <div class="chat-head">
+      <strong id="chatTitle">聊天记录</strong>
+      <button id="chatRefresh" type="button">刷新</button>
+      <button id="chatClose" type="button">关闭</button>
+    </div>
+    <p class="hint">实时从 WhatsApp 读取最近 20 条，不保存。</p>
+    <div id="chatBody" class="chat-body"></div>
+  </dialog>
 
   <div id="toast" class="toast" hidden></div>
 
