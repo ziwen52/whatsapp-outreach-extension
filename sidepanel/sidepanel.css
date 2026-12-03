@@ -88,7 +88,12 @@ dialog .confirm { display: flex; gap: 6px; align-items: flex-start; margin: 8px 
 .tabs button.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
 .tab-page { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .contact .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.contact .tags { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.contact { display: flex; flex-direction: column; gap: 8px; }
+.contact .customer { margin: 0; }
+.contact .tags { display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: center; font-size: 13px; color: var(--muted); }
+.contact .tags label { display: flex; align-items: center; gap: 6px; }
+.contact .hint { margin: 0; }
+.contact .hint:empty { display: none; }
 .contact select { font: inherit; padding: 2px 4px; border: 1px solid var(--border); border-radius: 6px; color: #1f2328; }
 .contact button { padding: 4px 10px; }
 .range { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
