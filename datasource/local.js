@@ -3,7 +3,7 @@
 // 状态读写时都经过 normalizeStatus：旧版本的状态名自动换成现在的写法，自定义状态原样保留。
 import { KEYS, get, update, onKeyChanged, getSettings } from '../shared/storage.js';
 import { normalizePhone } from '../shared/phone.js';
-import { COLUMNS, STATUS, normalizeStatus } from './schema.js';
+import { COLUMNS, STATUS, INTENT_UNKNOWN, normalizeStatus } from './schema.js';
 
 const KEY = KEYS.LOCAL_RECORDS;
 
@@ -44,6 +44,7 @@ export function addRecords(rows) {
     const record = { id: crypto.randomUUID(), createdAt: now };
     for (const col of COLUMNS) record[col] = fields[col] ?? '';
     if (!record.状态) record.状态 = STATUS.PENDING;
+    if (!record.意向) record.意向 = INTENT_UNKNOWN;
     return record;
   });
   if (created.length === 0) return Promise.resolve([]);
@@ -59,7 +60,10 @@ export function updateRecord(id, fields) {
     if (index < 0) throw new Error(`找不到记录：${id}`);
     const next = records.slice();
     next[index] = withStatus({ ...records[index], ...patch });
-    return { value: next, result: next[index] };
+    // previous：改之前的状态 / 意向 / 阶段（index.js 据此写「状态变化」「意向变化」日志），不存入数据表
+    const old = records[index];
+    const previous = { 状态: normalizeStatus(old.状态), 意向: old.意向 ?? '', 阶段: old.阶段 ?? '' };
+    return { value: next, result: { ...next[index], previous } };
   });
 }
 

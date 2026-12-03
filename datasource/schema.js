@@ -9,6 +9,8 @@ export const COLUMNS = Object.freeze([
   '国家',
   '话术模板',
   '状态',
+  '意向', // 高 / 中 / 低 / 未判断（空也算未判断）
+  '阶段', // 已回复 / 已报价 / 已寄样 / 已成交 / 已流失，可为空
   '发送时间',
   '已发内容',
   '失败原因',
@@ -41,6 +43,30 @@ export const STATUS = Object.freeze({
   ENDED_NO_REPLY: '已结束-无回复', // 所有轮次都发完了仍没回复，不再联系
   REFUSED: '已拒绝', // 对方回复了拒绝类关键词，号码进入黑名单，永不再联系
 });
+
+/** 客户意向（「意向」列）。空也算「未判断」。 */
+export const INTENT_UNKNOWN = '未判断';
+export const INTENT_LIST = Object.freeze(['高', '中', '低', INTENT_UNKNOWN]);
+
+/** 跟进阶段（「阶段」列），可为空。 */
+export const STAGE_LIST = Object.freeze(['已回复', '已报价', '已寄样', '已成交', '已流失']);
+
+/** 这些阶段的客户自动停止跟进。 */
+export const STOP_STAGES = Object.freeze(['已成交', '已流失']);
+
+/** 意向：空 → 未判断；其他原样（去掉首尾空白）。 */
+export function normalizeIntent(value) {
+  return String(value ?? '').trim() || INTENT_UNKNOWN;
+}
+
+export function normalizeStage(value) {
+  return String(value ?? '').trim();
+}
+
+/** 已成交 / 已流失：不再跟进。 */
+export function isFollowUpStopped(record) {
+  return STOP_STAGES.includes(normalizeStage(record?.阶段));
+}
 
 /** 内置状态（下拉框里的选项）。 */
 export const STATUS_LIST = Object.freeze(Object.values(STATUS));

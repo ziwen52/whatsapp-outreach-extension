@@ -152,6 +152,12 @@ export async function getRecentMessages(phone, limit = 20, { chatId } = {}) {
   }
 }
 
+/** 当前打开的对话：{ phone, name }。 */
+export async function getCurrentChat() {
+  const res = await call('activeChat', {});
+  return { phone: res.phone || '', name: res.name || '' };
+}
+
 /** since（毫秒）之后对方有没有发来任何消息。读取失败时抛错，调用方不得因此发送。 */
 export async function hasReplySince(phone, since) {
   const messages = await getRecentMessages(phone, 50);

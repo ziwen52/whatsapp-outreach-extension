@@ -14,7 +14,8 @@
 //     pending: [待发送的回复], sentLog: [最近一小时的发送时间], recent: [最近 10 条记录], seenIds: [], domUnread }
 import * as ds from '../datasource/index.js';
 import { STATUS, REPLY_UPDATABLE } from '../datasource/index.js';
-import { matchRefusal, lastMessageText } from '../shared/followup.js';
+import { matchRefusal, lastMessageText, parseDateTime } from '../shared/followup.js';
+import { logEvent, firstContactAt, EVENT } from '../shared/events.js';
 import { addToBlacklist, blacklistSet } from '../shared/blacklist.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { decideReply } from '../shared/replies.js';
@@ -113,7 +114,21 @@ async function markReplied(phone, at, text) {
       log.warn('写入回复状态失败', err.message);
     }
   }
+  const when = Number.isFinite(at) ? at : Date.now();
+  await logEvent({ type: EVENT.REPLY, phone, at: when, contacted: await wasContacted(phone, when, records) }, { oncePerDay: true });
   return records;
+}
+
+/**
+ * 这条消息之前插件有没有联系过这位客户（报表的回复率只算这些）：
+ * 发送日志里有更早的发送，或数据表里的「发送时间」「上次发送时间」早于这条消息（兼容有日志之前发的）。
+ */
+async function wasContacted(phone, at, records) {
+  const first = await firstContactAt(phone);
+  if (first && first <= at) return true;
+  return records.some((r) =>
+    [r.发送时间, r.上次发送时间].map(parseDateTime).some((t) => Number.isFinite(t) && t <= at),
+  );
 }
 
 /** 内容脚本报告的新消息（只有对方发来的）。 */

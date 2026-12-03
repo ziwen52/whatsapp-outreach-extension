@@ -124,7 +124,19 @@ export function currentChatPhone() {
   return !currentChat.title || title === currentChat.title ? currentChat.phone : '';
 }
 
-/** 记录当前对话里已有的「自己发出的消息」，用于之后判断哪条是新发出的。 */
+/**
+ * 当前打开的对话：{ phone, name }。通过 /send 链接打开的知道号码；
+ * 否则对话标题本身是号码（没存为联系人）时从标题取数字，取不到 phone 为空（侧边栏再按名字匹配）。
+ */
+export function getCurrentChat() {
+  if (!query('composeBox')) return { phone: '', name: '' };
+  const title = chatTitleText();
+  const known = currentChatPhone();
+  if (known) return { phone: known, name: title };
+  const digits = title.replace(/[\s\-()+.]/g, '');
+  return { phone: /^\d{7,15}$/.test(digits) ? digits : '', name: title };
+}
+
 /**
  * 记下当前对话里已有的「自己发出的消息」；同时记下聊天区里已经有几处 texts 的文字（按文字识别的兜底）。
  * 返回 Set（消息标识），附带属性 textBase。

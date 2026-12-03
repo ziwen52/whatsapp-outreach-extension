@@ -6,7 +6,9 @@ import { ALARM_NEXT, ALARM_WATCHDOG } from './scheduler.js';
 import { injectWajs } from './injector.js';
 import * as autoreply from './autoreply.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
-import { getSettings } from '../shared/storage.js';
+import { KEYS, update, getSettings, DEFAULT_SETTINGS } from '../shared/storage.js';
+import { templateLibrary, libraryToSettings } from '../shared/template.js';
+import { pruneBySettings } from '../shared/events.js';
 import { withTimeout } from '../content/drivers/common.js';
 
 const log = createLogger('后台');
@@ -22,6 +24,24 @@ const ALARM_FOLLOWUP = 'wa-outreach:followup-check';
 chrome.alarms.get(ALARM_FOLLOWUP).then((a) => {
   if (!a) chrome.alarms.create(ALARM_FOLLOWUP, { periodInMinutes: 10, delayInMinutes: 1 });
 });
+
+// 每天清理一次超过保留天数的发送日志
+const ALARM_PRUNE = 'wa-outreach:events-prune';
+chrome.alarms.get(ALARM_PRUNE).then((a) => {
+  if (!a) chrome.alarms.create(ALARM_PRUNE, { periodInMinutes: 24 * 60, delayInMinutes: 2 });
+});
+
+/** 旧版本的话术没有 ID：按顺序分配并保存（只做一次；之后编辑文字不改 ID）。 */
+async function ensureTemplateIds() {
+  if (Array.isArray((await chrome.storage.local.get(KEYS.SETTINGS))[KEYS.SETTINGS]?.openers)) return; // 已分配过，不重写（避免无谓的设置变更通知）
+  const changed = await update(KEYS.SETTINGS, {}, (cur) => {
+    if (Array.isArray(cur.openers)) return { value: cur, result: false };
+    const lib = templateLibrary({ ...DEFAULT_SETTINGS, ...cur });
+    return { value: { ...cur, ...libraryToSettings(lib) }, result: true };
+  });
+  if (changed) log.info('已为现有的开场白和跟进话术分配话术 ID');
+}
+ensureTemplateIds().catch((err) => log.error('分配话术 ID 失败', err));
 
 chrome.runtime.onInstalled.addListener((details) => {
   log.info('扩展已安装或更新：', details.reason);
@@ -40,6 +60,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   else if (alarm.name === ALARM_WATCHDOG) queue.onWatchdog().catch((err) => log.error(err));
   else if (alarm.name === autoreply.ALARM_AUTOREPLY) autoreply.processDue().catch((err) => log.error(err));
   else if (alarm.name === ALARM_FOLLOWUP) queue.followUpCheck().catch((err) => log.error(err));
+  else if (alarm.name === ALARM_PRUNE) pruneBySettings().catch((err) => log.error(err));
 });
 
 const handlers = {
@@ -77,6 +98,16 @@ const handlers = {
   'content:domUnread': (msg, sender) => autoreply.onDomUnread(sender.tab?.id, msg),
   'content:checked': (msg, sender) => queue.onContentChecked(sender.tab?.id, msg),
   'content:followupChecked': (msg, sender) => queue.onContentFollowupChecked(sender.tab?.id, msg),
+  // 侧边栏：当前打开的 WhatsApp 对话是哪个号码（显示这位客户的意向和阶段）
+  'chat:current': async () => {
+    const [tab] = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
+    if (!tab) return { open: false, phone: '', name: '' };
+    const { sendDriver } = await getSettings();
+    const res = await withTimeout(chrome.tabs.sendMessage(tab.id, { type: 'wa:currentChat', driver: sendDriver }), 10_000, 'WhatsApp 页面没有响应').catch(
+      () => null,
+    );
+    return { open: true, phone: res?.phone || '', name: res?.name || '' };
+  },
   // 数据表页面：实时读取某位客户最近的聊天（不缓存）
   'chat:recent': async (msg) => {
     const [tab] = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });

@@ -63,7 +63,10 @@ tr[data-status="发送失败"] td.col-状态 select,
 tr[data-status="号码未注册"] td.col-状态 select { color: var(--danger); }
 tr[data-status="已建联·等待回复"] td.col-状态 select { color: var(--primary); }
 tr[data-status="主动联系·等待Amazon主页"] td.col-状态 select { color: #7c3aed; }
-td.col-状态 select { border: none; background: transparent; padding: 0; }
+td.col-状态 select, td.col-意向 select, td.col-阶段 select { border: none; background: transparent; padding: 0; }
+tr[data-intent="高"] td.col-意向 select { color: #c2410c; font-weight: 600; }
+tr[data-stage="已成交"] td.col-阶段 select { color: var(--primary); font-weight: 600; }
+tr[data-stage="已流失"] td.col-阶段 select { color: var(--muted); }
 
 td.chat { text-align: center; }
 td.chat button { padding: 0 6px; font-size: 12px; }

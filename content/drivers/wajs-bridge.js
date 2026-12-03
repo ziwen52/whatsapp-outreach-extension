@@ -39,7 +39,8 @@
   }
 
   // 可选函数：缺少时相应功能降级（@lid 对话查不到号码），不影响发送。
-  const OPTIONAL = { contact: ['getPnLidEntry'] };
+  // WPP.chat.getActiveChat：侧边栏显示当前对话的客户（已对照 4.8.5 核对：ChatStore.findFirst(e => e.active)）
+  const OPTIONAL = { contact: ['getPnLidEntry'], chat: ['getActiveChat'] };
 
   /** 逐项检查用到的 WPP 函数：[{ name, ok, optional }]。 */
   function checkFunctions() {
@@ -244,6 +245,15 @@
       });
       messages.sort((a, b) => (a.at || 0) - (b.at || 0));
       return { chatExists: true, messages };
+    },
+
+    /** 当前打开的单聊：{ phone, name, chatId }；没有打开或是群聊时 phone 为空。 */
+    async activeChat() {
+      const chat = WPP().chat.getActiveChat?.();
+      const chatId = idString(chat?.id);
+      if (!chat || !isPersonalChat(chatId)) return { phone: '', name: '', chatId };
+      const name = String(chat.contact?.name || chat.contact?.pushname || chat.formattedTitle || chat.name || '');
+      return { phone: await phoneOf(chatId), name, chatId };
     },
 
     async recentOutgoing({ phone, count = 50 }) {

@@ -16,6 +16,7 @@ export const KEYS = Object.freeze({
   FEISHU_WIKI: 'feishu_wiki', // 知识库节点 token → 表格真实 token 的缓存
   BLACKLIST: 'blacklist', // 黑名单：号码 → { at, reason }，永不再联系
   FOLLOWUP_HISTORY: 'followup_history', // 每个号码收到过的话术（防止同一客户收到重复话术）
+  // 发送日志在 events:YYYY-MM-DD、events_days、contacted_phones 键，由 shared/events.js 独占维护
 });
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -24,7 +25,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   feishuAppId: '', // 飞书自建应用凭证（只存在本机 chrome.storage.local，不写日志）
   feishuAppSecret: '',
   feishuSheetUrl: '', // 电子表格链接：https://xxx.feishu.cn/sheets/<token>?sheet=<工作表ID>
-  templates: '', // 开场白（打招呼语）模板，多条之间用单独一行 --- 分隔
+  templates: '', // 开场白（打招呼语）模板，多条之间用单独一行 --- 分隔（由 openers 拼接而来，见 shared/template.js 的话术 ID）
+  // openers: [{ id, text }]、followUpGroups: 第 2~5 轮各 [{ id, text }]、templateSeq: 下一个话术编号（只增不减）
+  // 没有默认值：旧数据没有这几项时按顺序分配 ID，后台启动时写入
   greetingIndex: -1, // 侧边栏选定用第几条打招呼语（从 0 开始），-1 表示每次随机
   defaultName: '', // {客户名} 为空时使用的默认称呼
   sendMode: 'manual', // manual 人工确认 / batch 批次半自动 / auto 全自动
@@ -56,6 +59,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   followUpPriority: 'followup', // 跟进和新建联谁优先：followup / new
   refusalKeywords: 'stop, unsubscribe, no thanks, not interested, 不需要, 别发了', // 拒绝类关键词
   exportIncludeLastMessage: false, // 导出 CSV 时是否包含「最后客户消息」
+  eventRetentionDays: 180, // 发送日志保留天数
   windowStart: '09:00', // 允许发送的时间段
   windowEnd: '20:00',
 });

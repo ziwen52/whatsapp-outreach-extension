@@ -81,3 +81,27 @@ dialog h2 { font-size: 16px; margin: 0 0 8px; color: var(--danger); }
 dialog ul { padding-left: 18px; line-height: 1.6; }
 dialog .confirm { display: flex; gap: 6px; align-items: flex-start; margin: 8px 0 12px; font-weight: 600; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+[hidden] { display: none !important; }
+.tabs { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--border); }
+.tabs button { border: none; border-radius: 0; border-bottom: 2px solid transparent; padding: 6px; color: var(--muted); }
+.tabs button.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+.tab-page { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.contact .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.contact .tags { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.contact select { font: inherit; padding: 2px 4px; border: 1px solid var(--border); border-radius: 6px; color: #1f2328; }
+.contact button { padding: 4px 10px; }
+.range { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.range label { text-align: center; padding: 6px 4px; cursor: pointer; border-right: 1px solid var(--border); font-size: 13px; }
+.range label:last-child { border-right: none; }
+.range input { display: none; }
+.range label:has(input:checked) { background: var(--primary); color: #fff; }
+.custom-range { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.custom-range input { font: inherit; padding: 2px 4px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; flex: 1; }
+.report-wrap { min-width: 0; max-width: 100%; overflow: auto; border: 1px solid var(--border); border-radius: 8px; max-height: 60vh; }
+.report-table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+.report-table th, .report-table td { padding: 4px 3px; text-align: right; border-bottom: 1px solid #eef0f3; white-space: nowrap; }
+.report-table th:first-child, .report-table td:first-child { text-align: left; }
+.report-table thead th { position: sticky; top: 0; background: #f6f8fa; font-weight: 600; color: var(--muted); }
+.report-table tfoot td { position: sticky; bottom: 0; background: #f6f8fa; font-weight: 600; border-top: 1px solid var(--border); }
+.report-table td.zero { color: #c0c4cc; }

@@ -5,7 +5,27 @@ import { getSettings } from '../shared/storage.js';
 import * as local from './local.js';
 import * as feishuSheet from './feishu-sheet.js';
 
-export { COLUMNS, REQUIRED_COLUMNS, FOLLOW_UP_COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isBuiltinStatus, isContacted, REPLY_UPDATABLE } from './schema.js';
+import { logEvent, EVENT } from '../shared/events.js';
+import { STATUS, STOP_STAGES, normalizeStatus, normalizeIntent, normalizeStage, isFollowUpStopped } from './schema.js';
+
+export {
+  COLUMNS,
+  REQUIRED_COLUMNS,
+  FOLLOW_UP_COLUMNS,
+  STATUS,
+  STATUS_LIST,
+  normalizeStatus,
+  isBuiltinStatus,
+  isContacted,
+  REPLY_UPDATABLE,
+  INTENT_LIST,
+  INTENT_UNKNOWN,
+  STAGE_LIST,
+  STOP_STAGES,
+  normalizeIntent,
+  normalizeStage,
+  isFollowUpStopped,
+} from './schema.js';
 
 const IMPLEMENTATIONS = {
   local,
@@ -39,9 +59,48 @@ export async function addRecords(rows) {
   return (await current()).addRecords(rows);
 }
 
-/** 更新一条记录的部分字段，返回更新后的记录。 */
+/** 状态 / 意向 / 阶段有变化时写一条日志（shared/events.js）。表格里没有这一列（没写进去）的不记。 */
+async function logChanges(updated, fields) {
+  const prev = updated?.previous;
+  if (!prev) return;
+  const skipped = updated.skippedColumns || [];
+  const wrote = (col) => Object.hasOwn(fields, col) && !skipped.includes(col);
+  const phone = updated.手机号;
+  if (wrote('状态') && normalizeStatus(prev.状态) !== normalizeStatus(updated.状态)) {
+    await logEvent({ type: EVENT.STATUS, phone, from: normalizeStatus(prev.状态), to: normalizeStatus(updated.状态) });
+  }
+  if (wrote('意向') && normalizeIntent(prev.意向) !== normalizeIntent(updated.意向)) {
+    await logEvent({ type: EVENT.INTENT, phone, field: '意向', from: normalizeIntent(prev.意向), to: normalizeIntent(updated.意向) });
+  }
+  if (wrote('阶段') && normalizeStage(prev.阶段) !== normalizeStage(updated.阶段)) {
+    await logEvent({ type: EVENT.INTENT, phone, field: '阶段', from: normalizeStage(prev.阶段), to: normalizeStage(updated.阶段) });
+  }
+}
+
+const strip = (rec) => {
+  if (!rec) return rec;
+  const { previous, ...rest } = rec;
+  return rest;
+};
+
+/**
+ * 更新一条记录的部分字段，返回更新后的记录。
+ * - 状态、意向、阶段有变化时自动写日志（所有地方的修改都经过这里）。
+ * - 阶段改成「已成交」「已流失」：清空「下次跟进时间」；状态是「待跟进」的改成「已建联·等待回复」，不再跟进。
+ */
 export async function updateRecord(id, fields) {
-  return (await current()).updateRecord(id, fields);
+  const impl = await current();
+  const patch = { ...fields };
+  if (Object.hasOwn(patch, '阶段') && STOP_STAGES.includes(normalizeStage(patch.阶段))) patch.下次跟进时间 = '';
+  let updated = await impl.updateRecord(id, patch);
+  await logChanges(updated, patch);
+  if (Object.hasOwn(patch, '阶段') && isFollowUpStopped(updated) && normalizeStatus(updated.状态) === STATUS.FOLLOW_UP) {
+    const stop = { 状态: STATUS.SENT };
+    const again = await impl.updateRecord(updated.id, stop);
+    await logChanges(again, stop);
+    updated = { ...again, skippedColumns: [...new Set([...(updated.skippedColumns || []), ...(again.skippedColumns || [])])] };
+  }
+  return strip(updated);
 }
 
 /** 删除记录，返回删除条数。 */

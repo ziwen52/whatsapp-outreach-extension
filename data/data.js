@@ -1,7 +1,7 @@
 // 数据表页面：导入（粘贴 / CSV）、导出、筛选、搜索、单元格编辑、批量删除和改回未建联。
 // 所有数据读写都通过 datasource/index.js。
 import * as ds from '../datasource/index.js';
-import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted } from '../datasource/index.js';
+import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted, INTENT_LIST, STAGE_LIST, normalizeIntent, normalizeStage } from '../datasource/index.js';
 import { normalizePhone } from '../shared/phone.js';
 import { parseCSV, toCSV } from '../shared/csv.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
@@ -13,10 +13,15 @@ const log = createLogger('数据表');
 installGlobalErrorHandlers('数据表');
 const $ = (id) => document.getElementById(id);
 
+const NO_STAGE = '__none__'; // 阶段筛选 / 批量修改里的「空」
+
 const state = {
   records: [],
   selected: new Set(),
   filterStatus: '',
+  filterIntent: '',
+  filterStage: '', // '' 全部 / NO_STAGE 空 / 阶段名
+  sortBy: '',
   search: '',
   dirty: false, // 编辑单元格期间收到数据变化，等编辑结束再刷新
 };
@@ -29,6 +34,7 @@ init().catch((err) => {
 async function init() {
   buildHeader();
   buildStatusFilter();
+  buildIntentStageControls();
   bindEvents();
   ds.onChange(scheduleReload);
   await reload();
@@ -97,14 +103,43 @@ function buildStatusFilter() {
   sel.value = allStatuses().includes(current) ? current : '';
 }
 
+function buildIntentStageControls() {
+  const fi = $('filterIntent');
+  fi.append(new Option('全部', ''), ...INTENT_LIST.map((v) => new Option(v, v)));
+  const fs = $('filterStage');
+  fs.append(new Option('全部', ''), new Option('（空）', NO_STAGE), ...STAGE_LIST.map((v) => new Option(v, v)));
+  $('bulkIntent').append(...INTENT_LIST.map((v) => new Option(v, v)));
+  $('bulkStage').append(...STAGE_LIST.map((v) => new Option(v, v)), new Option('（清空）', NO_STAGE));
+}
+
+const intentRank = (r) => {
+  const i = INTENT_LIST.indexOf(normalizeIntent(r.意向));
+  return i < 0 ? INTENT_LIST.length : i; // 高 中 低 未判断，其他写法排最后
+};
+const stageRank = (r) => {
+  const s = normalizeStage(r.阶段);
+  const i = STAGE_LIST.indexOf(s);
+  return s === '' ? STAGE_LIST.length + 1 : i < 0 ? STAGE_LIST.length : i; // 空的排最后
+};
+
 function visibleRecords() {
   const query = state.search.trim();
   const digits = query.replace(/\D/g, '');
-  return state.records.filter((r) => {
+  const list = state.records.filter((r) => {
     if (state.filterStatus && r.状态 !== state.filterStatus) return false;
+    if (state.filterIntent && normalizeIntent(r.意向) !== state.filterIntent) return false;
+    if (state.filterStage === NO_STAGE ? normalizeStage(r.阶段) !== '' : state.filterStage && normalizeStage(r.阶段) !== state.filterStage) return false;
     if (query && !(digits && String(r.手机号).includes(digits))) return false;
     return true;
   });
+  const [key, dir] = state.sortBy.split('-');
+  if (key) {
+    const rank = key === 'intent' ? intentRank : stageRank;
+    const sign = dir === 'desc' ? -1 : 1;
+    // 稳定排序：同一档保持原顺序
+    return list.map((r, i) => ({ r, i })).sort((a, b) => sign * (rank(a.r) - rank(b.r)) || a.i - b.i).map((x) => x.r);
+  }
+  return list;
 }
 
 function render() {
@@ -133,6 +168,8 @@ function renderRow(record, index) {
   const tr = document.createElement('tr');
   tr.dataset.id = record.id;
   tr.dataset.status = record.状态;
+  tr.dataset.intent = normalizeIntent(record.意向);
+  tr.dataset.stage = normalizeStage(record.阶段);
   if (state.selected.has(record.id)) tr.classList.add('selected');
 
   const tdCheck = document.createElement('td');
@@ -166,6 +203,17 @@ function renderRow(record, index) {
       sel.append(new Option('其他（自己填写）…', CUSTOM_STATUS));
       sel.value = record.状态;
       td.append(sel);
+    } else if (col === '意向' || col === '阶段') {
+      // 下拉修改；表格里手填的其他写法也保留显示
+      const value = col === '意向' ? normalizeIntent(record.意向) : normalizeStage(record.阶段);
+      const options = col === '意向' ? [...INTENT_LIST] : ['', ...STAGE_LIST];
+      if (!options.includes(value)) options.push(value);
+      const sel = document.createElement('select');
+      sel.className = 'tag-select';
+      sel.dataset.col = col;
+      for (const v of options) sel.append(new Option(v || '—', v));
+      sel.value = value;
+      td.append(sel);
     } else {
       td.classList.add('cell');
       td.dataset.col = col;
@@ -191,6 +239,8 @@ function renderSelection() {
   $('selectedInfo').textContent = n ? `已选 ${n} 条` : '';
   $('btnDelete').disabled = n === 0;
   $('btnResetPending').disabled = n === 0;
+  $('bulkIntent').disabled = n === 0;
+  $('bulkStage').disabled = n === 0;
   const visible = visibleRecords();
   const checkAll = $('checkAll');
   const selectedVisible = visible.filter((r) => state.selected.has(r.id)).length;
@@ -208,6 +258,18 @@ function bindEvents() {
   });
 
   let searchTimer = null;
+  for (const [id, key] of [
+    ['filterIntent', 'filterIntent'],
+    ['filterStage', 'filterStage'],
+    ['sortBy', 'sortBy'],
+  ]) {
+    $(id).addEventListener('change', (e) => {
+      state[key] = e.target.value;
+      render();
+    });
+  }
+  $('bulkIntent').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('意向', e.target)));
+  $('bulkStage').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('阶段', e.target)));
   $('search').addEventListener('input', (e) => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
@@ -345,6 +407,19 @@ async function onTableChange(e) {
     else state.selected.delete(id);
     tr.classList.toggle('selected', e.target.checked);
     renderSelection();
+  } else if (e.target.classList.contains('tag-select')) {
+    const col = e.target.dataset.col;
+    const value = e.target.value;
+    try {
+      await ds.updateRecord(id, { [col]: value });
+      const rec = state.records.find((r) => r.id === id);
+      if (rec) rec[col] = value;
+      tr.dataset[col === '意向' ? 'intent' : 'stage'] = value;
+      toast(`${col}已改为「${value || '空'}」${col === '阶段' && ['已成交', '已流失'].includes(value) ? '，已停止对他的跟进' : ''}`);
+    } catch (err) {
+      toast(`保存失败：${err.message}`, 'error');
+    }
+    e.target.blur();
   } else if (e.target.classList.contains('status-select')) {
     let value = e.target.value;
     if (value === CUSTOM_STATUS) {
@@ -651,6 +726,35 @@ async function deleteSelected() {
   log.step('删除记录', { result: `${n} 条` });
   state.selected.clear();
   toast(`已删除 ${n} 条记录`);
+  await reload();
+}
+
+/** 选中的记录批量改意向 / 阶段。 */
+async function bulkSet(col, select) {
+  const raw = select.value;
+  select.value = '';
+  if (!raw) return;
+  const value = raw === NO_STAGE ? '' : raw;
+  const norm = col === '意向' ? normalizeIntent : normalizeStage;
+  const targets = state.records.filter((r) => state.selected.has(r.id) && norm(r[col]) !== norm(value));
+  if (!targets.length) {
+    toast(`选中的记录${col}已经是「${value || '空'}」`);
+    return;
+  }
+  let msg = `将 ${targets.length} 条记录的${col}改为「${value || '空'}」。`;
+  if (col === '阶段' && ['已成交', '已流失'].includes(value)) msg += '\n这些客户会停止自动跟进。';
+  if (!confirm(msg)) return;
+  let failed = 0;
+  for (const r of targets) {
+    try {
+      await ds.updateRecord(r.id, { [col]: value });
+    } catch (err) {
+      failed += 1;
+      log.warn(`批量改${col}失败`, err.message);
+    }
+  }
+  log.step(`批量改${col}`, { result: `${targets.length - failed} 条改为「${value || '空'}」${failed ? `，${failed} 条失败` : ''}` });
+  toast(failed ? `已改 ${targets.length - failed} 条，${failed} 条失败` : `已将 ${targets.length} 条记录的${col}改为「${value || '空'}」`, failed ? 'error' : 'info');
   await reload();
 }
 

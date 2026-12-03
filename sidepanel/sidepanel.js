@@ -1,10 +1,10 @@
 // 侧边栏：发送模式、今日/会话计数、队列剩余、下一条预计时间、当前客户、最近 10 条结果，
 // 以及「开始 / 继续」「跳过」「停止」。运行状态由后台队列维护，这里只通过消息读取和操作。
 import * as ds from '../datasource/index.js';
-import { STATUS } from '../datasource/index.js';
+import { STATUS, isFollowUpStopped } from '../datasource/index.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { KEYS, onKeyChanged, getSettings, saveSettings } from '../shared/storage.js';
-import { splitTemplates } from '../shared/template.js';
+import { templateLibrary } from '../shared/template.js';
 import { parseDateTime, sentRounds, totalRounds } from '../shared/followup.js';
 import { createLogger, installGlobalErrorHandlers, getLogs, formatLogs, clearLogs, getAlert, clearAlert, formatTime } from '../shared/logger.js';
 
@@ -48,7 +48,8 @@ async function call(type) {
 /** 打招呼语选择：随机或指定某一条。 */
 function renderGreeting(s) {
   const sel = $('greetingSelect');
-  const list = splitTemplates(s.templates);
+  const items = templateLibrary(s).openers; // 和 s.templates 拆分出来的顺序一致
+  const list = items.map((it) => it.text);
   sel.replaceChildren();
   if (!list.length) {
     sel.append(new Option('（还没有打招呼语，请在设置里填写）', '-1'));
@@ -60,7 +61,7 @@ function renderGreeting(s) {
   sel.append(new Option(`每次随机（共 ${list.length} 条）`, '-1'));
   list.forEach((t, i) => {
     const oneLine = t.replace(/\s+/g, ' ');
-    sel.append(new Option(`第 ${i + 1} 条：${oneLine.length > 24 ? `${oneLine.slice(0, 24)}…` : oneLine}`, String(i)));
+    sel.append(new Option(`${items[i].id}：${oneLine.length > 24 ? `${oneLine.slice(0, 24)}…` : oneLine}`, String(i)));
   });
   const index = Number(s.greetingIndex);
   const valid = Number.isInteger(index) && index >= 0 && index < list.length;
@@ -110,7 +111,7 @@ function renderFollowUp(all) {
   const now = Date.now();
   const endOfToday = new Date().setHours(23, 59, 59, 999);
   const list = all
-    .filter((r) => r.状态 === STATUS.FOLLOW_UP)
+    .filter((r) => r.状态 === STATUS.FOLLOW_UP && !isFollowUpStopped(r))
     .map((r) => {
       const at = parseDateTime(r.下次跟进时间);
       return { r, at: Number.isNaN(at) ? now : at };

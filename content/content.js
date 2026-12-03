@@ -123,6 +123,9 @@
       case 'wa:reply':
         sendReply(msg).then(sendResponse);
         return true;
+      case 'wa:currentChat':
+        currentChat(msg).then(sendResponse);
+        return true;
       case 'wa:recentMessages':
         readRecent(msg).then(sendResponse);
         return true;
@@ -152,6 +155,23 @@
   }
 
   /** 读取某位客户最近的聊天（数据表页面查看用）。 */
+  /** 当前打开的对话（侧边栏显示客户的意向和阶段）。wa-js 读不到时退回页面元素。 */
+  async function currentChat({ driver }) {
+    try {
+      if (driver === 'wajs') {
+        const wajs = await loadDriver('wajs');
+        if ((await wajs.isReady().catch(() => false)) === true) {
+          const chat = await wajs.getCurrentChat().catch(() => null);
+          if (chat?.phone) return { ok: true, ...chat };
+        }
+      }
+      const dom = await loadDriver('dom');
+      return { ok: true, ...dom.getCurrentChat() };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
   async function readRecent({ phone, limit = 20, driver }) {
     try {
       let messages;

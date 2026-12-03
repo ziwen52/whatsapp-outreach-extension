@@ -2,7 +2,7 @@
 import { DATA_SOURCE_OPTIONS } from '../datasource/index.js';
 import * as feishu from '../datasource/feishu-sheet.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
-import { splitTemplates } from '../shared/template.js';
+import { splitTemplates, templateLibrary, libraryToSettings } from '../shared/template.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
 
 const log = createLogger('设置');
@@ -14,7 +14,6 @@ import { normalizePhone } from '../shared/phone.js';
 
 const $ = (id) => document.getElementById(id);
 const container = $('dataSourceOptions');
-const templatesEl = $('templates');
 const defaultNameEl = $('defaultName');
 
 // ---------- 飞书电子表格 ----------
@@ -129,12 +128,16 @@ function buildRoundRows(settings) {
     for (const [k, label] of Object.entries(UNIT_LABEL)) unit.append(new Option(k === 'minute' ? `${label}（测试用）` : label, k));
     unit.value = w.unit in UNIT_LABEL ? w.unit : 'hour';
     wait.append(`第 ${round - 1} 轮发出后等待`, value, unit);
-    const tpl = document.createElement('textarea');
-    tpl.className = 'round-templates';
-    tpl.spellcheck = false;
-    tpl.placeholder = `第 ${round} 轮的跟进话术，多条用单独一行 --- 分隔，随机选一条；支持 {客户名} 等变量`;
-    tpl.value = (settings.followUpTemplates || [])[round - 2] || '';
-    div.append(h, wait, tpl);
+    const list = document.createElement('div');
+    list.className = 'tpl-list round-templates';
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'add-tpl';
+    add.textContent = `+ 添加一条第 ${round} 轮话术`;
+    const placeholder = `第 ${round} 轮的跟进话术，支持 {客户名} 等变量；多条随机选一条`;
+    add.addEventListener('click', () => addTemplateItem(list, null, placeholder, true));
+    fillTemplateList(list, library.groups[round - 2] || [], placeholder);
+    div.append(h, wait, list, add);
     box.append(div);
   }
   updateRoundVisibility();
@@ -149,24 +152,24 @@ function updateRoundVisibility() {
 function readFollowUp() {
   const rounds = Number($('followUpRounds').value);
   const waits = [];
-  const templates = [];
+  const groups = [];
   for (const div of $('followUpRounds2').children) {
     const round = Number(div.dataset.round);
     const value = Number(div.querySelector('.wait-value').value);
     const unit = div.querySelector('.wait-unit').value;
-    const text = div.querySelector('.round-templates').value;
+    const items = readTemplateList(div.querySelector('.round-templates'));
     if (round <= rounds) {
       if (!(value > 0)) return { error: `第 ${round - 1}→${round} 轮的等待时间要大于 0。` };
-      if (!splitTemplates(text).length) return { error: `第 ${round} 轮的跟进话术还没有填写。` };
+      if (!items.length) return { error: `第 ${round} 轮的跟进话术还没有填写。` };
     }
     waits.push({ value: value > 0 ? value : 72, unit });
-    templates.push(text);
+    groups.push(items);
   }
   return {
+    groups,
     values: {
       followUpRounds: rounds,
       followUpWaits: waits,
-      followUpTemplates: templates,
       followUpPriority: document.querySelector('input[name="followUpPriority"]:checked')?.value || 'followup',
       refusalKeywords: $('refusalKeywords').value.trim(),
     },
@@ -246,9 +249,70 @@ const NUMBER_FIELDS = ['intervalMinSec', 'intervalMaxSec', 'batchSize', 'batchRe
 const TIME_FIELDS = ['windowStart', 'windowEnd'];
 
 function updateCount() {
-  const n = splitTemplates(templatesEl.value).length;
-  $('templateCount').textContent = n ? `当前识别到 ${n} 条开场白。` : '还没有填写开场白。';
+  const n = readTemplateList($('openerList'), { dryRun: true }).length;
+  $('templateCount').textContent = n ? `当前有 ${n} 条开场白。` : '还没有填写开场白。';
 }
+
+// ---------- 话术列表（每条有固定编号） ----------
+
+let library = { openers: [], groups: [], seq: 1 };
+
+function addTemplateItem(list, item, placeholder, focus = false) {
+  const id = item?.id || `T${library.seq++}`; // 新条目用新编号；删除的编号不再使用
+  list.querySelector('.tpl-empty')?.remove();
+  const row = document.createElement('div');
+  row.className = 'tpl-item';
+  row.dataset.id = id;
+  const label = document.createElement('span');
+  label.className = 'tpl-id';
+  label.textContent = id;
+  const text = document.createElement('textarea');
+  text.spellcheck = false;
+  text.placeholder = placeholder;
+  text.value = item?.text || '';
+  text.addEventListener('input', updateCount);
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'remove';
+  del.textContent = '删除';
+  del.title = `删除 ${id}（编号不再使用）`;
+  del.addEventListener('click', () => {
+    row.remove();
+    updateCount();
+  });
+  row.append(label, text, del);
+  list.append(row);
+  if (focus) text.focus();
+  updateCount();
+}
+
+function fillTemplateList(list, items, placeholder) {
+  list.replaceChildren();
+  for (const item of items) addTemplateItem(list, item, placeholder);
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'tpl-empty';
+    empty.textContent = '还没有话术。';
+    list.append(empty);
+  }
+}
+
+/**
+ * 读出 [{ id, text }]（空的忽略）。某条里写了单独一行 ---：第一段保留原编号，其余各分配新编号。
+ * dryRun 时只计数，不分配编号。
+ */
+function readTemplateList(list, { dryRun = false } = {}) {
+  const out = [];
+  for (const row of list.querySelectorAll('.tpl-item')) {
+    const parts = splitTemplates(row.querySelector('textarea').value);
+    parts.forEach((text, i) => out.push({ id: i === 0 ? row.dataset.id : dryRun ? '' : `T${library.seq++}`, text }));
+  }
+  return out;
+}
+
+$('btnAddOpener').addEventListener('click', () =>
+  addTemplateItem($('openerList'), null, 'Hi {客户名}, this is ... from ...', true),
+);
 
 /** 读取并校验节奏参数，返回 { values } 或 { error }。 */
 function readPacing() {
@@ -285,6 +349,9 @@ async function init() {
     container.append(label);
   }
   $('defaultCountryCode').value = settings.defaultCountryCode ?? '';
+  library = templateLibrary(settings);
+  fillTemplateList($('openerList'), library.openers, 'Hi {客户名}, this is ... from ...');
+  $('eventRetentionDays').value = settings.eventRetentionDays;
   $('followUpRounds').value = String(totalRounds(settings));
   buildRoundRows(settings);
   for (const r of document.querySelectorAll('input[name="followUpPriority"]')) r.checked = r.value === (settings.followUpPriority || 'followup');
@@ -298,7 +365,6 @@ async function init() {
   showParsedUrl();
   updateFeishuVisibility();
   for (const radio of document.querySelectorAll('input[name="sendDriver"]')) radio.checked = radio.value === settings.sendDriver;
-  templatesEl.value = settings.templates;
   defaultNameEl.value = settings.defaultName;
   for (const key of [...NUMBER_FIELDS, ...TIME_FIELDS]) $(key).value = settings[key];
   (settings.replyRules || []).forEach(addRuleRow);
@@ -310,7 +376,6 @@ async function init() {
   updateCount();
 }
 
-templatesEl.addEventListener('input', updateCount);
 
 $('btnSave').addEventListener('click', async () => {
   const checked = container.querySelector('input[name="dataSource"]:checked');
@@ -332,8 +397,10 @@ $('btnSave').addEventListener('click', async () => {
       }
     }
   }
+  const retention = Math.floor(Number($('eventRetentionDays').value));
   const error =
     followUp.error ||
+    (!(retention >= 7 && retention <= 3650) ? '日志保留天数要在 7~3650 之间。' : '') ||
     feishuError ||
     pacing.error ||
     rules.error ||
@@ -343,10 +410,11 @@ $('btnSave').addEventListener('click', async () => {
   $('pacingError').textContent = error || '';
   if (error) return;
   const driver = document.querySelector('input[name="sendDriver"]:checked');
-  await saveSettings({
+  const saved = await saveSettings({
     ...(checked ? { dataSource: checked.value } : {}),
     ...(driver ? { sendDriver: driver.value } : {}),
-    templates: templatesEl.value,
+    ...libraryToSettings({ openers: readTemplateList($('openerList')), groups: followUp.groups, seq: library.seq }),
+    eventRetentionDays: retention,
     defaultName: defaultNameEl.value.trim(),
     ...pacing.values,
     ...feishuForm(),
@@ -358,6 +426,10 @@ $('btnSave').addEventListener('click', async () => {
     autoReplyHourlyLimit: hourly,
     autoReplyOnlyKnown: $('autoReplyOnlyKnown').checked,
   });
+  // 重新显示话术列表（拆分出来的新条目显示编号）
+  library = templateLibrary(saved);
+  fillTemplateList($('openerList'), library.openers, 'Hi {客户名}, this is ... from ...');
+  buildRoundRows(saved);
   log.step('保存设置', { result: `数据源 ${checked?.value || '-'}，驱动 ${driver?.value || '-'}，话术 ${rules.rules.length} 条` });
   // 每行（或逗号分隔）一个号码，按号码规则清洗（含默认国家区号）；不合格的行忽略
   const cc = $('defaultCountryCode').value.replace(/\D/g, '');

@@ -25,7 +25,7 @@
    业务代码（background、data、sidepanel、content 等）不能直接访问存储中的数据表。已有 `datasource/local.js`（本地）和 `datasource/feishu-sheet.js`（飞书电子表格），在 `index.js` 的 `IMPLEMENTATIONS` 里登记。
    - 列名和状态常量在 `datasource/schema.js`，通过 `index.js` 再导出（`COLUMNS`、`STATUS`、`STATUS_LIST`）。
    - 辅助接口 `onChange(callback)`：数据变化时回调，用于界面自动刷新；不支持推送的数据源用轮询实现。
-   - 记录结构：`{ id, createdAt, ...15 个固定列 }`，列值一律是字符串；手机号存清洗后的纯数字。
+   - 记录结构：`{ id, createdAt, ...17 个固定列 }`，列值一律是字符串；手机号存清洗后的纯数字。
 4. **选择器集中管理**：WhatsApp 页面元素的定位只写在 `content/selectors.js` 一个文件里。
    - 优先使用 `aria-label`、`data-testid`、`role`、`contenteditable` 等属性，不依赖混淆过的 class 名。
    - 每个元素准备 2~3 个备选选择器，按顺序尝试。
@@ -74,6 +74,12 @@
     - 同一客户不收重复话术（`followup_history` 记录发过的内容）。会话上限只限新建联；每日上限、时间段、间隔对跟进同样生效。
     - 驱动新增 `getRecentMessages(phone, limit)`、`hasReplySince(phone, since, { lastSentTexts })`；系统消息（加密提示等）不算回复。DOM 驱动读不到准确日期，按「上次发出的消息之后有没有对方消息」判断，判断不了就报错。
     - 飞书表格缺少跟进列时，`updateRecord` 返回 `skippedColumns`，队列据此不安排跟进。
+17. **发送日志、意向标签、报表**（`shared/events.js`）：
+    - 事件按天存在 `events:YYYY-MM-DD`（另有 `events_days` 索引、`contacted_phones` 首次联系时间），保留天数是设置 `eventRetentionDays`（默认 180），后台每天清理。`logEvent` 不抛错，绝不影响发送；**不记录消息正文**。
+    - 发送事件由 `queue.js` 的 `markSent` 写（含轮次、话术 ID、驱动）；收到回复由 `autoreply.js` 和跟进前确认写（同号码同一天只记一次，带 `contacted`：插件是否联系过）。
+    - 状态 / 意向 / 阶段变化由 `datasource/index.js` 的 `updateRecord` 统一写（数据源返回 `previous`），**业务代码不要自己再写这类事件**。阶段改成已成交 / 已流失时，这里同时清空下次跟进时间、「待跟进」改「已建联·等待回复」；队列另用 `isFollowUpStopped()` 兜底。
+    - 话术 ID：设置里 `openers` / `followUpGroups`（`{ id, text }`）+ `templateSeq`，ID 只增不减；`templates` / `followUpTemplates` 文字由它们拼接，两者一起保存（`libraryToSettings`）。发送时按发出的文字用 `findTemplateId` 反查。
+    - 报表口径见 `buildReport` 的注释；改口径要同步 README 和侧边栏说明。
 
 ## 数据表列名与状态
 
@@ -87,6 +93,8 @@
 | 国家 | |
 | 话术模板 | 开场白模板 |
 | 状态 | 见下面的状态说明 |
+| 意向 | 高 / 中 / 低 / 未判断（空 = 未判断） |
+| 阶段 | 已回复 / 已报价 / 已寄样 / 已成交 / 已流失，可为空 |
 | 发送时间 | |
 | 已发内容 | 实际发送出去的文本 |
 | 失败原因 | |
@@ -126,9 +134,9 @@ datasource/   index.js, schema.js, local.js, feishu-sheet.js（飞书电子表�
 data/         data.html, data.js, data.css（数据表页面）
 content/      selectors.js, content.js
 content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
-sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css
+sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css, report.js（报表页）, contact.js（当前对话卡片）
 options/      options.html, options.js
-shared/       phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）
+shared/       phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）, events.js（发送日志与报表统计）
 vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS）
 ```
 
@@ -149,6 +157,7 @@ vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PA
   - `node -e "import('./shared/replies.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/logger.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/followup.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/events.js').then(m => m.runSelfTests())"`
   - `node -e "import('./datasource/feishu-sheet.js').then(m => m.runSelfTests())"`
 - 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）；同时更新 `vendor/README.md`（版本、来源、校验值）和 `THIRD_PARTY_NOTICES.md`（许可证）。
 

@@ -56,6 +56,71 @@ export function allOpenings(record, { templates = '', defaultName = '' } = {}) {
     .filter(Boolean);
 }
 
+// ---- 话术 ID ----
+// 每条开场白和跟进话术都有稳定的 ID（T1、T2……），用于发送日志和话术统计：
+// - 编辑文字不改 ID；删除后 ID 不再复用（templateSeq 只增不减）。
+// - 设置里存 openers: [{ id, text }]、followUpGroups: 第 2~5 轮各一组 [{ id, text }]、templateSeq: 下一个编号；
+//   同时保存拼接好的 templates / followUpTemplates 文字，发送逻辑照旧使用它们（顺序一致）。
+// - 旧版本只有文字：按顺序分配 T1、T2……（开场白在前，然后第 2~5 轮），结果是确定的，迁移前后一致。
+
+/** 记录自带「话术模板」列时的话术 ID。 */
+export const ROW_TEMPLATE_ID = '记录自带';
+export const FOLLOW_UP_GROUPS = 4; // 第 2~5 轮
+
+const cleanItems = (list) =>
+  (Array.isArray(list) ? list : [])
+    .map((it) => ({ id: String(it?.id || ''), text: String(it?.text ?? '').trim() }))
+    .filter((it) => it.id && it.text);
+
+/** 读出话术库：{ openers, groups, seq }。旧数据没有 ID 时按顺序分配。 */
+export function templateLibrary(settings = {}) {
+  if (Array.isArray(settings.openers)) {
+    const groups = Array.from({ length: FOLLOW_UP_GROUPS }, (_, i) => cleanItems(settings.followUpGroups?.[i]));
+    const all = [...cleanItems(settings.openers), ...groups.flat()];
+    const maxNo = Math.max(0, ...all.map((it) => Number(it.id.replace(/^T/, '')) || 0));
+    return { openers: cleanItems(settings.openers), groups, seq: Math.max(Number(settings.templateSeq) || 1, maxNo + 1) };
+  }
+  let seq = 1;
+  const assign = (text) => splitTemplates(text).map((t) => ({ id: `T${seq++}`, text: t }));
+  const openers = assign(settings.templates);
+  const groups = Array.from({ length: FOLLOW_UP_GROUPS }, (_, i) => assign(settings.followUpTemplates?.[i]));
+  return { openers, groups, seq };
+}
+
+/** 话术库 → 要保存的设置（含拼接好的文字）。 */
+export function libraryToSettings(lib) {
+  const join = (items) => cleanItems(items).map((it) => it.text).join('\n---\n');
+  const groups = Array.from({ length: FOLLOW_UP_GROUPS }, (_, i) => cleanItems(lib.groups?.[i]));
+  return {
+    openers: cleanItems(lib.openers),
+    followUpGroups: groups,
+    templateSeq: lib.seq,
+    templates: join(lib.openers),
+    followUpTemplates: groups.map(join),
+  };
+}
+
+/** 一条话术里不能有单独一行 ---（那是分隔符）。 */
+export function hasSeparatorLine(text) {
+  return String(text ?? '').split(/\r?\n/).some((line) => line.trim() === '---');
+}
+
+const sameText = (a, b) => String(a ?? '').replace(/\s+/g, ' ').trim() === String(b ?? '').replace(/\s+/g, ' ').trim();
+
+/**
+ * 实际发出的文字是哪条话术：记录自带「话术模板」→ ROW_TEMPLATE_ID；否则按变量替换后的文字对照开场白和跟进话术。
+ * 对不上（例如话术后来被改过）返回空字符串。
+ */
+export function findTemplateId(record, sentText, settings = {}) {
+  if (!String(sentText ?? '').trim()) return '';
+  const opts = { defaultName: settings.defaultName || '' };
+  const own = String(record?.话术模板 ?? '').trim();
+  if (own && splitTemplates(own).some((t) => sameText(renderTemplate(t, record, opts), sentText))) return ROW_TEMPLATE_ID;
+  const lib = templateLibrary(settings);
+  const hit = [...lib.openers, ...lib.groups.flat()].find((it) => sameText(renderTemplate(it.text, record, opts), sentText));
+  return hit?.id || '';
+}
+
 // ---- 自测 ----
 // 运行方式（在项目根目录）：
 //   node -e "import('./shared/template.js').then(m => m.runSelfTests())"
@@ -76,7 +141,22 @@ export function runSelfTests() {
   check('无模板', chooseOpening(rec, { templates: ' \n---\n ' }), '');
   check('选定第 1 条', chooseOpening(rec, { templates: 'A {客户名}\n---\nB', greetingIndex: 0 }, () => 0.99), 'A 张三');
   check('选定的序号超出范围 → 随机', chooseOpening(rec, { templates: 'A\n---\nB', greetingIndex: 5 }, () => 0.99), 'B');
-  const total = 11;
+  // 话术 ID
+  const old = { templates: 'A {客户名}\n---\nB', followUpTemplates: ['C', '', 'D\n---\nE', ''] };
+  const lib = templateLibrary(old);
+  check('旧数据按顺序分配 ID', [lib.openers.map((x) => x.id), lib.groups.map((g) => g.map((x) => x.id)), lib.seq], [['T1', 'T2'], [['T3'], [], ['T4', 'T5'], []], 6]);
+  const saved = libraryToSettings(lib);
+  check('保存后文字一致', [saved.templates, saved.followUpTemplates], ['A {客户名}\n---\nB', ['C', '', 'D\n---\nE', '']]);
+  // 编辑 T1、删除 T2、新增一条：T1 不变，新条目用 T6（T2 不复用）
+  const edited = libraryToSettings({ ...lib, openers: [{ id: 'T1', text: 'A2 {客户名}' }, { id: `T${lib.seq}`, text: 'F' }], seq: lib.seq + 1 });
+  const lib2 = templateLibrary(edited);
+  check('编辑不改 ID、删除不复用', [lib2.openers.map((x) => x.id), lib2.seq], [['T1', 'T6'], 7]);
+  check('按发出的文字找话术 ID', findTemplateId(rec, 'A2 张三', edited), 'T1');
+  check('跟进话术 ID', findTemplateId(rec, 'E', edited), 'T5');
+  check('记录自带模板', findTemplateId({ ...rec, 话术模板: '专属 {公司}' }, '专属 某某贸易', edited), ROW_TEMPLATE_ID);
+  check('对不上 → 空', findTemplateId(rec, '别的话', edited), '');
+  check('分隔行检测', [hasSeparatorLine('a\n ---\nb'), hasSeparatorLine('a --- b')], [true, false]);
+  const total = 19;
   console.log(`template.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

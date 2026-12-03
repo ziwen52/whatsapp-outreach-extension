@@ -55,6 +55,12 @@
     .round .wait input { width: 72px; padding: 4px 6px; border: 1px solid #d9dde3; border-radius: 6px; font: inherit; }
     .round .wait select { padding: 4px; font: inherit; }
     .round textarea { min-height: 80px; }
+    .tpl-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+    .tpl-item { display: grid; grid-template-columns: 44px 1fr auto; gap: 6px; align-items: start; }
+    .tpl-item .tpl-id { font-family: ui-monospace, Consolas, monospace; color: #6b7280; padding-top: 8px; font-size: 13px; }
+    .tpl-item textarea { min-height: 56px; max-width: none; width: 100%; }
+    .tpl-empty { color: #6b7280; font-size: 13px; }
+    button.add-tpl { background: #fff; color: #128c7e; padding: 4px 12px; margin: 0; }
   </style>
 </head>
 <body>
@@ -120,9 +126,11 @@
 
   <fieldset>
     <legend>开场白模板</legend>
-    <textarea id="templates" spellcheck="false" placeholder="Hi {客户名}, this is ... from ...&#10;---&#10;{客户名}您好，我是……"></textarea>
+    <div id="openerList" class="tpl-list"></div>
+    <button id="btnAddOpener" type="button" class="add-tpl">+ 添加一条开场白</button>
     <p class="hint">
-      可以写多条，用<strong>单独一行</strong> <code>---</code> 分隔，发送时随机选一条。<span id="templateCount"></span><br>
+      可以写多条，发送时随机选一条。<span id="templateCount"></span><br>
+      每条话术有固定编号（T1、T2……），发送日志和报表按编号统计：<strong>修改文字不改编号，删除后编号不再使用</strong>。在一条里写单独一行 <code>---</code>，保存时会拆成多条。<br>
       可用变量：<code>{客户名}</code> <code>{公司}</code> <code>{国家}</code> <code>{手机号}</code> <code>{备注}</code>（也可以用数据表的其他列名）。<br>
       数据表里某条记录的「话术模板」列不为空时，这条记录优先使用自己的模板。
     </p>
@@ -199,6 +207,15 @@
     <h3>黑名单 <span id="blacklistCount" class="hint"></span></h3>
     <textarea id="blacklistText" rows="4" spellcheck="false" placeholder="每行一个号码"></textarea>
     <p class="hint">黑名单里的号码不会被发送、跟进或自动回复，导入时也会自动跳过。每行一个号码，可以手动增删。</p>
+  </fieldset>
+
+  <fieldset>
+    <legend>发送日志与报表</legend>
+    <div class="grid">
+      <span>日志保留</span>
+      <span><input id="eventRetentionDays" type="number" min="7" max="3650" step="1"> 天</span>
+    </div>
+    <p class="hint">每次发送、收到回复、状态和意向变化都会记一条日志（不含消息正文），侧边栏「报表」页据此统计。超过保留天数的日志每天自动清理。</p>
   </fieldset>
 
   <fieldset>

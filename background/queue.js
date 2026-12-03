@@ -26,9 +26,10 @@
 // 所有状态都在 chrome.storage.local 的 run_state 键；每一步先写状态再动作。
 // 所有操作用同一把队列锁串行执行；页面回报都带 recordId，与当前任务不符的直接忽略。
 import * as ds from '../datasource/index.js';
-import { STATUS, isContacted, FOLLOW_UP_COLUMNS } from '../datasource/index.js';
+import { STATUS, isContacted, FOLLOW_UP_COLUMNS, isFollowUpStopped } from '../datasource/index.js';
+import { logEvent, EVENT } from '../shared/events.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
-import { chooseOpening, allOpenings } from '../shared/template.js';
+import { chooseOpening, allOpenings, findTemplateId } from '../shared/template.js';
 import { normalizePhone } from '../shared/phone.js';
 import {
   totalRounds,
@@ -444,6 +445,11 @@ async function pickNext(state, settings) {
   let nextFollowUp = Infinity;
   for (const r of records) {
     if (r.状态 !== STATUS.FOLLOW_UP) continue;
+    if (isFollowUpStopped(r)) {
+      await safeUpdateRecord(r.id, { 状态: STATUS.SENT, 下次跟进时间: '' });
+      skipped.push({ record: r, reason: `阶段是「${r.阶段}」，不再跟进` });
+      continue;
+    }
     if (black.has(r.手机号)) {
       await safeUpdateRecord(r.id, { 状态: STATUS.REFUSED, 下次跟进时间: '', 失败原因: '号码在黑名单里，不再联系' });
       skipped.push({ record: r, reason: '号码在黑名单里' });
@@ -503,7 +509,7 @@ async function advance() {
   const settings = await getSettings();
 
   if (state.today.count >= settings.dailyLimit) {
-    const anyFollowUp = !settings.followUpPaused && (await ds.listAll()).some((r) => r.状态 === STATUS.FOLLOW_UP);
+    const anyFollowUp = !settings.followUpPaused && (await ds.listAll()).some((r) => r.状态 === STATUS.FOLLOW_UP && !isFollowUpStopped(r));
     const msg = `今日已发 ${state.today.count} 条，达到每日上限 ${settings.dailyLimit} 条。`;
     if (anyFollowUp) {
       const at = nextDayStart(settings) + jitter(WINDOW_JITTER_MS);
@@ -631,6 +637,16 @@ async function markSent(task, text, how) {
     log.step('表格缺少跟进所需的列（跟进轮次、上次发送时间、下次跟进时间），这位客户不会被自动跟进', { phone: task.phone, level: 'warn' });
   }
   await rememberText(task.phone, sentText);
+  // 发送日志：新建联 / 跟进、轮次、话术 ID、驱动
+  const rec = updated || (await findRecord(task.recordId)) || { 手机号: task.phone, 客户名: task.name };
+  await logEvent({
+    type: round > 1 ? EVENT.FOLLOW_SEND : EVENT.NEW_SEND,
+    phone: task.phone,
+    at: now,
+    round,
+    templateId: findTemplateId(rec, sentText, settings),
+    driver: task.driver || DRIVER.DOM,
+  });
   const label2 = round > 1 ? `已发送第 ${round} 轮` : '已发送';
   await patchRunState((s) => ({
     current: null,
@@ -749,6 +765,8 @@ async function applyReply(task, replies, settings) {
   };
   if (refusal) fields.失败原因 = `对方回复了拒绝词「${refusal}」，已加入黑名单`;
   await safeUpdateRecord(task.recordId, fields);
+  // 跟进前发现的回复：这位客户一定被插件联系过（同一天同一号码只记一次，和实时收到的不重复）
+  await logEvent({ type: EVENT.REPLY, phone: task.phone, at: Number.isFinite(last?.at) ? last.at : Date.now(), contacted: true }, { oncePerDay: true });
   if (refusal) await addToBlacklist(task.phone, `回复了拒绝词「${refusal}」`);
   log.step(refusal ? '对方回复了拒绝词，标为已拒绝并加入黑名单' : '对方已回复，不再跟进', { phone: task.phone, result: refusal || `${replies.length} 条回复` });
   await patchRunState((s) => ({
@@ -986,8 +1004,8 @@ export function onContentFollowupChecked(tabId, { recordId, ok, replied, replies
     }
     const settings = await getSettings();
     const record = await findRecord(recordId);
-    if (!record || record.状态 !== STATUS.FOLLOW_UP) {
-      // 期间被手动改了状态或删除：不处理
+    if (!record || record.状态 !== STATUS.FOLLOW_UP || isFollowUpStopped(record)) {
+      // 期间被手动改了状态、阶段（已成交 / 已流失）或删除：不处理
       await patchRunState({ current: null });
       await scheduleAfter('skipped');
       return {};
@@ -1024,7 +1042,7 @@ export function followUpCheck() {
     const now = Date.now();
     let earliest = Infinity;
     for (const r of await ds.listAll()) {
-      if (r.状态 !== STATUS.FOLLOW_UP) continue;
+      if (r.状态 !== STATUS.FOLLOW_UP || isFollowUpStopped(r)) continue;
       const at = parseDateTime(r.下次跟进时间);
       earliest = Math.min(earliest, Number.isNaN(at) ? now : at);
     }

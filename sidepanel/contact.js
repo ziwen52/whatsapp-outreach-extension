@@ -1,0 +1,151 @@
+// 侧边栏「当前对话」卡片：WhatsApp 里正在看的这位客户的意向和阶段，一键修改；不在数据表里时可一键添加。
+// 按号码匹配数据表；DOM 驱动认不出号码时（对话标题是联系人名字），按「客户名」唯一匹配。
+import * as ds from '../datasource/index.js';
+import { STATUS, INTENT_LIST, INTENT_UNKNOWN, STAGE_LIST, normalizeIntent, normalizeStage } from '../datasource/index.js';
+import { getSettings } from '../shared/storage.js';
+import { normalizePhone } from '../shared/phone.js';
+import { withTimeout } from '../content/drivers/common.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('当前对话');
+const $ = (id) => document.getElementById(id);
+const POLL_MS = 3000;
+
+let chat = { open: false, phone: '', name: '' };
+let record = null;
+let busy = false;
+// 数据表的读取结果缓存 30 秒（飞书表格每次读取都要请求接口）；数据变化或换了对话时重新读
+const RECORDS_TTL_MS = 30_000;
+let recordsCache = { at: 0, key: '', list: [] };
+
+function fillSelect(sel, values, current) {
+  const list = [...values];
+  if (!list.includes(current)) list.push(current);
+  sel.replaceChildren(...list.map((v) => new Option(v || '—', v)));
+  sel.value = current;
+}
+
+async function askCurrentChat() {
+  const res = await withTimeout(chrome.runtime.sendMessage({ type: 'chat:current' }), 15_000, '后台没有响应');
+  if (!res?.ok) throw new Error(res?.error || '读取当前对话失败');
+  return { open: res.open, phone: res.phone || '', name: res.name || '' };
+}
+
+async function findRecord() {
+  const key = `${chat.phone}|${chat.name}`;
+  if (recordsCache.key !== key || Date.now() - recordsCache.at > RECORDS_TTL_MS) {
+    recordsCache = { at: Date.now(), key, list: await ds.listAll() };
+  }
+  const records = recordsCache.list;
+  if (chat.phone) {
+    const { defaultCountryCode } = await getSettings();
+    const n = normalizePhone(chat.phone, { defaultCountryCode });
+    const phone = n.valid ? n.phone : chat.phone;
+    return { record: records.find((r) => r.手机号 === phone || r.手机号 === chat.phone) || null, by: 'phone' };
+  }
+  if (chat.name) {
+    const same = records.filter((r) => r.客户名 && r.客户名.trim() === chat.name);
+    return { record: same.length === 1 ? same[0] : null, by: 'name', ambiguous: same.length > 1 };
+  }
+  return { record: null, by: '' };
+}
+
+function render(match = {}) {
+  const tags = $('contactTags');
+  const missing = $('contactMissing');
+  const hint = $('contactHint');
+  tags.hidden = true;
+  missing.hidden = true;
+  hint.textContent = '';
+  $('contactPhone').textContent = chat.phone ? `+${chat.phone}` : '';
+  if (!chat.open) {
+    $('contactName').textContent = '—';
+    hint.textContent = '没有打开 WhatsApp 网页版。';
+    return;
+  }
+  if (!chat.phone && !chat.name) {
+    $('contactName').textContent = '—';
+    hint.textContent = '在 WhatsApp 里打开一个单聊对话后，这里显示客户的意向和阶段。';
+    return;
+  }
+  $('contactName').textContent = record?.客户名 || chat.name || chat.phone;
+  if (record) {
+    tags.hidden = false;
+    fillSelect($('contactIntent'), INTENT_LIST, normalizeIntent(record.意向));
+    fillSelect($('contactStage'), ['', ...STAGE_LIST], normalizeStage(record.阶段));
+    hint.textContent = `状态：${record.状态}${match.by === 'name' ? '（按名字匹配）' : ''}`;
+    return;
+  }
+  if (chat.phone) {
+    missing.hidden = false;
+    return;
+  }
+  hint.textContent = match.ambiguous
+    ? `数据表里有多条记录的客户名都是「${chat.name}」，无法确定是哪一位。`
+    : '认不出这个对话的号码（对话标题是联系人名字），数据表里也没有同名的客户。可以从数据表打开对话，或改用 wa-js 驱动。';
+}
+
+async function refresh() {
+  if (busy || document.hidden || $('tabSend').hidden) return;
+  // 正在选下拉框时不刷新，免得选项被重置
+  if (document.activeElement?.closest?.('#contactCard select')) return;
+  try {
+    chat = await askCurrentChat();
+    const match = await findRecord();
+    record = match.record;
+    render(match);
+  } catch (err) {
+    $('contactHint').textContent = `读取当前对话失败：${err.message}`;
+  }
+}
+
+async function save(col, value) {
+  if (!record) return;
+  busy = true;
+  try {
+    const updated = await ds.updateRecord(record.id, { [col]: value });
+    record = { ...record, ...updated };
+    recordsCache.at = 0;
+    log.step(`侧边栏修改${col}`, { phone: record.手机号, result: value || '空' });
+    $('contactHint').textContent = `${col}已改为「${value || '空'}」${col === '阶段' && ['已成交', '已流失'].includes(value) ? '，已停止对他的跟进' : ''}`;
+    if (updated.skippedColumns?.includes(col)) $('contactHint').textContent = `表格里没有「${col}」列，没有保存。请先在飞书表格里加上这一列。`;
+  } catch (err) {
+    $('contactHint').textContent = `保存失败：${err.message}`;
+  } finally {
+    busy = false;
+  }
+}
+
+async function addContact() {
+  if (!chat.phone) return;
+  const { defaultCountryCode } = await getSettings();
+  const n = normalizePhone(chat.phone, { defaultCountryCode });
+  if (!n.valid) {
+    $('contactHint').textContent = `号码不合格，不能添加：${n.reason}`;
+    return;
+  }
+  busy = true;
+  try {
+    // 状态记为「跳过」：已经在聊天的客户，不会再给他发开场白；他再发消息时会改为「主动联系·等待Amazon主页」
+    const name = chat.name && !/^[+\d\s\-().]+$/.test(chat.name) ? chat.name : '';
+    await ds.addRecords([{ 手机号: n.phone, 客户名: name, 状态: STATUS.SKIPPED, 意向: INTENT_UNKNOWN, 备注: '从侧边栏「当前对话」添加' }]);
+    log.step('从侧边栏添加客户', { phone: n.phone });
+    recordsCache.at = 0;
+  } catch (err) {
+    $('contactHint').textContent = `添加失败：${err.message}`;
+  } finally {
+    busy = false;
+  }
+  await refresh();
+}
+
+$('contactIntent').addEventListener('change', (e) => save('意向', e.target.value).then(() => e.target.blur()));
+$('contactStage').addEventListener('change', (e) => save('阶段', e.target.value).then(() => e.target.blur()));
+$('btnAddContact').addEventListener('click', () => addContact().catch((err) => log.error('添加客户失败', err)));
+ds.onChange(() => {
+  recordsCache.at = 0;
+  refresh();
+});
+document.addEventListener('visibilitychange', () => refresh());
+setInterval(refresh, POLL_MS);
+refresh();
