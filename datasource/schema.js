@@ -63,9 +63,34 @@ export function normalizeStage(value) {
   return String(value ?? '').trim();
 }
 
-/** 已成交 / 已流失：不再跟进。 */
-export function isFollowUpStopped(record) {
-  return STOP_STAGES.includes(normalizeStage(record?.阶段));
+/**
+ * 意向和阶段的选项可以在设置里自定义（intentOptions / stageOptions / stopStages / highIntent / dealStage），
+ * 没设置时用上面的默认值。返回：
+ * - intents：意向选项（从高到低，排序用），最后固定加「未判断」；
+ * - stages：阶段选项（按推进顺序）；
+ * - stopStages：改成这些阶段时停止跟进；
+ * - highIntent / dealStage：报表里「新增高意向」「新增成交」统计哪个值（空 = 不统计）。
+ * 改了选项不会改动表格里已有的值；不在选项里的值照样显示和保留。
+ */
+export function tagOptions(settings) {
+  const clean = (list, fallback) =>
+    Array.isArray(list) ? [...new Set(list.map((s) => String(s ?? '').trim()).filter(Boolean))] : [...fallback];
+  const intents = clean(settings?.intentOptions, INTENT_LIST).filter((v) => v !== INTENT_UNKNOWN);
+  const stages = clean(settings?.stageOptions, STAGE_LIST);
+  const stopStages = clean(settings?.stopStages, STOP_STAGES);
+  const pick = (value, fallback) => (value === undefined ? fallback : String(value ?? '').trim());
+  return {
+    intents: [...intents, INTENT_UNKNOWN],
+    stages,
+    stopStages,
+    highIntent: pick(settings?.highIntent, '高'),
+    dealStage: pick(settings?.dealStage, '已成交'),
+  };
+}
+
+/** 阶段是「停止跟进」的阶段（默认已成交 / 已流失）：不再跟进。settings 省略时用默认值。 */
+export function isFollowUpStopped(record, settings) {
+  return tagOptions(settings).stopStages.includes(normalizeStage(record?.阶段));
 }
 
 /** 内置状态（下拉框里的选项）。 */

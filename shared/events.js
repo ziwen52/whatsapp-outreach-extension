@@ -141,9 +141,10 @@ const rate = (a, b) => (b > 0 ? `${((a / b) * 100).toFixed(1)}%` : '—');
  * - 收到回复数：当天回复的客户数（按号码去重），只算插件联系过的客户（事件里 contacted 为真），客户主动发来的不算。
  * - 回复率 = 收到回复数 ÷ 被联系人数（被联系人数为 0 时显示「—」）。
  * - 新增高意向数 / 新增成交数：当天意向被改成「高」/ 阶段被改成「已成交」的客户数（去重；以当天最后一次修改为准，改成「高」又改回去的不算）。
+ *   统计哪个值可以在设置里改（options.highIntent / options.dealStage，空 = 不统计，显示 0）。
  * 合计行：条数相加；人数在整个范围内按号码去重（同一客户两天都回复只算 1 人），回复率用去重后的人数计算。
  */
-export function buildReport(events, from, to) {
+export function buildReport(events, from, to, { highIntent = '高', dealStage = '已成交' } = {}) {
   // intent / stage：号码 → 这段时间里最后一次改成的值（改成「高」又改回「中」的不算新增）
   const make = () => ({ newCount: 0, followCount: 0, contacted: new Set(), replied: new Set(), intent: new Map(), stage: new Map() });
   const byDay = new Map(daysBetween(from, to).map((d) => [d, make()]));
@@ -169,7 +170,7 @@ export function buildReport(events, from, to) {
       }
     }
   }
-  const countTo = (map, value) => [...map.values()].filter((v) => v === value).length;
+  const countTo = (map, value) => (value ? [...map.values()].filter((v) => v === value).length : 0);
   const out = (day, r) => ({
     日期: day,
     新建联数: r.newCount,
@@ -177,8 +178,8 @@ export function buildReport(events, from, to) {
     被联系人数: r.contacted.size,
     收到回复数: r.replied.size,
     回复率: rate(r.replied.size, r.contacted.size),
-    新增高意向数: countTo(r.intent, '高'),
-    新增成交数: countTo(r.stage, '已成交'),
+    新增高意向数: countTo(r.intent, highIntent),
+    新增成交数: countTo(r.stage, dealStage),
   });
   return { rows: [...byDay].map(([day, r]) => out(day, r)), total: out('合计', total) };
 }
@@ -301,7 +302,10 @@ export function runSelfTests() {
   check('同一条话术不同轮次分开统计', pickStat('T1|2'), { s: 1, r: 0, ms: 0 });
   check('显示：回复率、平均用时、样本太少', describeStat(st.get('T1|1')), { sends: 2, replies: 1, rate: '50.0%', rateValue: 0.5, avg: '2.0 小时', fewSamples: true });
   check('用时格式', [formatDuration(20 * 60_000), formatDuration(5 * H), formatDuration(60 * H)], ['20 分钟', '5.0 小时', '2.5 天']);
-  const total = 10;
+  // 自定义：高意向是「A 级」，成交是「已签单」
+  const custom = buildReport([...ev, { at: t('2026-03-01', 17), type: EVENT.INTENT, phone: 'c', field: '意向', from: '未判断', to: 'A 级' }, { at: t('2026-03-01', 18), type: EVENT.INTENT, phone: 'c', field: '阶段', from: '', to: '已签单' }], '2026-03-01', '2026-03-01', { highIntent: 'A 级', dealStage: '已签单' });
+  check('自定义高意向 / 成交的值', [custom.rows[0].新增高意向数, custom.rows[0].新增成交数], [1, 1]);
+  const total = 11;
   console.log(`events.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

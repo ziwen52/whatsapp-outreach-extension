@@ -111,7 +111,7 @@ function renderFollowUp(all) {
   const now = Date.now();
   const endOfToday = new Date().setHours(23, 59, 59, 999);
   const list = all
-    .filter((r) => r.状态 === STATUS.FOLLOW_UP && !isFollowUpStopped(r))
+    .filter((r) => r.状态 === STATUS.FOLLOW_UP && !isFollowUpStopped(r, s))
     .map((r) => {
       const at = parseDateTime(r.下次跟进时间);
       return { r, at: Number.isNaN(at) ? now : at };

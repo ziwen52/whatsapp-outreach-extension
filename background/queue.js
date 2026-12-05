@@ -445,7 +445,7 @@ async function pickNext(state, settings) {
   let nextFollowUp = Infinity;
   for (const r of records) {
     if (r.状态 !== STATUS.FOLLOW_UP) continue;
-    if (isFollowUpStopped(r)) {
+    if (isFollowUpStopped(r, settings)) {
       await safeUpdateRecord(r.id, { 状态: STATUS.SENT, 下次跟进时间: '' });
       skipped.push({ record: r, reason: `阶段是「${r.阶段}」，不再跟进` });
       continue;
@@ -509,7 +509,7 @@ async function advance() {
   const settings = await getSettings();
 
   if (state.today.count >= settings.dailyLimit) {
-    const anyFollowUp = !settings.followUpPaused && (await ds.listAll()).some((r) => r.状态 === STATUS.FOLLOW_UP && !isFollowUpStopped(r));
+    const anyFollowUp = !settings.followUpPaused && (await ds.listAll()).some((r) => r.状态 === STATUS.FOLLOW_UP && !isFollowUpStopped(r, settings));
     const msg = `今日已发 ${state.today.count} 条，达到每日上限 ${settings.dailyLimit} 条。`;
     if (anyFollowUp) {
       const at = nextDayStart(settings) + jitter(WINDOW_JITTER_MS);
@@ -1004,8 +1004,8 @@ export function onContentFollowupChecked(tabId, { recordId, ok, replied, replies
     }
     const settings = await getSettings();
     const record = await findRecord(recordId);
-    if (!record || record.状态 !== STATUS.FOLLOW_UP || isFollowUpStopped(record)) {
-      // 期间被手动改了状态、阶段（已成交 / 已流失）或删除：不处理
+    if (!record || record.状态 !== STATUS.FOLLOW_UP || isFollowUpStopped(record, settings)) {
+      // 期间被手动改了状态、阶段（停止跟进的阶段，默认已成交 / 已流失）或删除：不处理
       await patchRunState({ current: null });
       await scheduleAfter('skipped');
       return {};
@@ -1042,7 +1042,7 @@ export function followUpCheck() {
     const now = Date.now();
     let earliest = Infinity;
     for (const r of await ds.listAll()) {
-      if (r.状态 !== STATUS.FOLLOW_UP || isFollowUpStopped(r)) continue;
+      if (r.状态 !== STATUS.FOLLOW_UP || isFollowUpStopped(r, settings)) continue;
       const at = parseDateTime(r.下次跟进时间);
       earliest = Math.min(earliest, Number.isNaN(at) ? now : at);
     }

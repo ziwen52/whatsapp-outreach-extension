@@ -60,6 +60,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
   refusalKeywords: 'stop, unsubscribe, no thanks, not interested, 不需要, 别发了', // 拒绝类关键词
   exportIncludeLastMessage: false, // 导出 CSV 时是否包含「最后客户消息」
   eventRetentionDays: 180, // 发送日志保留天数
+  // 意向和阶段的选项（设置页可自定义）：意向从高到低排列，「未判断」固定在最后，不用写
+  intentOptions: ['高', '中', '低'],
+  stageOptions: ['已回复', '已报价', '已寄样', '已成交', '已流失'],
+  stopStages: ['已成交', '已流失'], // 改成这些阶段时停止自动跟进
+  highIntent: '高', // 报表「新增高意向」统计的意向值（空 = 不统计）
+  dealStage: '已成交', // 报表「新增成交」统计的阶段值（空 = 不统计）
   windowStart: '09:00', // 允许发送的时间段
   windowEnd: '20:00',
 });

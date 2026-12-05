@@ -66,6 +66,12 @@
     .tpl-item.disabled textarea { color: #9ca3af; background: #f6f8fa; text-decoration: line-through; }
     .tpl-item.disabled .tpl-id::after { content: " 停用"; display: block; font-size: 11px; color: #a36200; }
     .tpl-other { font-size: 12px; line-height: 1.6; margin-top: 6px; }
+    .tag-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .tag-cols h3 { margin: 4px 0; }
+    .tag-cols textarea { min-height: 110px; }
+    .tag-cols select { font: inherit; padding: 2px 4px; }
+    .stop-stages { margin-top: 8px; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+    .stop-stages label { display: inline-block; margin-right: 12px; }
     .tpl-item .tpl-id { font-family: ui-monospace, Consolas, monospace; color: #6b7280; padding-top: 8px; font-size: 13px; }
     .tpl-item textarea { min-height: 56px; max-width: none; width: 100%; }
     .tpl-empty { color: #6b7280; font-size: 13px; }
@@ -240,6 +246,27 @@
     <h3>黑名单 <span id="blacklistCount" class="hint"></span></h3>
     <textarea id="blacklistText" rows="4" spellcheck="false" placeholder="每行一个号码"></textarea>
     <p class="hint">黑名单里的号码不会被发送、跟进或自动回复，导入时也会自动跳过。每行一个号码，可以手动增删。</p>
+  </fieldset>
+
+  <fieldset>
+    <legend>意向与阶段</legend>
+    <p class="hint">数据表的「意向」「阶段」两列和侧边栏「当前对话」卡片里的下拉选项。每行一个，可以增加、删除、改名、调整顺序。</p>
+    <div class="tag-cols">
+      <div>
+        <h3>意向选项</h3>
+        <textarea id="intentOptions" rows="5" spellcheck="false" placeholder="高&#10;中&#10;低"></textarea>
+        <p class="hint">从高到低排列（数据表按这个顺序排序）。「未判断」固定在最后，不用写。</p>
+        <label>报表「新增高意向」统计 <select id="highIntent"></select></label>
+      </div>
+      <div>
+        <h3>阶段选项</h3>
+        <textarea id="stageOptions" rows="5" spellcheck="false" placeholder="已回复&#10;已报价&#10;已寄样&#10;已成交&#10;已流失"></textarea>
+        <p class="hint">按推进的先后排列。阶段可以为空。</p>
+        <label>报表「新增成交」统计 <select id="dealStage"></select></label>
+        <div class="stop-stages"><span>改成这些阶段时<strong>停止自动跟进</strong>：</span><span id="stopStages"></span></div>
+      </div>
+    </div>
+    <p class="hint">改名或删除选项不会改动表格里已有的值：旧值照样显示和保留，需要的话在数据表里批量改成新值。</p>
   </fieldset>
 
   <fieldset>

@@ -1,5 +1,5 @@
 // 设置页：数据源、发送驱动、开场白模板、默认称呼、自动回复话术库、发送节奏。
-import { DATA_SOURCE_OPTIONS } from '../datasource/index.js';
+import { DATA_SOURCE_OPTIONS, tagOptions, INTENT_UNKNOWN } from '../datasource/index.js';
 import * as feishu from '../datasource/feishu-sheet.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
 import { splitTemplates, templateLibrary, libraryToSettings, enabledItems, ROW_TEMPLATE_ID } from '../shared/template.js';
@@ -452,6 +452,75 @@ $('btnAddOpener').addEventListener('click', () =>
   addTemplateItem($('openerList'), null, 'Hi {客户名}, this is ... from ...', true),
 );
 
+// ---------- 意向与阶段 ----------
+
+const TAG_MAX_ITEMS = 20;
+const TAG_MAX_LEN = 20;
+
+/** 每行一个，去空白、去重。 */
+function parseLines(text) {
+  return [...new Set(String(text).split(/\r?\n/).map((s) => s.trim()).filter(Boolean))];
+}
+
+/** 根据两个文本框重建「高意向」「成交」下拉框和「停止跟进」勾选框，尽量保留原来的选择。 */
+function renderTagChoices(selected) {
+  const intents = parseLines($('intentOptions').value).filter((v) => v !== INTENT_UNKNOWN);
+  const stages = parseLines($('stageOptions').value);
+  const keep = selected || {
+    highIntent: $('highIntent').value,
+    dealStage: $('dealStage').value,
+    stopStages: [...document.querySelectorAll('#stopStages input:checked')].map((i) => i.value),
+  };
+  const fill = (sel, values, current) => {
+    sel.replaceChildren(new Option('（不统计）', ''), ...values.map((v) => new Option(v, v)));
+    sel.value = values.includes(current) ? current : '';
+  };
+  fill($('highIntent'), intents, keep.highIntent);
+  fill($('dealStage'), stages, keep.dealStage);
+  const box = $('stopStages');
+  box.replaceChildren(
+    ...stages.map((v) => {
+      const label = document.createElement('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = v;
+      cb.checked = keep.stopStages.includes(v);
+      label.append(cb, ' ', v);
+      return label;
+    }),
+  );
+  if (!stages.length) box.textContent = '（还没有阶段选项）';
+}
+
+function fillTagSettings(settings) {
+  const t = tagOptions(settings);
+  $('intentOptions').value = t.intents.filter((v) => v !== INTENT_UNKNOWN).join('\n');
+  $('stageOptions').value = t.stages.join('\n');
+  renderTagChoices(t);
+}
+
+/** 读取并校验意向和阶段的选项。 */
+function readTagSettings() {
+  const intents = parseLines($('intentOptions').value).filter((v) => v !== INTENT_UNKNOWN);
+  const stages = parseLines($('stageOptions').value);
+  for (const [name, list] of [['意向', intents], ['阶段', stages]]) {
+    if (list.length > TAG_MAX_ITEMS) return { error: `${name}选项最多 ${TAG_MAX_ITEMS} 个。` };
+    const long = list.find((v) => v.length > TAG_MAX_LEN);
+    if (long) return { error: `${name}选项「${long}」太长了，每个最多 ${TAG_MAX_LEN} 个字。` };
+  }
+  return {
+    values: {
+      intentOptions: intents,
+      stageOptions: stages,
+      stopStages: [...document.querySelectorAll('#stopStages input:checked')].map((i) => i.value).filter((v) => stages.includes(v)),
+      highIntent: $('highIntent').value,
+      dealStage: $('dealStage').value,
+    },
+  };
+}
+
+for (const id of ['intentOptions', 'stageOptions']) $(id).addEventListener('input', () => renderTagChoices());
+
 /** 读取并校验节奏参数，返回 { values } 或 { error }。 */
 function readPacing() {
   const v = {};
@@ -490,6 +559,7 @@ async function init() {
   library = templateLibrary(settings);
   fillTemplateList($('openerList'), library.openers, 'Hi {客户名}, this is ... from ...', 1);
   $('eventRetentionDays').value = settings.eventRetentionDays;
+  fillTagSettings(settings);
   $('followUpRounds').value = String(totalRounds(settings));
   buildRoundRows(settings);
   loadStats().catch((err) => log.error('读取话术统计失败', err));
@@ -538,8 +608,10 @@ $('btnSave').addEventListener('click', async () => {
   }
   const retention = Math.floor(Number($('eventRetentionDays').value));
   const openers = readTemplateList($('openerList'));
+  const tagSettings = readTagSettings();
   const error =
     followUp.error ||
+    tagSettings.error ||
     (openers.length && !openers.some((it) => !it.disabled) ? '开场白全部停用了，至少要启用一条。' : '') ||
     (!(retention >= 7 && retention <= 3650) ? '日志保留天数要在 7~3650 之间。' : '') ||
     feishuError ||
@@ -558,6 +630,7 @@ $('btnSave').addEventListener('click', async () => {
     ...libraryToSettings({ openers, groups: followUp.groups, seq: library.seq }),
     greetingIndex: remapGreeting(before, openers),
     eventRetentionDays: retention,
+    ...tagSettings.values,
     defaultName: defaultNameEl.value.trim(),
     ...pacing.values,
     ...feishuForm(),

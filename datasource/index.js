@@ -6,7 +6,7 @@ import * as local from './local.js';
 import * as feishuSheet from './feishu-sheet.js';
 
 import { logEvent, EVENT } from '../shared/events.js';
-import { STATUS, STOP_STAGES, normalizeStatus, normalizeIntent, normalizeStage, isFollowUpStopped } from './schema.js';
+import { STATUS, normalizeStatus, normalizeIntent, normalizeStage, isFollowUpStopped, tagOptions } from './schema.js';
 
 export {
   COLUMNS,
@@ -25,6 +25,7 @@ export {
   normalizeIntent,
   normalizeStage,
   isFollowUpStopped,
+  tagOptions,
 } from './schema.js';
 
 const IMPLEMENTATIONS = {
@@ -86,15 +87,16 @@ const strip = (rec) => {
 /**
  * 更新一条记录的部分字段，返回更新后的记录。
  * - 状态、意向、阶段有变化时自动写日志（所有地方的修改都经过这里）。
- * - 阶段改成「已成交」「已流失」：清空「下次跟进时间」；状态是「待跟进」的改成「已建联·等待回复」，不再跟进。
+ * - 阶段改成「停止跟进」的阶段（设置里可选，默认已成交 / 已流失）：清空「下次跟进时间」；状态是「待跟进」的改成「已建联·等待回复」，不再跟进。
  */
 export async function updateRecord(id, fields) {
   const impl = await current();
   const patch = { ...fields };
-  if (Object.hasOwn(patch, '阶段') && STOP_STAGES.includes(normalizeStage(patch.阶段))) patch.下次跟进时间 = '';
+  const settings = Object.hasOwn(patch, '阶段') ? await getSettings() : null;
+  if (settings && tagOptions(settings).stopStages.includes(normalizeStage(patch.阶段))) patch.下次跟进时间 = '';
   let updated = await impl.updateRecord(id, patch);
   await logChanges(updated, patch);
-  if (Object.hasOwn(patch, '阶段') && isFollowUpStopped(updated) && normalizeStatus(updated.状态) === STATUS.FOLLOW_UP) {
+  if (settings && isFollowUpStopped(updated, settings) && normalizeStatus(updated.状态) === STATUS.FOLLOW_UP) {
     const stop = { 状态: STATUS.SENT };
     const again = await impl.updateRecord(updated.id, stop);
     await logChanges(again, stop);

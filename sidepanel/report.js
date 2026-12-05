@@ -1,6 +1,8 @@
 // 侧边栏「报表」页：按天统计新建联、跟进、回复、回复率、新增高意向、新增成交（数据来自 shared/events.js 的发送日志）。
 import { listEvents, buildReport, dayKey, REPORT_COLUMNS } from '../shared/events.js';
 import { toCSV } from '../shared/csv.js';
+import { getSettings } from '../shared/storage.js';
+import { tagOptions } from '../datasource/index.js';
 import { createLogger } from '../shared/logger.js';
 
 const log = createLogger('报表');
@@ -57,7 +59,8 @@ async function refresh() {
     lastReport = null;
     return;
   }
-  const report = buildReport(await listEvents(range.from, range.to), range.from, range.to);
+  const { highIntent, dealStage } = tagOptions(await getSettings());
+  const report = buildReport(await listEvents(range.from, range.to), range.from, range.to, { highIntent, dealStage });
   lastReport = { ...report, ...range };
   body.replaceChildren();
   foot.replaceChildren();

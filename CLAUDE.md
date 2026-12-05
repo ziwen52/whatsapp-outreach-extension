@@ -80,6 +80,7 @@
     - 状态 / 意向 / 阶段变化由 `datasource/index.js` 的 `updateRecord` 统一写（数据源返回 `previous`），**业务代码不要自己再写这类事件**。阶段改成已成交 / 已流失时，这里同时清空下次跟进时间、「待跟进」改「已建联·等待回复」；队列另用 `isFollowUpStopped()` 兜底。
     - 话术 ID：设置里 `openers` / `followUpGroups`（`{ id, text }`）+ `templateSeq`，ID 只增不减；`templates` / `followUpTemplates` 文字由它们拼接，两者一起保存（`libraryToSettings`）。发送时按发出的文字用 `findTemplateId` 反查。
     - 报表口径见 `buildReport` 的注释；改口径要同步 README 和侧边栏说明。
+    - 意向 / 阶段的选项可自定义（设置 `intentOptions` / `stageOptions` / `stopStages` / `highIntent` / `dealStage`），一律通过 `tagOptions(settings)` 读取，`isFollowUpStopped(record, settings)` 要传设置；**不要再写死「高」「已成交」「已流失」**。
     - 话术效果统计 `templateStats`：回复算在回复之前最后一条发送的话术上，同一客户对同一条话术只算一次，按「话术 ID + 轮次」分开；少于 `MIN_SAMPLE`（30）次标「样本太少」。停用的话术 `{ disabled: true }` 留在列表里但不拼进 `templates` / `followUpTemplates`，所以发送逻辑不用改；侧边栏的 `greetingIndex` 是「启用的开场白」里的序号，设置页保存时按 ID 换算。**不做自动调权重**。
 
 ## 数据表列名与状态
@@ -94,8 +95,8 @@
 | 国家 | |
 | 话术模板 | 开场白模板 |
 | 状态 | 见下面的状态说明 |
-| 意向 | 高 / 中 / 低 / 未判断（空 = 未判断） |
-| 阶段 | 已回复 / 已报价 / 已寄样 / 已成交 / 已流失，可为空 |
+| 意向 | 默认高 / 中 / 低 / 未判断（空 = 未判断），选项可在设置里自定义 |
+| 阶段 | 默认已回复 / 已报价 / 已寄样 / 已成交 / 已流失，可为空，选项可在设置里自定义 |
 | 发送时间 | |
 | 已发内容 | 实际发送出去的文本 |
 | 失败原因 | |
