@@ -26,7 +26,7 @@
 // 所有状态都在 chrome.storage.local 的 run_state 键；每一步先写状态再动作。
 // 所有操作用同一把队列锁串行执行；页面回报都带 recordId，与当前任务不符的直接忽略。
 import * as ds from '../datasource/index.js';
-import { STATUS, isContacted, FOLLOW_UP_COLUMNS, isFollowUpStopped } from '../datasource/index.js';
+import { STATUS, isContacted, FOLLOW_UP_COLUMNS, isFollowUpStopped, coopOptions } from '../datasource/index.js';
 import { logEvent, EVENT } from '../shared/events.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { getLibrary, chooseOpener, allOpenerTexts, followUpCandidates, findScriptId } from '../shared/scripts.js';
@@ -639,9 +639,10 @@ async function markSent(task, text, how) {
   };
   if (round === 1) {
     fields.发送时间 = fmt(now);
-    // 合作阶段还没填的，第一次发出后记为「已建联」
+    // 合作阶段还没填的，第一次发出后记为设置里的「第一次发出后的阶段」（默认已建联）
     const before = await findRecord(task.recordId);
-    if (before && !String(before.合作阶段 ?? '').trim()) fields.合作阶段 = '已建联';
+    const first = coopOptions(settings).first;
+    if (first && before && !String(before.合作阶段 ?? '').trim()) fields.合作阶段 = first;
   }
   let updated = null;
   try {

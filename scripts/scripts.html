@@ -28,6 +28,8 @@
     <button id="btnDocImport" type="button" title="支持 .docx、.md、.txt；飞书文档请先导出为 .docx">从文档导入</button>
     <input id="fileDoc" type="file" accept=".docx,.md,.markdown,.txt" hidden>
     <button id="btnTemplate" type="button">下载话术模板（.docx）</button>
+    <button id="btnSamples" type="button" title="免费寄样给 TikTok 达人拍开箱 / 试戴视频的示例话术，先进导入预览">导入示例话术</button>
+    <button id="btnAiPrompt" type="button" title="把这段提示词和你的话术一起发给 AI，让它整理成可以直接导入的格式">AI 整理提示词</button>
     <span class="sep"></span>
     <button id="btnExport" type="button">导出话术库（.zip）</button>
     <button id="btnZipImport" type="button">从 .zip 导入</button>
@@ -43,6 +45,7 @@
       <span id="importSummary" class="muted"></span>
     </div>
     <ul id="importMessages" class="warn-list" hidden></ul>
+    <p id="unknownStages" class="warn-box" hidden><span></span> <button id="btnAddStages" type="button" class="small">加到设置的合作阶段里</button></p>
     <div class="import-mode">
       <span>导入方式：</span>
       <label><input type="radio" name="importMode" value="append" checked> 追加（全部新建）</label>
@@ -97,7 +100,7 @@
       <label>文字
         <textarea id="fText" rows="6" placeholder="Hi {客户名}! We are {品牌名} ({品牌账号})…"></textarea>
       </label>
-      <p class="hint">变量：{客户名} {TK 账号} {国家} {款式/颜色} {品牌名} {品牌账号} {品牌标签} {视频要求} {品牌链接}，也可以用数据表的其他列名。</p>
+      <p class="hint">变量：{客户名} {TK 账号} {国家} {款式/颜色} {品牌名} {品牌账号} {品牌标签} {视频要求} {品牌链接} {合作标注}，也可以用数据表的其他列名。</p>
       <label>备注 <input id="fNote" type="text" placeholder="例如：中文翻译"></label>
       <div class="images-field">
         <div class="images-head">
@@ -113,6 +116,23 @@
         <button id="btnCancelEdit" type="button">取消</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- AI 整理提示词 -->
+  <dialog id="aiDialog" class="ai-dialog">
+    <h2>用 AI 整理话术，再导入</h2>
+    <ol class="steps">
+      <li>点「复制提示词」，打开你常用的 AI（ChatGPT、Claude、豆包、Kimi 等）。</li>
+      <li>粘贴提示词，在最后「把你的话术粘贴在这里」的位置贴上你的话术原文（也可以直接上传 Word 文档）。</li>
+      <li>把 AI 输出的结果保存成 .md 或 .txt 文件（新建记事本 → 粘贴 → 另存为「话术.md」，编码选 UTF-8）。</li>
+      <li>回到这里点「从文档导入」选这个文件，在导入预览里检查、修改后确认导入。</li>
+    </ol>
+    <p class="hint">提示词里已经带上了你在设置里配置的合作阶段和品牌；改了阶段后请重新复制。AI 会按规则去掉重复的说法，并删除要求评价、返现、先买后退款之类的内容。</p>
+    <textarea id="aiPromptText" rows="14" readonly></textarea>
+    <div class="actions">
+      <button id="btnAiCopy" type="button" class="primary">复制提示词</button>
+      <button id="btnAiClose" type="button">关闭</button>
+    </div>
   </dialog>
 
   <!-- 从 zip 导入 -->

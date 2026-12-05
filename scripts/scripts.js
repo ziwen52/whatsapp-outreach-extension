@@ -1,10 +1,11 @@
 // 话术管理页：按用途或阶段分组显示话术库；新建、编辑、复制、删除、启用 / 停用；图片上传、粘贴、调整顺序；
 // 每条显示效果统计（shared/events.js 的 templateStats）；整个话术库导出 / 导入 .zip；从文档导入（scripts/docimport.js）。
-import { KEYS, getSettings, onKeyChanged } from '../shared/storage.js';
+import { KEYS, getSettings, saveSettings, onKeyChanged } from '../shared/storage.js';
+import { coopOptions } from '../datasource/schema.js';
 import {
   PURPOSE,
   MAX_SCRIPT_IMAGES,
-  ALL_COOP_STAGES,
+  coopStageList,
   getLibrary,
   updateLibrary,
   nextScriptId,
@@ -17,6 +18,7 @@ import { listEvents, templateStats, describeStat, dayKey } from '../shared/event
 import { zipFiles, unzip } from '../shared/zip.js';
 import { readDocument, parseBlocks } from './docimport.js';
 import { buildTemplateDocx } from './docx-template.js';
+import { buildAiPrompt } from './ai-prompt.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
 
 const log = createLogger('话术管理');
@@ -33,6 +35,8 @@ const state = {
   zipData: null,
 };
 const urlCache = new Map(); // 图片 id → object URL
+/** 合作阶段（设置里可以自定义）。 */
+const stageList = () => coopStageList(state.settings);
 
 const PURPOSE_OPTIONS = [
   ['opener', '开场白'],
@@ -61,6 +65,7 @@ async function reload() {
   state.settings = await getSettings();
   state.lib = await getLibrary(state.settings);
   fillBrandFilter();
+  fillStageFilter();
   await loadStats();
   render();
 }
@@ -79,12 +84,20 @@ async function loadStats() {
 
 function fillFilters() {
   $('filterPurpose').replaceChildren(new Option('全部', ''), ...PURPOSE_OPTIONS.map(([v, l]) => new Option(l, v)));
-  $('filterStage').replaceChildren(new Option('全部', ''), new Option('（全部阶段通用）', '__all__'), ...ALL_COOP_STAGES.map((s) => new Option(s, s)));
-  $('stageOptions').replaceChildren(...ALL_COOP_STAGES.map((s) => new Option(s, s)));
 }
 
 function brandNames() {
   return (state.settings?.brands || []).map((b) => b.name).filter(Boolean);
+}
+
+/** 阶段筛选：设置里的合作阶段 + 话术里用到、但已不在设置里的旧阶段名。 */
+function fillStageFilter() {
+  const sel = $('filterStage');
+  const cur = sel.value;
+  const extra = [...new Set(state.lib.items.flatMap((s) => s.stages))].filter((s) => !stageList().includes(s));
+  sel.replaceChildren(new Option('全部', ''), new Option('（全部阶段通用）', '__all__'), ...[...stageList(), ...extra].map((s) => new Option(extra.includes(s) ? `${s}（已不在设置里）` : s, s)));
+  sel.value = [...sel.options].some((o) => o.value === cur) ? cur : '';
+  $('stageOptions').replaceChildren(...stageList().map((s) => new Option(s, s)));
 }
 
 function fillBrandFilter() {
@@ -119,9 +132,10 @@ function groups(items) {
   if ($('groupBy').value === 'stage') {
     const all = items.filter((s) => !s.stages.length);
     if (all.length) out.push(['全部阶段通用', all]);
-    for (const st of ALL_COOP_STAGES) {
+    const extra = [...new Set(items.flatMap((s) => s.stages))].filter((s) => !stageList().includes(s));
+    for (const st of [...stageList(), ...extra]) {
       const list = items.filter((s) => s.stages.includes(st));
-      if (list.length) out.push([st, list]);
+      if (list.length) out.push([extra.includes(st) ? `${st}（已不在设置里）` : st, list]);
     }
   } else {
     for (const [key, label] of PURPOSE_OPTIONS) {
@@ -308,7 +322,8 @@ function openEditor(script, { copy = false } = {}) {
   $('fPurpose').value = purposeKey(s);
   $('fLang').value = s.lang;
   $('fEnabled').checked = s.enabled;
-  chipChecks($('fStages'), [...ALL_COOP_STAGES], s.stages);
+  // 话术里写的阶段不在设置里了也保留显示（取消勾选就去掉）
+  chipChecks($('fStages'), [...new Set([...stageList(), ...s.stages])], s.stages);
   // 话术里写的品牌不在配置里也保留显示
   chipChecks($('fBrands'), [...new Set([...brandNames(), ...s.brands])], s.brands);
   $('fKeywords').value = s.keywords;
@@ -535,18 +550,41 @@ async function confirmZipImport() {
 
 // ---------- 从文档导入 ----------
 
+/** 导入插件自带的示例话术（scripts/samples/creator-gifting.md），先进导入预览。 */
+async function importSamples() {
+  const res = await fetch(chrome.runtime.getURL('scripts/samples/creator-gifting.md'));
+  if (!res.ok) throw new Error('找不到示例话术文件');
+  await startDocImport(new File([await res.text()], '示例话术-达人寄样合作.md', { type: 'text/markdown' }));
+}
+
+function openAiPrompt() {
+  $('aiPromptText').value = buildAiPrompt({ stages: stageList(), brands: brandNames() });
+  $('aiDialog').showModal();
+}
+
 async function startDocImport(file) {
   toast('正在读取文档……');
   const { blocks, messages } = await readDocument(file);
-  const { items, ignored } = parseBlocks(blocks);
+  state.lastDoc = { blocks, messages, name: file.name };
+  showParsed(blocks, messages, file.name);
+}
+
+/** 把解析结果放进导入预览（加了合作阶段后会用同一份文档重新识别）。 */
+function showParsed(blocks, messages, fileName) {
+  const { items, ignored } = parseBlocks(blocks, { stages: stageList() });
   if (!items.length) throw new Error('没有识别出话术：请按「下载话术模板」里的格式整理（二级标题，或加粗分类 + 两列表格）');
   state.importItems = items.map((it, i) => ({ ...it, key: i, removed: false }));
   const cats = [...new Set(items.map((it) => it.category))];
-  $('importSummary').textContent = `${file.name}：识别到 ${items.length} 条话术，${cats.length} 个分类${ignored ? `；${ignored} 段文字不在任何话术下，已忽略` : ''}`;
+  $('importSummary').textContent = `${fileName}：识别到 ${items.length} 条话术，${cats.length} 个分类${ignored ? `；${ignored} 段文字不在任何话术下，已忽略` : ''}`;
   const msgs = $('importMessages');
   const unique = [...new Set(messages)].slice(0, 5);
   msgs.replaceChildren(...unique.map((m) => Object.assign(document.createElement('li'), { textContent: `文档解析提示：${m}` })));
   msgs.hidden = !unique.length;
+  // 文档里用到、但设置里没有的阶段：可以一键加到设置里
+  const unknown = [...new Set(items.flatMap((it) => it.unknownStages || []))];
+  state.unknownStages = unknown;
+  $('unknownStages').hidden = !unknown.length;
+  $('unknownStages').querySelector('span').textContent = `文档里有 ${unknown.length} 个阶段不在设置里：${unknown.join('、')}。`;
   renderImport();
   $('importPanel').hidden = false;
   $('importPanel').scrollIntoView({ behavior: 'smooth' });
@@ -656,9 +694,9 @@ async function confirmImport() {
   for (const it of chosen) {
     if (it.stagesText === undefined) continue;
     const list = it.stagesText.split(/[,，、]/).map((x) => x.trim()).filter(Boolean);
-    const bad = list.filter((x) => !ALL_COOP_STAGES.includes(x));
+    const bad = list.filter((x) => !stageList().includes(x));
     if (bad.length) {
-      toast(`「${it.name}」的阶段写错了：${bad.join('、')}。可选：${ALL_COOP_STAGES.join('、')}`, 'error');
+      toast(`「${it.name}」的阶段写错了：${bad.join('、')}。可选：${stageList().join('、')}`, 'error');
       return;
     }
     it.stages = list;
@@ -774,10 +812,30 @@ function bindEvents() {
     if (f) await startDocImport(f);
   }));
   $('btnImportConfirm').addEventListener('click', guard('导入话术', confirmImport));
+  $('btnAddStages').addEventListener('click', guard('添加合作阶段', async () => {
+    const add = state.unknownStages || [];
+    if (!add.length || !state.lastDoc) return;
+    if (!confirm(`把这些阶段加到设置的「推进中的阶段」末尾：${add.join('、')}？
+之后可以在设置页调整顺序、改名或删除。`)) return;
+    const s = await getSettings();
+    const c = coopOptions(s);
+    await saveSettings({ coopStages: [...c.stages, ...add.filter((x) => !c.all.includes(x))] });
+    state.settings = await getSettings();
+    fillStageFilter();
+    showParsed(state.lastDoc.blocks, state.lastDoc.messages, state.lastDoc.name);
+    toast(`已加入 ${add.length} 个合作阶段，并重新识别了文档`);
+  }));
   $('btnImportCancel').addEventListener('click', () => {
     state.importItems = null;
     $('importPanel').hidden = true;
   });
+  $('btnSamples').addEventListener('click', guard('导入示例话术', importSamples));
+  $('btnAiPrompt').addEventListener('click', openAiPrompt);
+  $('btnAiClose').addEventListener('click', () => $('aiDialog').close());
+  $('btnAiCopy').addEventListener('click', guard('复制提示词', async () => {
+    await navigator.clipboard.writeText($('aiPromptText').value);
+    toast('提示词已复制，粘贴到 AI 对话框里即可');
+  }));
   $('btnTemplate').addEventListener('click', guard('生成话术模板', async () => {
     download(await buildTemplateDocx(), '话术模板.docx');
     toast('已下载「话术模板.docx」');

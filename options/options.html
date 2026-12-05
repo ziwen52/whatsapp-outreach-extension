@@ -161,7 +161,7 @@
 
   <fieldset>
     <legend>品牌</legend>
-    <p class="hint">每个品牌的官方账号、默认标签、视频要求等。话术里的 <code>{品牌名}</code> <code>{品牌账号}</code> <code>{品牌标签}</code> <code>{视频要求}</code> <code>{品牌链接}</code> 按达人的「合作品牌」列替换（名称不区分大小写）。话术用了品牌变量、达人却没填合作品牌或品牌没配置时，这条不会发送。</p>
+    <p class="hint">每个品牌的官方账号、默认标签、视频要求等。话术里的 <code>{品牌名}</code> <code>{品牌账号}</code> <code>{品牌标签}</code> <code>{视频要求}</code> <code>{品牌链接}</code> <code>{合作标注}</code> 按达人的「合作品牌」列替换（名称不区分大小写）。话术用了品牌变量、达人却没填合作品牌或品牌没配置时，这条不会发送。</p>
     <div id="brandList"></div>
     <button id="btnAddBrand" type="button" class="secondary">＋ 添加品牌</button>
   </fieldset>
@@ -241,6 +241,26 @@
       </div>
     </div>
     <p class="hint">改名或删除选项不会改动表格里已有的值：旧值照样显示和保留，需要的话在数据表里批量改成新值。</p>
+  </fieldset>
+
+  <fieldset>
+    <legend>达人合作阶段</legend>
+    <p class="hint">数据表「合作阶段」列、侧边栏「当前对话」卡片和话术「适用阶段」的选项。每行一个，可以增加、删除、改名、调整顺序。</p>
+    <div class="tag-cols">
+      <div>
+        <h3>推进中的阶段</h3>
+        <textarea id="coopStages" rows="8" spellcheck="false" placeholder="已建联&#10;有意向&#10;已确认&#10;待寄样&#10;已寄样&#10;已收货&#10;视频已发布&#10;已完成"></textarea>
+        <p class="hint">按先后顺序排列。</p>
+        <label>第一次发出开场白后自动填 <select id="coopFirstStage"></select></label>
+      </div>
+      <div>
+        <h3>结束状态</h3>
+        <textarea id="coopEndStages" rows="3" spellcheck="false" placeholder="不感兴趣&#10;不符合要求"></textarea>
+        <label>等同已拒绝（状态「已拒绝」+ 黑名单） <select id="coopRefusedStage"></select></label>
+        <div class="stop-stages"><span>改成这些阶段时<strong>停止自动跟进</strong>：</span><span id="coopStopStages"></span></div>
+      </div>
+    </div>
+    <p class="hint">改名或删除阶段不会改动表格里已有的值，也不会改话术的「适用阶段」：旧阶段名照样显示，需要的话在数据表和话术管理里改成新的。</p>
   </fieldset>
 
   <fieldset>

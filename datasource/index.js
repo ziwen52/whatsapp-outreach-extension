@@ -6,7 +6,7 @@ import * as local from './local.js';
 import * as feishuSheet from './feishu-sheet.js';
 
 import { logEvent, EVENT } from '../shared/events.js';
-import { STATUS, normalizeStatus, normalizeIntent, normalizeStage, isFollowUpStopped, tagOptions, COOP_STOP, COOP_REFUSED } from './schema.js';
+import { STATUS, normalizeStatus, normalizeIntent, normalizeStage, isFollowUpStopped, tagOptions, coopOptions } from './schema.js';
 import { addToBlacklist } from '../shared/blacklist.js';
 
 export {
@@ -31,6 +31,7 @@ export {
   COOP_END_STAGES,
   COOP_STOP,
   COOP_REFUSED,
+  coopOptions,
   VIDEO_REVIEW_OPTIONS,
 } from './schema.js';
 
@@ -97,7 +98,7 @@ const strip = (rec) => {
  * 更新一条记录的部分字段，返回更新后的记录。
  * - 状态、意向、阶段有变化时自动写日志（所有地方的修改都经过这里）。
  * - 阶段改成「停止跟进」的阶段（设置里可选，默认已成交 / 已流失）：清空「下次跟进时间」；状态是「待跟进」的改成「已建联·等待回复」，不再跟进。
- * - 合作阶段改成「已完成」「不符合要求」：同样停止跟进；改成「不感兴趣」：等同已拒绝（状态「已拒绝」+ 黑名单）。
+ * - 合作阶段改成停止跟进的阶段（设置里可选，默认已完成 / 不符合要求）：同样停止跟进；改成「等同已拒绝」的阶段（默认不感兴趣）：状态「已拒绝」+ 黑名单。
  */
 export async function updateRecord(id, fields) {
   const impl = await current();
@@ -105,14 +106,16 @@ export async function updateRecord(id, fields) {
   const coop = Object.hasOwn(patch, '合作阶段') ? normalizeStage(patch.合作阶段) : null;
   const settings = Object.hasOwn(patch, '阶段') || coop !== null ? await getSettings() : null;
   if (Object.hasOwn(patch, '阶段') && tagOptions(settings).stopStages.includes(normalizeStage(patch.阶段))) patch.下次跟进时间 = '';
-  if (coop && COOP_STOP.includes(coop)) patch.下次跟进时间 = '';
-  if (coop === COOP_REFUSED) {
+  const co = coop !== null ? coopOptions(settings) : null;
+  if (coop && co.stop.includes(coop)) patch.下次跟进时间 = '';
+  if (coop && coop === co.refused) {
+    patch.下次跟进时间 = '';
     patch.状态 = STATUS.REFUSED;
-    if (!Object.hasOwn(fields, '失败原因')) patch.失败原因 = '合作阶段改为「不感兴趣」，已加入黑名单';
+    if (!Object.hasOwn(fields, '失败原因')) patch.失败原因 = `合作阶段改为「${coop}」，已加入黑名单`;
   }
   let updated = await impl.updateRecord(id, patch);
   await logChanges(updated, patch);
-  if (coop === COOP_REFUSED && updated?.手机号) await addToBlacklist(updated.手机号, '合作阶段：不感兴趣');
+  if (coop && coop === co.refused && updated?.手机号) await addToBlacklist(updated.手机号, `合作阶段：${coop}`);
   if (settings && isFollowUpStopped(updated, settings) && normalizeStatus(updated.状态) === STATUS.FOLLOW_UP) {
     const stop = { 状态: STATUS.SENT };
     const again = await impl.updateRecord(updated.id, stop);

@@ -69,6 +69,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
   stopStages: ['已成交', '已流失'], // 改成这些阶段时停止自动跟进
   highIntent: '高', // 报表「新增高意向」统计的意向值（空 = 不统计）
   dealStage: '已成交', // 报表「新增成交」统计的阶段值（空 = 不统计）
+  // 达人合作阶段（设置页可自定义，见 datasource/schema.js 的 coopOptions）
+  coopStages: ['已建联', '有意向', '已确认', '待寄样', '已寄样', '已收货', '视频已发布', '已完成'],
+  coopEndStages: ['不感兴趣', '不符合要求'],
+  coopStopStages: ['已完成', '不感兴趣', '不符合要求'], // 改成这些时停止自动跟进
+  coopRefusedStage: '不感兴趣', // 改成它等同已拒绝（状态「已拒绝」+ 黑名单），空 = 没有
+  coopFirstStage: '已建联', // 第一次发出开场白后自动填的阶段，空 = 不自动填
   windowStart: '09:00', // 允许发送的时间段
   windowEnd: '20:00',
 });

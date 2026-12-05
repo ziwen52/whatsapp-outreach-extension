@@ -9,20 +9,23 @@
 //   text 文字（支持变量）, note 备注, images 图片 id（0~5 张，图片在 IndexedDB）, enabled 启用
 // }
 // 品牌在设置 brands：[{ id, name, account, tags, videoReq, images（0~3 张）, link }]。
-// 话术里的 {品牌名} {品牌账号} {品牌标签} {视频要求} {品牌链接} 按这位达人的「合作品牌」替换；
+// 话术里的 {品牌名} {品牌账号} {品牌标签} {视频要求} {品牌链接} {合作标注} 按这位达人的「合作品牌」替换；
 // 用到了品牌变量却找不到品牌配置时不发送（返回 error），避免发出缺字的消息。
 //
 // 注意：图片目前只保存和管理，发送时只发文字（发送图片需要两种驱动都支持，下一版加入）。
 import { KEYS, get, update } from './storage.js';
 import { renderTemplate, templateLibrary, enabledItems, splitTemplates } from './template.js';
-import { COOP_STAGES, COOP_END_STAGES } from '../datasource/schema.js';
+import { coopOptions } from '../datasource/schema.js';
 
 export const PURPOSE = Object.freeze({ OPENER: 'opener', FOLLOWUP: 'followup', AUTOREPLY: 'autoreply', REMINDER: 'reminder' });
 export const PURPOSE_LABEL = Object.freeze({ opener: '开场白', followup: '跟进', autoreply: '自动回复', reminder: '阶段提醒' });
 export const MAX_SCRIPT_IMAGES = 5;
 export const MAX_BRAND_IMAGES = 3;
-export const ALL_COOP_STAGES = Object.freeze([...COOP_STAGES, ...COOP_END_STAGES]);
-export const BRAND_VARS = Object.freeze(['品牌名', '品牌账号', '品牌标签', '视频要求', '品牌链接']);
+/** 话术「适用阶段」可选的合作阶段（设置里可以自定义）。 */
+export const coopStageList = (settings) => coopOptions(settings).all;
+export const BRAND_VARS = Object.freeze(['品牌名', '品牌账号', '品牌标签', '视频要求', '品牌链接', '合作标注']);
+/** 合作标注的默认值：达人发合作视频时需要标明是合作（例如 TikTok 的「品牌合作内容」开关 + #ad）。 */
+export const DEFAULT_DISCLOSURE = '#ad #gifted';
 
 /** 用途的显示名：「第 2 轮跟进」等。 */
 export function purposeName(script) {
@@ -146,6 +149,7 @@ export function normalizeBrand(b) {
     videoReq: String(b?.videoReq ?? '').trim(),
     images: (Array.isArray(b?.images) ? b.images : []).filter(Boolean).slice(0, MAX_BRAND_IMAGES),
     link: String(b?.link ?? '').trim(),
+    disclosure: b?.disclosure === undefined ? DEFAULT_DISCLOSURE : String(b.disclosure).trim(),
   };
 }
 
@@ -174,8 +178,8 @@ export function renderScript(script, record, settings = {}) {
     const name = String(record?.合作品牌 ?? '').trim();
     return { error: name ? `找不到品牌「${name}」的配置（话术 ${script.id} 用了品牌变量），请在设置页「品牌」里添加` : `这位达人没有填「合作品牌」，话术 ${script.id} 用了品牌变量，不能发送` };
   }
-  const values = { 品牌名: brand?.name, 品牌账号: brand?.account, 品牌标签: brand?.tags, 视频要求: brand?.videoReq, 品牌链接: brand?.link };
-  const withBrand = raw.replace(/\{(品牌名|品牌账号|品牌标签|视频要求|品牌链接)\}/g, (_, k) => values[k] || '');
+  const values = { 品牌名: brand?.name, 品牌账号: brand?.account, 品牌标签: brand?.tags, 视频要求: brand?.videoReq, 品牌链接: brand?.link, 合作标注: brand?.disclosure };
+  const withBrand = raw.replace(/\{(品牌名|品牌账号|品牌标签|视频要求|品牌链接|合作标注)\}/g, (_, k) => values[k] || '');
   return { text: renderTemplate(withBrand, record, { defaultName: settings.defaultName || '' }).trim() };
 }
 
@@ -272,7 +276,7 @@ export function runSelfTests() {
   check('迁移：序号和选定的打招呼语', [lib.seq, greetingId], [7, 'T3']);
   const settings = { greetingId: '', brands: [{ id: 'b1', name: 'THE FOX', account: '@thefoxhair', tags: '#thefoxhair #wiginstall', videoReq: '开箱 + 试戴', link: '' }] };
   const amy = { 客户名: 'Amy', 合作品牌: 'the fox', 合作阶段: '' };
-  check('品牌变量（品牌名不区分大小写）', renderScript({ id: 'x', text: '{客户名}，{品牌名} {品牌账号} {品牌标签}：{视频要求}' }, amy, settings).text, 'Amy，THE FOX @thefoxhair #thefoxhair #wiginstall：开箱 + 试戴');
+  check('品牌变量（品牌名不区分大小写）', renderScript({ id: 'x', text: '{客户名}，{品牌名} {品牌账号} {品牌标签}：{视频要求} {合作标注}' }, amy, settings).text, 'Amy，THE FOX @thefoxhair #thefoxhair #wiginstall：开箱 + 试戴 #ad #gifted');
   check('没填合作品牌 → 不发', Boolean(renderScript({ id: 'x', text: '{品牌名}' }, { 客户名: 'B' }, settings).error), true);
   check('没用品牌变量就不需要品牌', renderScript({ id: 'x', text: 'Hi {客户名}' }, { 客户名: 'B' }, settings).text, 'Hi B');
   // 适用品牌 / 阶段

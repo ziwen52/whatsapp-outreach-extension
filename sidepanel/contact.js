@@ -1,7 +1,7 @@
 // 侧边栏「当前对话」卡片：WhatsApp 里正在看的这位客户的意向和阶段，一键修改；不在数据表里时可一键添加。
 // 按号码匹配数据表；DOM 驱动认不出号码时（对话标题是联系人名字），按「客户名」唯一匹配。
 import * as ds from '../datasource/index.js';
-import { STATUS, INTENT_UNKNOWN, normalizeIntent, normalizeStage, tagOptions, COOP_STAGES, COOP_END_STAGES, COOP_STOP, COOP_REFUSED } from '../datasource/index.js';
+import { STATUS, INTENT_UNKNOWN, normalizeIntent, normalizeStage, tagOptions, coopOptions } from '../datasource/index.js';
 import { getSettings } from '../shared/storage.js';
 import { normalizePhone } from '../shared/phone.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -14,7 +14,8 @@ const POLL_MS = 3000;
 let chat = { open: false, phone: '', name: '' };
 let record = null;
 let busy = false;
-let tagOpts = tagOptions(null); // 意向 / 阶段的选项（设置里可以自定义），每次刷新时重新读
+let tagOpts = tagOptions(null);
+let coop = coopOptions(null); // 合作阶段（设置里可以自定义） // 意向 / 阶段的选项（设置里可以自定义），每次刷新时重新读
 // 数据表的读取结果缓存 30 秒（飞书表格每次读取都要请求接口）；数据变化或换了对话时重新读
 const RECORDS_TTL_MS = 30_000;
 let recordsCache = { at: 0, key: '', list: [] };
@@ -74,7 +75,7 @@ function render(match = {}) {
     tags.hidden = false;
     fillSelect($('contactIntent'), tagOpts.intents, normalizeIntent(record.意向));
     fillSelect($('contactStage'), ['', ...tagOpts.stages], normalizeStage(record.阶段));
-    fillSelect($('contactCoop'), ['', ...COOP_STAGES, ...COOP_END_STAGES], normalizeStage(record.合作阶段));
+    fillSelect($('contactCoop'), ['', ...coop.all], normalizeStage(record.合作阶段));
     hint.textContent = `状态：${record.状态}${match.by === 'name' ? '（按名字匹配）' : ''}`;
     return;
   }
@@ -92,7 +93,9 @@ async function refresh() {
   // 正在选下拉框时不刷新，免得选项被重置
   if (document.activeElement?.closest?.('#contactCard select')) return;
   try {
-    tagOpts = tagOptions(await getSettings());
+    const settingsNow = await getSettings();
+    tagOpts = tagOptions(settingsNow);
+    coop = coopOptions(settingsNow);
     chat = await askCurrentChat();
     const match = await findRecord();
     record = match.record;
@@ -110,7 +113,7 @@ async function save(col, value) {
     record = { ...record, ...updated };
     recordsCache.at = 0;
     log.step(`侧边栏修改${col}`, { phone: record.手机号, result: value || '空' });
-    $('contactHint').textContent = `${col}已改为「${value || '空'}」${col === '合作阶段' && value === COOP_REFUSED ? '，已标为已拒绝并加入黑名单' : (col === '阶段' && tagOpts.stopStages.includes(value)) || (col === '合作阶段' && COOP_STOP.includes(value)) ? '，已停止对他的跟进' : ''}`;
+    $('contactHint').textContent = `${col}已改为「${value || '空'}」${col === '合作阶段' && value === coop.refused ? '，已标为已拒绝并加入黑名单' : (col === '阶段' && tagOpts.stopStages.includes(value)) || (col === '合作阶段' && coop.stop.includes(value)) ? '，已停止对他的跟进' : ''}`;
     if (updated.skippedColumns?.includes(col)) $('contactHint').textContent = `表格里没有「${col}」列，没有保存。请先在飞书表格里加上这一列。`;
   } catch (err) {
     $('contactHint').textContent = `保存失败：${err.message}`;
@@ -145,7 +148,7 @@ async function addContact() {
 $('contactIntent').addEventListener('change', (e) => save('意向', e.target.value).then(() => e.target.blur()));
 $('contactStage').addEventListener('change', (e) => save('阶段', e.target.value).then(() => e.target.blur()));
 $('contactCoop').addEventListener('change', (e) => {
-  if (e.target.value === COOP_REFUSED && !confirm('改为「不感兴趣」等同已拒绝：状态改为「已拒绝」，号码加入黑名单，永不再联系。确定吗？')) {
+  if (e.target.value === coop.refused && !confirm('改为「不感兴趣」等同已拒绝：状态改为「已拒绝」，号码加入黑名单，永不再联系。确定吗？')) {
     e.target.value = normalizeStage(record?.合作阶段);
     e.target.blur();
     return;

@@ -1,6 +1,6 @@
 // 设置页：数据源、发送驱动、品牌、默认称呼、自动回复、自动跟进、意向与阶段、日志、发送节奏。
 // 开场白、跟进话术和自动回复话术在「话术管理」页（scripts/）。
-import { DATA_SOURCE_OPTIONS, tagOptions, INTENT_UNKNOWN } from '../datasource/index.js';
+import { DATA_SOURCE_OPTIONS, tagOptions, coopOptions, INTENT_UNKNOWN } from '../datasource/index.js';
 import * as feishu from '../datasource/feishu-sheet.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
 import { getLibrary, PURPOSE, MAX_BRAND_IMAGES, normalizeBrand, usedImageIds } from '../shared/scripts.js';
@@ -262,6 +262,7 @@ function addBrandRow(brand) {
     head,
     brandField('默认标签', 'b-tags', b.tags, { placeholder: '#thefoxhair #wiginstall' }),
     brandField('视频要求说明', 'b-video', b.videoReq, { textarea: true, placeholder: '例如：开箱 + 试戴，30 秒以上，带上品牌标签并 @ 我们的账号' }),
+    brandField('合作标注（提醒达人标明是品牌合作）', 'b-disclosure', b.disclosure, { placeholder: '#ad #gifted' }),
     imgs,
     brandField('亚马逊店铺或产品链接（可选）', 'b-link', b.link, { placeholder: 'https://www.amazon.com/…' }),
   );
@@ -299,6 +300,7 @@ async function readBrands() {
         tags: box.querySelector('.b-tags').value,
         videoReq: box.querySelector('.b-video').value,
         link: box.querySelector('.b-link').value,
+        disclosure: box.querySelector('.b-disclosure').value,
         images: ids,
       }),
     );
@@ -383,6 +385,68 @@ function readTagSettings() {
 
 for (const id of ['intentOptions', 'stageOptions']) $(id).addEventListener('input', () => renderTagChoices());
 
+// ---------- 达人合作阶段 ----------
+
+/** 根据两个文本框重建「第一次发出后」「等同已拒绝」下拉框和「停止跟进」勾选框，尽量保留原来的选择。 */
+function renderCoopChoices(selected) {
+  const stages = parseLines($('coopStages').value);
+  const ends = parseLines($('coopEndStages').value).filter((s) => !stages.includes(s));
+  const all = [...stages, ...ends];
+  const keep = selected || {
+    first: $('coopFirstStage').value,
+    refused: $('coopRefusedStage').value,
+    stop: [...document.querySelectorAll('#coopStopStages input:checked')].map((i) => i.value),
+  };
+  const fill = (sel, values, current, emptyLabel) => {
+    sel.replaceChildren(new Option(emptyLabel, ''), ...values.map((v) => new Option(v, v)));
+    sel.value = values.includes(current) ? current : '';
+  };
+  fill($('coopFirstStage'), all, keep.first, '（不自动填）');
+  fill($('coopRefusedStage'), all, keep.refused, '（没有）');
+  const box = $('coopStopStages');
+  box.replaceChildren(
+    ...all.map((v) => {
+      const label = document.createElement('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = v;
+      cb.checked = keep.stop.includes(v);
+      label.append(cb, ' ', v);
+      return label;
+    }),
+  );
+  if (!all.length) box.textContent = '（还没有阶段）';
+}
+
+function fillCoopSettings(settings) {
+  const c = coopOptions(settings);
+  $('coopStages').value = c.stages.join('\n');
+  $('coopEndStages').value = c.endStages.join('\n');
+  renderCoopChoices({ first: c.first, refused: c.refused, stop: c.stop });
+}
+
+/** 读取并校验合作阶段。 */
+function readCoopSettings() {
+  const stages = parseLines($('coopStages').value);
+  const ends = parseLines($('coopEndStages').value).filter((s) => !stages.includes(s));
+  const all = [...stages, ...ends];
+  if (!stages.length) return { error: '至少要有一个推进中的合作阶段。' };
+  if (all.length > 30) return { error: '合作阶段最多 30 个。' };
+  const long = all.find((v) => v.length > TAG_MAX_LEN);
+  if (long) return { error: `合作阶段「${long}」太长了，每个最多 ${TAG_MAX_LEN} 个字。` };
+  return {
+    values: {
+      coopStages: stages,
+      coopEndStages: ends,
+      coopStopStages: [...document.querySelectorAll('#coopStopStages input:checked')].map((i) => i.value).filter((v) => all.includes(v)),
+      coopRefusedStage: $('coopRefusedStage').value,
+      coopFirstStage: $('coopFirstStage').value,
+    },
+  };
+}
+
+for (const id of ['coopStages', 'coopEndStages']) $(id).addEventListener('input', () => renderCoopChoices());
+
 /** 读取并校验节奏参数，返回 { values } 或 { error }。 */
 function readPacing() {
   const v = {};
@@ -422,6 +486,7 @@ async function init() {
   for (const b of settings.brands || []) addBrandRow(b);
   $('eventRetentionDays').value = settings.eventRetentionDays;
   fillTagSettings(settings);
+  fillCoopSettings(settings);
   $('followUpRounds').value = String(totalRounds(settings));
   buildRoundRows(settings);
   for (const r of document.querySelectorAll('input[name="followUpPriority"]')) r.checked = r.value === (settings.followUpPriority || 'followup');
@@ -468,11 +533,13 @@ $('btnSave').addEventListener('click', async () => {
   }
   const retention = Math.floor(Number($('eventRetentionDays').value));
   const tagSettings = readTagSettings();
+  const coopSettings = readCoopSettings();
   const brands = await readBrands();
   const error =
     brands.error ||
     followUp.error ||
     tagSettings.error ||
+    coopSettings.error ||
     (!(retention >= 7 && retention <= 3650) ? '日志保留天数要在 7~3650 之间。' : '') ||
     feishuError ||
     pacing.error ||
@@ -488,6 +555,7 @@ $('btnSave').addEventListener('click', async () => {
     brands: brands.brands,
     eventRetentionDays: retention,
     ...tagSettings.values,
+    ...coopSettings.values,
     defaultName: defaultNameEl.value.trim(),
     ...pacing.values,
     ...feishuForm(),

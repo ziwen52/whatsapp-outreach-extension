@@ -11,7 +11,8 @@
 //   每一行 = 一条话术：左列是发送内容，右列是备注；名称 = 分类名-序号；单元格里的图片归到这一行。
 //
 // 块：{ type: 'h1' | 'h2' | 'p' | 'table' | 'img', text, bold, images: [src], rows: [[{ text, images }]] }
-import { PURPOSE, ALL_COOP_STAGES } from '../shared/scripts.js';
+import { PURPOSE } from '../shared/scripts.js';
+import { coopOptions } from '../datasource/schema.js';
 
 // ---------- 文档 → 块 ----------
 
@@ -157,20 +158,23 @@ function purposeFromCategory(category) {
 const HEADER_WORDS = /^(english|英文|中文|中文翻译|翻译|内容|话术|备注|原文|译文|chinese|translation|script|note)$/i;
 
 function newItem(fields) {
-  return { category: '', name: '', text: '', note: '', stages: [], purpose: PURPOSE.REMINDER, round: undefined, keywords: '', brands: [], lang: '', intent: '', images: [], warnings: [], ...fields };
+  return { category: '', name: '', text: '', note: '', stages: [], unknownStages: [], purpose: PURPOSE.REMINDER, round: undefined, keywords: '', brands: [], lang: '', intent: '', images: [], warnings: [], ...fields };
 }
 
 /** 把属性行写进话术；不是属性行返回 false。 */
-function applyAttr(item, line) {
+function applyAttr(item, line, stages) {
   for (const [key, re] of ATTRS) {
     const m = re.exec(line.trim());
     if (!m) continue;
     const value = m[2].trim();
     if (key === 'stages') {
       const list = splitList(value);
-      const unknown = list.filter((s) => !ALL_COOP_STAGES.includes(s));
-      item.stages = list.filter((s) => ALL_COOP_STAGES.includes(s));
-      if (unknown.length) item.warnings.push(`不认识的阶段：${unknown.join('、')}`);
+      const unknown = list.filter((s) => !stages.includes(s));
+      item.stages = list.filter((s) => stages.includes(s));
+      if (unknown.length) {
+        item.unknownStages = unknown;
+        item.warnings.push(`不认识的阶段：${unknown.join('、')}`);
+      }
     } else if (key === 'purpose') {
       const p = parsePurpose(value);
       if (p) Object.assign(item, { purpose: p.purpose, round: p.round });
@@ -184,8 +188,9 @@ function applyAttr(item, line) {
 
 /**
  * 块 → 话术预览列表。返回 { items, ignored }：ignored 是没归到任何话术的段落数。
+ * stages：可以用的合作阶段（设置里自定义的）；不在里面的阶段名会提示。
  */
-export function parseBlocks(blocks) {
+export function parseBlocks(blocks, { stages = coopOptions(null).all } = {}) {
   const items = [];
   let category = '';
   let current = null; // 推荐格式里正在写的话术
@@ -197,7 +202,7 @@ export function parseBlocks(blocks) {
     const lines = [];
     for (const b of body) {
       const rest = [];
-      for (const line of b.text.split('\n')) if (!applyAttr(current, line)) rest.push(line);
+      for (const line of b.text.split('\n')) if (!applyAttr(current, line, stages)) rest.push(line);
       if (rest.join('').trim() || !b.images.length) lines.push(rest.join('\n'));
       current.images.push(...b.images);
     }

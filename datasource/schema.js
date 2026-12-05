@@ -107,9 +107,38 @@ export function tagOptions(settings) {
   };
 }
 
-/** 阶段是「停止跟进」的阶段（默认已成交 / 已流失）：不再跟进。settings 省略时用默认值。 */
+/**
+ * 合作阶段可以在设置里自定义（coopStages / coopEndStages / coopStopStages / coopRefusedStage / coopFirstStage），
+ * 没设置时用上面的默认值。返回：
+ * - stages：推进中的阶段（按顺序），endStages：结束状态，all：两者合起来（下拉框、话术的「适用阶段」用）；
+ * - stop：改成这些时停止自动跟进；refused：改成它等同已拒绝（状态「已拒绝」+ 黑名单），空 = 没有；
+ * - first：第一次发出开场白后自动填的阶段，空 = 不自动填。
+ * 改了阶段名不会改动表格里已有的值；不在选项里的值照样显示和保留。
+ */
+export function coopOptions(settings) {
+  const clean = (list, fallback) =>
+    Array.isArray(list) ? [...new Set(list.map((s) => String(s ?? '').trim()).filter(Boolean))] : [...fallback];
+  const stages = clean(settings?.coopStages, COOP_STAGES);
+  const endStages = clean(settings?.coopEndStages, COOP_END_STAGES).filter((s) => !stages.includes(s));
+  const all = [...stages, ...endStages];
+  const pick = (value, fallback) => (value === undefined ? fallback : String(value ?? '').trim());
+  const refused = pick(settings?.coopRefusedStage, COOP_REFUSED);
+  const first = pick(settings?.coopFirstStage, COOP_STAGES[0]);
+  return {
+    stages,
+    endStages,
+    all,
+    stop: clean(settings?.coopStopStages, COOP_STOP).filter((s) => all.includes(s)),
+    refused: all.includes(refused) ? refused : '',
+    first: all.includes(first) ? first : '',
+  };
+}
+
+/** 阶段是「停止跟进」的阶段（默认已成交 / 已流失），或合作阶段是停止跟进的阶段：不再跟进。settings 省略时用默认值。 */
 export function isFollowUpStopped(record, settings) {
-  if (COOP_STOP.includes(String(record?.合作阶段 ?? '').trim())) return true; // 已完成 / 不感兴趣 / 不符合要求
+  const coop = coopOptions(settings);
+  const c = String(record?.合作阶段 ?? '').trim();
+  if (c && (coop.stop.includes(c) || c === coop.refused)) return true; // 默认：已完成 / 不感兴趣 / 不符合要求
   return tagOptions(settings).stopStages.includes(normalizeStage(record?.阶段));
 }
 

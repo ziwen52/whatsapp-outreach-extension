@@ -86,7 +86,8 @@
     - 话术库在 `script_library` 键，读写只用 `shared/scripts.js`（`getLibrary` / `updateLibrary`，ID 用 `nextScriptId`，只增不减）。设置里的 `templates` / `followUpTemplates` / `replyRules` / `openers` 等**只用于迁移**，不要再读；第一次运行由后台 `ensureScriptLibrary` 迁移（保留原 ID，`greetingIndex` 换成 `greetingId`）。
     - 选话术一律用 `chooseOpener` / `followUpCandidates` + `chooseFollowUp` / `autoReplyRules`：按记录的「合作品牌」「合作阶段」筛选，用 `renderScript` 替换变量；用了品牌变量却没有品牌配置时返回 error，**不得发送缺字的消息**。任务带 `templateId`。
     - 图片在 IndexedDB（`shared/idb.js` / `shared/images.js`），话术和品牌只存图片 id；超过 1MB 压成 JPG、长边 ≤ 1600；删除后用 `deleteUnusedImages(usedImageIds(...))` 清理。**图片目前不随消息发送**（需要两种驱动都支持并核对 WPP 函数）。
-    - 合作阶段（`COOP_STAGES` / `COOP_END_STAGES`）的规则在 `datasource/index.js` 的 `updateRecord`：已完成 / 不符合要求停止跟进，不感兴趣 = 已拒绝 + 黑名单；`isFollowUpStopped` 也认这几个。第一次发出后空的合作阶段记为「已建联」。
+    - 合作阶段可自定义（设置 `coopStages` / `coopEndStages` / `coopStopStages` / `coopRefusedStage` / `coopFirstStage`），一律通过 `coopOptions(settings)` 读取，**不要写死阶段名**。规则在 `datasource/index.js` 的 `updateRecord`：停止跟进的阶段清空下次跟进时间、「待跟进」改「已建联·等待回复」；等同已拒绝的阶段 = 已拒绝 + 黑名单；`isFollowUpStopped(record, settings)` 也认这些。第一次发出后空的合作阶段记为 `first`。
+    - 示例话术在 `scripts/samples/creator-gifting.md`，AI 整理提示词在 `scripts/ai-prompt.js`。插件面向的是合规的达人寄样合作：不写要求评价、按评价付款、先买后退款、规避平台检测的功能或话术。
     - 收件地址只用 `shared/address.js`：AES-GCM 加密存在 IndexedDB（密钥不可导出），按手机号存；数据表只写「城市, 国家」。**完整地址不得写进数据表、飞书、CSV、日志**。
     - 文档导入在 `scripts/docimport.js`（.docx 用 vendor 的 mammoth，在扩展页面的 CSP 下运行，不联网）；.zip 读写用 `shared/zip.js`（浏览器自带的 CompressionStream，不加第三方库）。
 
@@ -153,7 +154,7 @@ data/         data.html, data.js, data.css（数据表页面）
 content/      selectors.js, content.js
 content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
 sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css, report.js（报表页）, contact.js（当前对话卡片）
-scripts/      scripts.html, scripts.js, scripts.css（话术管理页）, docimport.js（文档导入）, docx-template.js（生成话术模板）
+scripts/      scripts.html, scripts.js, scripts.css（话术管理页）, docimport.js（文档导入）, docx-template.js（生成话术模板）, ai-prompt.js（AI 整理提示词）, samples/（示例话术）
 options/      options.html, options.js
 shared/       phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）
 vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS、Mammoth）

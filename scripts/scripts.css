@@ -108,3 +108,8 @@ dialog .radio { display: block; margin: 6px 0; }
 
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1f2328; color: #fff; padding: 8px 16px; border-radius: 6px; z-index: 10; max-width: 80vw; white-space: pre-wrap; }
 .toast.error { background: var(--danger); }
+
+.ai-dialog { width: min(760px, 94vw); border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; }
+.ai-dialog .steps { margin: 6px 0 8px; padding-left: 20px; line-height: 1.7; font-size: 13px; }
+.ai-dialog textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--bg-soft); }
+.warn-box { background: #fdf1dc; border: 1px solid #e5b567; color: #7a4a00; border-radius: 8px; padding: 6px 10px; font-size: 13px; }
