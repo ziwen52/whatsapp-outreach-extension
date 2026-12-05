@@ -19,6 +19,16 @@ export const COLUMNS = Object.freeze([
   '上次发送时间', // 最近一轮发出的时间
   '下次跟进时间', // 到这个时间还没回复就发下一轮；空表示不再跟进
   '最后客户消息', // 客户最近一条消息（截断到 200 字），聊天内容不另外保存
+  // 达人合作（v0.10.0）
+  '合作品牌', // 品牌名，对应设置里的品牌配置（话术里的 {品牌名} 等按它替换）
+  'TK 账号',
+  '粉丝数', // 手填，可选
+  '合作阶段', // 见 COOP_STAGES / COOP_END_STAGES
+  '款式/颜色',
+  '收件地址', // 只写「城市, 国家」；完整地址加密存在本机（shared/address.js）
+  '物流单号',
+  '视频链接',
+  '视频审核结果',
   '备注',
 ]);
 
@@ -43,6 +53,15 @@ export const STATUS = Object.freeze({
   ENDED_NO_REPLY: '已结束-无回复', // 所有轮次都发完了仍没回复，不再联系
   REFUSED: '已拒绝', // 对方回复了拒绝类关键词，号码进入黑名单，永不再联系
 });
+
+/** 达人合作阶段（「合作阶段」列），依次推进；另有两个结束状态。 */
+export const COOP_STAGES = Object.freeze(['已建联', '有意向', '已确认', '待寄样', '已寄样', '已收货', '视频已发布', '已完成']);
+export const COOP_END_STAGES = Object.freeze(['不感兴趣', '不符合要求']);
+/** 合作阶段改成这些时停止自动跟进（「不感兴趣」另外等同已拒绝：进黑名单）。 */
+export const COOP_STOP = Object.freeze(['已完成', '不感兴趣', '不符合要求']);
+export const COOP_REFUSED = '不感兴趣';
+/** 视频审核结果的常用选项（也可以写别的）。 */
+export const VIDEO_REVIEW_OPTIONS = Object.freeze(['通过', '需修改', '不通过']);
 
 /** 客户意向（「意向」列）。空也算「未判断」。 */
 export const INTENT_UNKNOWN = '未判断';
@@ -90,6 +109,7 @@ export function tagOptions(settings) {
 
 /** 阶段是「停止跟进」的阶段（默认已成交 / 已流失）：不再跟进。settings 省略时用默认值。 */
 export function isFollowUpStopped(record, settings) {
+  if (COOP_STOP.includes(String(record?.合作阶段 ?? '').trim())) return true; // 已完成 / 不感兴趣 / 不符合要求
   return tagOptions(settings).stopStages.includes(normalizeStage(record?.阶段));
 }
 

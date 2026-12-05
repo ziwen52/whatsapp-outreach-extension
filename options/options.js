@@ -1,14 +1,14 @@
-// 设置页：数据源、发送驱动、开场白模板、默认称呼、自动回复话术库、发送节奏。
+// 设置页：数据源、发送驱动、品牌、默认称呼、自动回复、自动跟进、意向与阶段、日志、发送节奏。
+// 开场白、跟进话术和自动回复话术在「话术管理」页（scripts/）。
 import { DATA_SOURCE_OPTIONS, tagOptions, INTENT_UNKNOWN } from '../datasource/index.js';
 import * as feishu from '../datasource/feishu-sheet.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
-import { splitTemplates, templateLibrary, libraryToSettings, enabledItems, ROW_TEMPLATE_ID } from '../shared/template.js';
-import { listEvents, templateStats, describeStat, dayKey } from '../shared/events.js';
+import { getLibrary, PURPOSE, MAX_BRAND_IMAGES, normalizeBrand, usedImageIds } from '../shared/scripts.js';
+import { saveImage, getImage, deleteUnusedImages } from '../shared/images.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
 
 const log = createLogger('设置');
 installGlobalErrorHandlers('设置');
-import { parseRulesText, newRuleId, splitKeywords } from '../shared/replies.js';
 import { getBlacklist, setBlacklistPhones } from '../shared/blacklist.js';
 import { totalRounds, UNIT_LABEL } from '../shared/followup.js';
 import { normalizePhone } from '../shared/phone.js';
@@ -129,16 +129,12 @@ function buildRoundRows(settings) {
     for (const [k, label] of Object.entries(UNIT_LABEL)) unit.append(new Option(k === 'minute' ? `${label}（测试用）` : label, k));
     unit.value = w.unit in UNIT_LABEL ? w.unit : 'hour';
     wait.append(`第 ${round - 1} 轮发出后等待`, value, unit);
-    const list = document.createElement('div');
-    list.className = 'tpl-list round-templates';
-    const add = document.createElement('button');
-    add.type = 'button';
-    add.className = 'add-tpl';
-    add.textContent = `+ 添加一条第 ${round} 轮话术`;
-    const placeholder = `第 ${round} 轮的跟进话术，支持 {客户名} 等变量；多条随机选一条`;
-    add.addEventListener('click', () => addTemplateItem(list, null, placeholder, true));
-    fillTemplateList(list, library.groups[round - 2] || [], placeholder, round);
-    div.append(h, wait, list, add);
+    // 这一轮的话术在「话术管理」里（用途选第 N 轮跟进）
+    const count = scriptLib.items.filter((s) => s.purpose === PURPOSE.FOLLOWUP && s.round === round && s.enabled).length;
+    const info = document.createElement('div');
+    info.className = count ? 'hint' : 'hint warn-text';
+    info.textContent = count ? `话术：${count} 条启用中（在「话术管理」里编辑）` : '还没有启用的话术：请在「话术管理」里新建，用途选「第 ' + round + ' 轮跟进」';
+    div.append(h, wait, info);
     box.append(div);
   }
   updateRoundVisibility();
@@ -153,22 +149,18 @@ function updateRoundVisibility() {
 function readFollowUp() {
   const rounds = Number($('followUpRounds').value);
   const waits = [];
-  const groups = [];
   for (const div of $('followUpRounds2').children) {
     const round = Number(div.dataset.round);
     const value = Number(div.querySelector('.wait-value').value);
     const unit = div.querySelector('.wait-unit').value;
-    const items = readTemplateList(div.querySelector('.round-templates'));
     if (round <= rounds) {
       if (!(value > 0)) return { error: `第 ${round - 1}→${round} 轮的等待时间要大于 0。` };
-      if (!items.length) return { error: `第 ${round} 轮的跟进话术还没有填写。` };
-      if (!items.some((it) => !it.disabled)) return { error: `第 ${round} 轮的跟进话术全部停用了，至少要启用一条。` };
+      const enabled = scriptLib.items.some((s) => s.purpose === PURPOSE.FOLLOWUP && s.round === round && s.enabled);
+      if (!enabled) return { error: `第 ${round} 轮还没有启用的跟进话术：请先在「话术管理」里新建（用途选第 ${round} 轮跟进），或把总轮数改小。` };
     }
     waits.push({ value: value > 0 ? value : 72, unit });
-    groups.push(items);
   }
   return {
-    groups,
     values: {
       followUpRounds: rounds,
       followUpWaits: waits,
@@ -180,277 +172,147 @@ function readFollowUp() {
 
 $('followUpRounds').addEventListener('change', updateRoundVisibility);
 
-// ---------- 话术库 ----------
-
-const rulesBody = $('rulesBody');
-
-function addRuleRow(rule) {
-  const tr = document.createElement('tr');
-  tr.dataset.id = rule.id || newRuleId();
-  const tdOn = document.createElement('td');
-  const on = document.createElement('input');
-  on.type = 'checkbox';
-  on.className = 'rule-enabled';
-  on.checked = rule.enabled !== false;
-  tdOn.append(on);
-  const tdKw = document.createElement('td');
-  const kw = document.createElement('input');
-  kw.type = 'text';
-  kw.className = 'rule-keywords';
-  kw.placeholder = '价格, price';
-  kw.value = rule.keywords || '';
-  tdKw.append(kw);
-  const tdReply = document.createElement('td');
-  const reply = document.createElement('textarea');
-  reply.className = 'rule-reply';
-  reply.placeholder = '回复内容';
-  reply.value = rule.reply || '';
-  tdReply.append(reply);
-  const tdDel = document.createElement('td');
-  const del = document.createElement('button');
-  del.type = 'button';
-  del.className = 'remove';
-  del.textContent = '删除';
-  del.addEventListener('click', () => {
-    tr.remove();
-    updateRulesEmpty();
-  });
-  tdDel.append(del);
-  tr.append(tdOn, tdKw, tdReply, tdDel);
-  rulesBody.append(tr);
-  updateRulesEmpty();
-  return tr;
-}
-
-function updateRulesEmpty() {
-  $('rulesEmpty').hidden = rulesBody.children.length > 0;
-}
-
-/** 读取话术库；关键词和回复都为空的行忽略，只填了一半的报错。 */
-function readRules() {
-  const rules = [];
-  for (const tr of rulesBody.querySelectorAll('tr')) {
-    const keywords = tr.querySelector('.rule-keywords').value.trim();
-    const reply = tr.querySelector('.rule-reply').value.trim();
-    if (!keywords && !reply) continue;
-    if (!splitKeywords(keywords).length || !reply) return { error: '话术库里有规则缺少关键词或回复内容。' };
-    rules.push({ id: tr.dataset.id, keywords, reply, enabled: tr.querySelector('.rule-enabled').checked });
-  }
-  return { rules };
-}
-
-$('btnAddRule').addEventListener('click', () => addRuleRow({ enabled: true }).querySelector('.rule-keywords').focus());
-$('btnImport').addEventListener('click', () => {
-  const { rules, errors } = parseRulesText($('importText').value);
-  rules.forEach(addRuleRow);
-  $('importMsg').textContent = `已导入 ${rules.length} 条，记得点「保存」。${errors.length ? ` ${errors.join('；')}` : ''}`;
-  if (rules.length) $('importText').value = '';
-});
-
 const NUMBER_FIELDS = ['intervalMinSec', 'intervalMaxSec', 'batchSize', 'batchRestMinMin', 'batchRestMaxMin', 'dailyLimit', 'sessionLimit'];
 const TIME_FIELDS = ['windowStart', 'windowEnd'];
 
-function updateCount() {
-  const items = readTemplateList($('openerList'), { dryRun: true });
-  const off = items.filter((it) => it.disabled).length;
-  $('templateCount').textContent = items.length
-    ? `当前有 ${items.length - off} 条开场白${off ? `（另有 ${off} 条已停用）` : ''}。`
-    : '还没有填写开场白。';
+// ---------- 品牌 ----------
+
+let scriptLib = { items: [] }; // 话术库（显示每轮跟进话术的数量、校验用）
+const brandImages = new WeakMap(); // 品牌那一块 → [{ id } 已保存的 | { blob } 新加的]
+
+function brandField(label, cls, value, { textarea = false, placeholder = '' } = {}) {
+  const wrap = document.createElement('label');
+  wrap.className = 'brand-field'; // 类名只给输入框（readBrands 按类名找输入框）
+  const input = document.createElement(textarea ? 'textarea' : 'input');
+  if (!textarea) input.type = 'text';
+  input.className = cls;
+  input.value = value || '';
+  input.placeholder = placeholder;
+  if (textarea) input.rows = 3;
+  wrap.append(label, input);
+  return wrap;
 }
 
-// ---------- 话术列表（每条有固定编号） ----------
+async function renderBrandImages(box) {
+  const list = brandImages.get(box) || [];
+  const thumbs = box.querySelector('.brand-thumbs');
+  thumbs.replaceChildren();
+  for (const [i, img] of list.entries()) {
+    const wrap = document.createElement('div');
+    wrap.className = 'brand-thumb';
+    const el = document.createElement('img');
+    if (img.blob) el.src = img.url || (img.url = URL.createObjectURL(img.blob));
+    else getImage(img.id).then((rec) => rec && (el.src = URL.createObjectURL(rec.blob)));
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'remove';
+    del.textContent = '×';
+    del.title = '移除这张';
+    del.addEventListener('click', () => {
+      list.splice(i, 1);
+      renderBrandImages(box);
+    });
+    wrap.append(el, del);
+    thumbs.append(wrap);
+  }
+  box.querySelector('.brand-add-image').disabled = list.length >= MAX_BRAND_IMAGES;
+}
 
-let library = { openers: [], groups: [], seq: 1 };
-let orderSeq = 0; // 原来的顺序（按回复率排序只是显示，保存时按原顺序）
-
-function addTemplateItem(list, item, placeholder, focus = false) {
-  const id = item?.id || `T${library.seq++}`; // 新条目用新编号；删除的编号不再使用
-  list.querySelector('.tpl-empty')?.remove();
-  const row = document.createElement('div');
-  row.className = 'tpl-item';
-  row.dataset.id = id;
-  row.dataset.order = String(orderSeq++);
-  const label = document.createElement('span');
-  label.className = 'tpl-id';
-  label.textContent = id;
-  const body = document.createElement('div');
-  body.className = 'tpl-body';
-  const text = document.createElement('textarea');
-  text.spellcheck = false;
-  text.placeholder = placeholder;
-  text.value = item?.text || '';
-  text.addEventListener('input', updateCount);
-  const stats = document.createElement('div');
-  stats.className = 'tpl-stats';
-  body.append(text, stats);
-  const actions = document.createElement('div');
-  actions.className = 'tpl-actions';
-  const offLabel = document.createElement('label');
-  offLabel.className = 'tpl-off';
-  offLabel.title = '停用后不会再被随机选中，统计保留';
-  const off = document.createElement('input');
-  off.type = 'checkbox';
-  off.className = 'tpl-disabled';
-  off.checked = Boolean(item?.disabled);
-  off.addEventListener('change', () => {
-    row.classList.toggle('disabled', off.checked);
-    updateCount();
-  });
-  offLabel.append(off, ' 停用');
+function addBrandRow(brand) {
+  const b = normalizeBrand(brand || {});
+  const box = document.createElement('div');
+  box.className = 'brand';
+  box.dataset.id = b.id;
+  brandImages.set(box, b.images.map((id) => ({ id })));
+  const head = document.createElement('div');
+  head.className = 'brand-head';
   const del = document.createElement('button');
   del.type = 'button';
   del.className = 'remove';
-  del.textContent = '删除';
-  del.title = `删除 ${id}（编号不再使用；只想不再发送的话，用「停用」可以保留统计显示）`;
+  del.textContent = '删除品牌';
   del.addEventListener('click', () => {
-    row.remove();
-    updateCount();
+    if (confirm(`删除品牌「${box.querySelector('.b-name').value || '未命名'}」？保存后生效。`)) box.remove();
   });
-  actions.append(offLabel, del);
-  row.classList.toggle('disabled', off.checked);
-  row.append(label, body, actions);
-  list.append(row);
-  renderRowStats(row);
-  if (focus) text.focus();
-  updateCount();
+  head.append(brandField('名称', 'b-name', b.name, { placeholder: '例如：THE FOX' }), brandField('官方 TikTok 账号', 'b-account', b.account, { placeholder: '@thefoxhair' }), del);
+  const imgs = document.createElement('div');
+  imgs.className = 'brand-images';
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'secondary brand-add-image';
+  add.textContent = '上传示意图';
+  const file = document.createElement('input');
+  file.type = 'file';
+  file.accept = 'image/*';
+  file.multiple = true;
+  file.hidden = true;
+  add.addEventListener('click', () => file.click());
+  file.addEventListener('change', () => {
+    const list = brandImages.get(box);
+    const room = MAX_BRAND_IMAGES - list.length;
+    const files = [...file.files].filter((f) => f.type.startsWith('image/'));
+    for (const f of files.slice(0, Math.max(0, room))) list.push({ blob: f });
+    if (files.length > room) alert(`每个品牌最多 ${MAX_BRAND_IMAGES} 张示意图，多出的没有加入。`);
+    file.value = '';
+    renderBrandImages(box);
+  });
+  const thumbs = document.createElement('div');
+  thumbs.className = 'brand-thumbs';
+  imgs.append(Object.assign(document.createElement('span'), { className: 'hint', textContent: `视频要求示意图（0~${MAX_BRAND_IMAGES} 张）` }), thumbs, add, file);
+  box.append(
+    head,
+    brandField('默认标签', 'b-tags', b.tags, { placeholder: '#thefoxhair #wiginstall' }),
+    brandField('视频要求说明', 'b-video', b.videoReq, { textarea: true, placeholder: '例如：开箱 + 试戴，30 秒以上，带上品牌标签并 @ 我们的账号' }),
+    imgs,
+    brandField('亚马逊店铺或产品链接（可选）', 'b-link', b.link, { placeholder: 'https://www.amazon.com/…' }),
+  );
+  $('brandList').append(box);
+  renderBrandImages(box);
+  return box;
 }
 
-/** round：这组话术是第几轮的（开场白是 1）。 */
-function fillTemplateList(list, items, placeholder, round) {
-  list.dataset.round = String(round);
-  list.replaceChildren();
-  for (const item of items) addTemplateItem(list, item, placeholder);
-  if (!items.length) {
-    const empty = document.createElement('div');
-    empty.className = 'tpl-empty';
-    empty.textContent = '还没有话术。';
-    list.append(empty);
+/** 读出品牌（新加的图片先存进 IndexedDB）。返回 { brands } 或 { error }。 */
+async function readBrands() {
+  const boxes = [...$('brandList').querySelectorAll('.brand')];
+  const names = new Set();
+  for (const box of boxes) {
+    const name = box.querySelector('.b-name').value.trim();
+    if (!name) return { error: '品牌名称不能为空（不要的品牌请删除）。' };
+    if (names.has(name.toLowerCase())) return { error: `品牌名称「${name}」重复了。` };
+    names.add(name.toLowerCase());
   }
-  sortList(list);
-}
-
-/**
- * 按原顺序读出 [{ id, text, disabled }]（空的忽略）。某条里写了单独一行 ---：第一段保留原编号，其余各分配新编号（停用状态相同）。
- * dryRun 时只计数，不分配编号。
- */
-function readTemplateList(list, { dryRun = false } = {}) {
-  const out = [];
-  const rows = [...list.querySelectorAll('.tpl-item')].sort((a, b) => Number(a.dataset.order) - Number(b.dataset.order));
-  for (const row of rows) {
-    const parts = splitTemplates(row.querySelector('textarea').value);
-    const disabled = row.querySelector('.tpl-disabled').checked;
-    parts.forEach((text, i) =>
-      out.push({ id: i === 0 ? row.dataset.id : dryRun ? '' : `T${library.seq++}`, text, ...(disabled ? { disabled: true } : {}) }),
+  const brands = [];
+  for (const box of boxes) {
+    const ids = [];
+    for (const img of brandImages.get(box) || []) {
+      if (img.id) ids.push(img.id);
+      else {
+        const saved = await saveImage(img.blob, { name: img.blob.name || '' });
+        img.id = saved.id;
+        ids.push(saved.id);
+      }
+    }
+    brands.push(
+      normalizeBrand({
+        id: box.dataset.id,
+        name: box.querySelector('.b-name').value,
+        account: box.querySelector('.b-account').value,
+        tags: box.querySelector('.b-tags').value,
+        videoReq: box.querySelector('.b-video').value,
+        link: box.querySelector('.b-link').value,
+        images: ids,
+      }),
     );
   }
-  return out;
+  return { brands };
 }
 
-// ---------- 话术效果统计 ----------
-
-let stats = new Map(); // `${话术ID}|${轮次}` → 统计（shared/events.js 的 templateStats）
-
-const ROUND_NAME = (round) => (round === 1 ? '第 1 轮开场白' : `第 ${round} 轮跟进`);
-
-/** 一行统计文字（含「样本太少」提示）。 */
-function statLine(round, s) {
-  const line = document.createElement('div');
-  const d = describeStat(s);
-  if (!d.sends) {
-    line.className = 'muted';
-    line.textContent = `${ROUND_NAME(round)}：还没有发送记录`;
-    return line;
-  }
-  line.textContent = `${ROUND_NAME(round)}：发送 ${d.sends} 次 · 回复 ${d.replies} 次 · 回复率 ${d.rate}`;
-  if (d.fewSamples) {
-    const few = document.createElement('span');
-    few.className = 'few';
-    few.textContent = '样本太少，仅供参考';
-    line.append(' ', few);
-  }
-  line.append(` · 平均回复用时 ${d.avg}`);
-  return line;
-}
-
-/** 这条话术的统计：本组所在的轮次在前，其他轮次（本轮话术用完时借用）在后。 */
-function renderRowStats(row) {
-  const box = row.querySelector('.tpl-stats');
-  if (!box) return;
-  const home = Number(row.closest('.tpl-list')?.dataset.round) || 1;
-  const others = [...stats.values()].filter((s) => s.templateId === row.dataset.id && s.round !== home).sort((a, b) => a.round - b.round);
-  box.replaceChildren(statLine(home, stats.get(`${row.dataset.id}|${home}`)), ...others.map((s) => statLine(s.round, s)));
-}
-
-/** 本组所在轮次的回复率（没发过的排最后）。 */
-function rowRate(row) {
-  const home = Number(row.closest('.tpl-list')?.dataset.round) || 1;
-  return describeStat(stats.get(`${row.dataset.id}|${home}`)).rateValue;
-}
-
-function sortList(list) {
-  const byRate = $('statsSort').value === 'rate';
-  const rows = [...list.querySelectorAll('.tpl-item')];
-  rows.sort((a, b) => (byRate ? rowRate(b) - rowRate(a) : 0) || Number(a.dataset.order) - Number(b.dataset.order));
-  list.append(...rows);
-}
-
-/** 没有出现在话术列表里的统计：记录自带的话术、已删除的话术、对不上的。 */
-function renderOtherStats() {
-  const known = new Set([...document.querySelectorAll('.tpl-item')].map((r) => r.dataset.id));
-  const rest = [...stats.values()].filter((s) => !known.has(s.templateId)).sort((a, b) => a.round - b.round || a.templateId.localeCompare(b.templateId));
-  const box = $('otherStats');
-  box.replaceChildren();
-  box.hidden = !rest.length;
-  if (!rest.length) return;
-  const h = document.createElement('div');
-  h.className = 'hint';
-  h.textContent = '其他话术（不在上面的列表里）：';
-  box.append(h);
-  for (const s of rest) {
-    const name = s.templateId === ROW_TEMPLATE_ID ? '数据表「话术模板」列' : s.templateId === '?' ? '对不上编号（发送后话术被改过）' : `${s.templateId}（已删除）`;
-    const line = statLine(s.round, s);
-    line.prepend(`${name} · `);
-    box.append(line);
-  }
-}
-
-async function loadStats() {
-  const range = document.querySelector('input[name="statsRange"]:checked')?.value || 'all';
-  const to = dayKey();
-  let from = '0000-01-01';
-  if (range === '30') {
-    const d = new Date();
-    d.setDate(d.getDate() - 29);
-    from = dayKey(d.getTime());
-  }
-  stats = templateStats(await listEvents(from, to));
-  refreshStatsView();
-}
-
-function refreshStatsView() {
-  for (const row of document.querySelectorAll('.tpl-item')) renderRowStats(row);
-  for (const list of document.querySelectorAll('.tpl-list')) sortList(list);
-  renderOtherStats();
-}
-
-for (const r of document.querySelectorAll('input[name="statsRange"]')) r.addEventListener('change', () => loadStats().catch((err) => log.error('读取话术统计失败', err)));
-$('statsSort').addEventListener('change', refreshStatsView);
-
-/**
- * 侧边栏选定的打招呼语是按「启用的开场白」的序号存的：保存后按编号换算成新序号。
- * 选定的那条被停用或删除了 → 改回「每次随机」。
- */
-function remapGreeting(before, openers) {
-  const index = Number(before.greetingIndex);
-  if (!(Number.isInteger(index) && index >= 0)) return -1;
-  const id = enabledItems(templateLibrary(before).openers)[index]?.id;
-  const next = enabledItems(openers).findIndex((it) => it.id === id);
-  return id && next >= 0 ? next : -1;
-}
-
-$('btnAddOpener').addEventListener('click', () =>
-  addTemplateItem($('openerList'), null, 'Hi {客户名}, this is ... from ...', true),
-);
+$('btnAddBrand').addEventListener('click', () => addBrandRow({}).querySelector('.b-name').focus());
+$('btnOpenScripts').addEventListener('click', async () => {
+  const url = chrome.runtime.getURL('scripts/scripts.html');
+  const [tab] = await chrome.tabs.query({ url });
+  if (tab) await chrome.tabs.update(tab.id, { active: true });
+  else await chrome.tabs.create({ url });
+});
 
 // ---------- 意向与阶段 ----------
 
@@ -556,13 +418,12 @@ async function init() {
     container.append(label);
   }
   $('defaultCountryCode').value = settings.defaultCountryCode ?? '';
-  library = templateLibrary(settings);
-  fillTemplateList($('openerList'), library.openers, 'Hi {客户名}, this is ... from ...', 1);
+  scriptLib = await getLibrary(settings);
+  for (const b of settings.brands || []) addBrandRow(b);
   $('eventRetentionDays').value = settings.eventRetentionDays;
   fillTagSettings(settings);
   $('followUpRounds').value = String(totalRounds(settings));
   buildRoundRows(settings);
-  loadStats().catch((err) => log.error('读取话术统计失败', err));
   for (const r of document.querySelectorAll('input[name="followUpPriority"]')) r.checked = r.value === (settings.followUpPriority || 'followup');
   $('refusalKeywords').value = settings.refusalKeywords || '';
   const black = Object.keys(await getBlacklist());
@@ -576,20 +437,19 @@ async function init() {
   for (const radio of document.querySelectorAll('input[name="sendDriver"]')) radio.checked = radio.value === settings.sendDriver;
   defaultNameEl.value = settings.defaultName;
   for (const key of [...NUMBER_FIELDS, ...TIME_FIELDS]) $(key).value = settings[key];
-  (settings.replyRules || []).forEach(addRuleRow);
-  updateRulesEmpty();
+  const autoCount = scriptLib.items.filter((s) => s.purpose === PURPOSE.AUTOREPLY && s.enabled).length;
+  $('autoReplyScriptsInfo').textContent = `自动回复话术：${autoCount} 条启用中（在「话术管理」里编辑，用途选「自动回复」）。`;
   $('fallbackReplyEnabled').checked = Boolean(settings.fallbackReplyEnabled);
   $('fallbackReplyText').value = settings.fallbackReplyText || '';
   $('autoReplyHourlyLimit').value = settings.autoReplyHourlyLimit;
   $('autoReplyOnlyKnown').checked = Boolean(settings.autoReplyOnlyKnown);
-  updateCount();
 }
 
 
 $('btnSave').addEventListener('click', async () => {
   const checked = container.querySelector('input[name="dataSource"]:checked');
   const pacing = readPacing();
-  const rules = readRules();
+  scriptLib = await getLibrary(await getSettings()); // 话术管理页可能刚改过
   const hourly = Math.floor(Number($('autoReplyHourlyLimit').value));
   const fallbackOn = $('fallbackReplyEnabled').checked;
   const followUp = readFollowUp();
@@ -607,28 +467,25 @@ $('btnSave').addEventListener('click', async () => {
     }
   }
   const retention = Math.floor(Number($('eventRetentionDays').value));
-  const openers = readTemplateList($('openerList'));
   const tagSettings = readTagSettings();
+  const brands = await readBrands();
   const error =
+    brands.error ||
     followUp.error ||
     tagSettings.error ||
-    (openers.length && !openers.some((it) => !it.disabled) ? '开场白全部停用了，至少要启用一条。' : '') ||
     (!(retention >= 7 && retention <= 3650) ? '日志保留天数要在 7~3650 之间。' : '') ||
     feishuError ||
     pacing.error ||
-    rules.error ||
     (!(hourly >= 1) ? '每小时自动回复上限至少为 1。' : '') ||
     (fallbackOn && !$('fallbackReplyText').value.trim() ? '开启兜底话术时请填写内容。' : '');
   $('pacingError').hidden = !error;
   $('pacingError').textContent = error || '';
   if (error) return;
   const driver = document.querySelector('input[name="sendDriver"]:checked');
-  const before = await getSettings();
   const saved = await saveSettings({
     ...(checked ? { dataSource: checked.value } : {}),
     ...(driver ? { sendDriver: driver.value } : {}),
-    ...libraryToSettings({ openers, groups: followUp.groups, seq: library.seq }),
-    greetingIndex: remapGreeting(before, openers),
+    brands: brands.brands,
     eventRetentionDays: retention,
     ...tagSettings.values,
     defaultName: defaultNameEl.value.trim(),
@@ -636,18 +493,15 @@ $('btnSave').addEventListener('click', async () => {
     ...feishuForm(),
     defaultCountryCode: $('defaultCountryCode').value.replace(/\D/g, ''),
     ...followUp.values,
-    replyRules: rules.rules,
     fallbackReplyEnabled: fallbackOn,
     fallbackReplyText: $('fallbackReplyText').value.trim(),
     autoReplyHourlyLimit: hourly,
     autoReplyOnlyKnown: $('autoReplyOnlyKnown').checked,
   });
-  // 重新显示话术列表（拆分出来的新条目显示编号）
-  library = templateLibrary(saved);
-  fillTemplateList($('openerList'), library.openers, 'Hi {客户名}, this is ... from ...', 1);
   buildRoundRows(saved);
-  refreshStatsView();
-  log.step('保存设置', { result: `数据源 ${checked?.value || '-'}，驱动 ${driver?.value || '-'}，话术 ${rules.rules.length} 条` });
+  // 删掉的品牌或示意图：不再被任何话术、品牌用到的图片一并删除
+  await deleteUnusedImages(usedImageIds(scriptLib, saved)).catch((err) => log.warn('清理图片失败', err.message));
+  log.step('保存设置', { result: `数据源 ${checked?.value || '-'}，驱动 ${driver?.value || '-'}，品牌 ${brands.brands.length} 个` });
   // 每行（或逗号分隔）一个号码，按号码规则清洗（含默认国家区号）；不合格的行忽略
   const cc = $('defaultCountryCode').value.replace(/\D/g, '');
   const phones = $('blacklistText')

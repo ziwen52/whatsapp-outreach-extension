@@ -6,7 +6,8 @@ import { ALARM_NEXT, ALARM_WATCHDOG } from './scheduler.js';
 import { injectWajs } from './injector.js';
 import * as autoreply from './autoreply.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
-import { KEYS, update, getSettings, DEFAULT_SETTINGS } from '../shared/storage.js';
+import { KEYS, update, getSettings, saveSettings, DEFAULT_SETTINGS } from '../shared/storage.js';
+import { ensureScriptLibrary } from '../shared/scripts.js';
 import { templateLibrary, libraryToSettings } from '../shared/template.js';
 import { pruneBySettings } from '../shared/events.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -41,7 +42,11 @@ async function ensureTemplateIds() {
   });
   if (changed) log.info('已为现有的开场白和跟进话术分配话术 ID');
 }
-ensureTemplateIds().catch((err) => log.error('分配话术 ID 失败', err));
+// 先给旧话术分配 ID，再迁移成话术库（v0.10.0：开场白、跟进话术、自动回复规则都进话术库，保留原 ID）
+ensureTemplateIds()
+  .then(() => ensureScriptLibrary(getSettings, saveSettings))
+  .then((migrated) => migrated && log.info('已把开场白、跟进话术和自动回复规则迁移到话术库（ID 不变）'))
+  .catch((err) => log.error('迁移话术库失败', err));
 
 chrome.runtime.onInstalled.addListener((details) => {
   log.info('扩展已安装或更新：', details.reason);

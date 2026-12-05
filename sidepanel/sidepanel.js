@@ -4,7 +4,7 @@ import * as ds from '../datasource/index.js';
 import { STATUS, isFollowUpStopped } from '../datasource/index.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { KEYS, onKeyChanged, getSettings, saveSettings } from '../shared/storage.js';
-import { templateLibrary, enabledItems } from '../shared/template.js';
+import { getLibrary, PURPOSE } from '../shared/scripts.js';
 import { parseDateTime, sentRounds, totalRounds } from '../shared/followup.js';
 import { createLogger, installGlobalErrorHandlers, getLogs, formatLogs, clearLogs, getAlert, clearAlert, formatTime } from '../shared/logger.js';
 
@@ -36,6 +36,7 @@ const WAIT_TEXT = {
 let lastState = null;
 let lastSettings = null;
 let lastAutoReply = null;
+let lastLibrary = null; // 话术库
 
 async function call(type) {
   const res = await withTimeout(chrome.runtime.sendMessage({ type }), 120_000, '后台 2 分钟没有响应');
@@ -48,31 +49,33 @@ async function call(type) {
 /** 打招呼语选择：随机或指定某一条。 */
 function renderGreeting(s) {
   const sel = $('greetingSelect');
-  const items = enabledItems(templateLibrary(s).openers); // 只有启用的，和 s.templates 拆分出来的顺序一致
+  // 话术库里启用的开场白（适用品牌 / 阶段在发送时再按每位达人筛选）
+  const items = (lastLibrary?.items || []).filter((it) => it.purpose === PURPOSE.OPENER && it.enabled && it.text);
   const list = items.map((it) => it.text);
   sel.replaceChildren();
   if (!list.length) {
-    sel.append(new Option('（还没有打招呼语，请在设置里填写）', '-1'));
+    sel.append(new Option('（还没有开场白，请在「话术管理」里添加）', ''));
     sel.disabled = true;
     $('greetingPreview').textContent = '';
     return;
   }
   sel.disabled = false;
-  sel.append(new Option(`每次随机（共 ${list.length} 条）`, '-1'));
-  list.forEach((t, i) => {
-    const oneLine = t.replace(/\s+/g, ' ');
-    sel.append(new Option(`${items[i].id}：${oneLine.length > 24 ? `${oneLine.slice(0, 24)}…` : oneLine}`, String(i)));
+  sel.append(new Option(`每次随机（共 ${list.length} 条）`, ''));
+  items.forEach((it) => {
+    const oneLine = (it.name || it.text).replace(/\s+/g, ' ');
+    sel.append(new Option(`${it.id}：${oneLine.length > 24 ? `${oneLine.slice(0, 24)}…` : oneLine}`, it.id));
   });
-  const index = Number(s.greetingIndex);
-  const valid = Number.isInteger(index) && index >= 0 && index < list.length;
-  sel.value = valid ? String(index) : '-1';
+  const index = items.findIndex((it) => it.id === s.greetingId);
+  const valid = index >= 0;
+  sel.value = valid ? items[index].id : '';
   $('greetingPreview').textContent = valid
-    ? `${list[index]}\n（数据表里「话术模板」列有内容的记录，仍用它自己的模板）`
+    ? `${list[index]}\n（不适用于某位达人的品牌或阶段时改为随机；「话术模板」列有内容的记录仍用它自己的模板）`
     : '每条随机选一条发送（「话术模板」列有内容的记录用它自己的模板）。';
 }
 
 async function refreshSettings() {
   const s = await getSettings();
+  lastLibrary = await getLibrary(s);
   const first = !lastSettings;
   lastSettings = s;
   if (first) refreshCount();
@@ -261,7 +264,7 @@ function renderAutoReply() {
   $('autoReplySwitch').checked = on && !blocked;
   $('autoReplySwitch').disabled = blocked;
   $('autoReplyState').textContent = blocked ? '已停止（账号异常）' : on ? '已开启' : '已关闭';
-  const rules = (s.replyRules || []).filter((r) => r.enabled).length;
+  const rules = (lastLibrary?.items || []).filter((r) => r.purpose === PURPOSE.AUTOREPLY && r.enabled).length;
   const hourCount = ar?.sentLog?.filter((t) => t > Date.now() - 3600_000).length ?? 0;
   const pending = ar?.pending?.length ?? 0;
   $('autoReplyInfo').textContent =
@@ -293,9 +296,9 @@ async function refreshAutoReply() {
 
 $('autoReplySwitch').addEventListener('change', async (e) => {
   const enabled = e.target.checked;
-  if (enabled && !(lastSettings?.replyRules || []).some((r) => r.enabled) && !lastSettings?.fallbackReplyEnabled) {
+  if (enabled && !(lastLibrary?.items || []).some((r) => r.purpose === PURPOSE.AUTOREPLY && r.enabled) && !lastSettings?.fallbackReplyEnabled) {
     e.target.checked = false;
-    $('autoReplyInfo').textContent = '话术库还是空的，请先在设置里添加话术规则。';
+    $('autoReplyInfo').textContent = '还没有启用的自动回复话术，请先在「话术管理」里添加（用途选「自动回复」）。';
     return;
   }
   try {
@@ -311,8 +314,13 @@ $('autoReplySwitch').addEventListener('change', async (e) => {
 // ---------- 其他 ----------
 
 /** 打开数据表；已经打开过就切换到那个标签页，避免开很多个。 */
-async function openDataPage() {
-  const url = chrome.runtime.getURL('data/data.html');
+function openDataPage() {
+  return openPage('data/data.html');
+}
+
+/** 打开插件的某个页面；已经打开的切过去。 */
+async function openPage(path) {
+  const url = chrome.runtime.getURL(path);
   const [tab] = await chrome.tabs.query({ url });
   if (tab) {
     await chrome.tabs.update(tab.id, { active: true });
@@ -434,8 +442,8 @@ $('followUpSwitch').addEventListener('change', async (e) => {
   await refreshCount();
 });
 $('greetingSelect').addEventListener('change', async (e) => {
-  await saveSettings({ greetingIndex: Number(e.target.value) });
-  log.step('选择打招呼语', { result: e.target.value === '-1' ? '每次随机' : `第 ${Number(e.target.value) + 1} 条` });
+  await saveSettings({ greetingId: e.target.value });
+  log.step('选择打招呼语', { result: e.target.value || '每次随机' });
 });
 $('autoConfirm').addEventListener('change', (e) => ($('autoOk').disabled = !e.target.checked));
 $('autoCancel').addEventListener('click', () => $('autoDialog').close());
@@ -453,6 +461,7 @@ $('btnClearBlock').addEventListener('click', () => {
 });
 $('btnDismissNotice').addEventListener('click', () => runAction('run:dismissNotice', $('btnDismissNotice')));
 $('btnOpenData').addEventListener('click', () => openDataPage().catch((err) => log.error('打开数据表失败', err)));
+$('btnOpenScripts').addEventListener('click', () => openPage('scripts/scripts.html').catch((err) => log.error('打开话术管理失败', err)));
 $('btnOptions').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('btnCheck').addEventListener('click', () =>
   checkPage().catch((err) => {
@@ -474,6 +483,7 @@ $('btnClearLogs').addEventListener('click', async () => {
 ds.onChange(refreshCount);
 onKeyChanged(KEYS.RUN_STATE, refreshState);
 onKeyChanged(KEYS.SETTINGS, refreshSettings);
+onKeyChanged(KEYS.SCRIPTS, refreshSettings);
 onKeyChanged(KEYS.AUTOREPLY_STATE, refreshAutoReply);
 onKeyChanged(KEYS.ALERT, refreshAlert);
 refreshAlert();

@@ -1,7 +1,8 @@
 // 数据表页面：导入（粘贴 / CSV）、导出、筛选、搜索、单元格编辑、批量删除和改回未建联。
 // 所有数据读写都通过 datasource/index.js。
 import * as ds from '../datasource/index.js';
-import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted, normalizeIntent, normalizeStage, tagOptions } from '../datasource/index.js';
+import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted, normalizeIntent, normalizeStage, tagOptions, COOP_STAGES, COOP_END_STAGES, COOP_STOP, COOP_REFUSED, VIDEO_REVIEW_OPTIONS } from '../datasource/index.js';
+import { ADDRESS_FIELDS, saveAddress, getAddress, deleteAddress, formatAddress } from '../shared/address.js';
 import { normalizePhone } from '../shared/phone.js';
 import { parseCSV, toCSV } from '../shared/csv.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
@@ -15,6 +16,17 @@ const $ = (id) => document.getElementById(id);
 
 const NO_STAGE = '__none__'; // 阶段筛选 / 批量修改里的「空」
 let tags = tagOptions(null); // 意向 / 阶段的选项（设置里可以自定义）
+let brandNames = []; // 设置里配置的品牌（「合作品牌」下拉框）
+const COOP_ALL = [...COOP_STAGES, ...COOP_END_STAGES];
+/** 用下拉框修改的列。 */
+const SELECT_COLUMNS = ['意向', '阶段', '合作阶段', '合作品牌', '视频审核结果'];
+function selectOptions(col) {
+  if (col === '意向') return [...tags.intents];
+  if (col === '阶段') return ['', ...tags.stages];
+  if (col === '合作阶段') return ['', ...COOP_ALL];
+  if (col === '合作品牌') return ['', ...brandNames];
+  return ['', ...VIDEO_REVIEW_OPTIONS];
+}
 
 const state = {
   records: [],
@@ -22,6 +34,7 @@ const state = {
   filterStatus: '',
   filterIntent: '',
   filterStage: '', // '' 全部 / NO_STAGE 空 / 阶段名
+  filterCoop: '', // 合作阶段：'' 全部 / NO_STAGE 空 / 阶段名
   sortBy: '',
   search: '',
   dirty: false, // 编辑单元格期间收到数据变化，等编辑结束再刷新
@@ -35,12 +48,16 @@ init().catch((err) => {
 async function init() {
   buildHeader();
   buildStatusFilter();
-  tags = tagOptions(await getSettings());
+  const settings0 = await getSettings();
+  tags = tagOptions(settings0);
+  brandNames = (settings0.brands || []).map((b) => b.name).filter(Boolean);
   bindEvents();
   ds.onChange(scheduleReload);
   // 设置里改了意向 / 阶段的选项：重新生成下拉框
   onKeyChanged(KEYS.SETTINGS, async () => {
-    tags = tagOptions(await getSettings());
+    const s = await getSettings();
+    tags = tagOptions(s);
+    brandNames = (s.brands || []).map((b) => b.name).filter(Boolean);
     if (!isEditing()) render();
   });
   await reload();
@@ -131,6 +148,9 @@ function buildIntentStageControls() {
   state.filterStage = refill($('filterStage'), [['全部', ''], ['（空）', NO_STAGE], ...stageChoices().map((v) => [v, v])]);
   refill($('bulkIntent'), [['批量改意向…', ''], ...tags.intents.map((v) => [v, v])]);
   refill($('bulkStage'), [['批量改阶段…', ''], ...tags.stages.map((v) => [v, v]), ['（清空）', NO_STAGE]]);
+  const coopExtra = [...new Set(state.records.map((r) => normalizeStage(r.合作阶段)).filter((v) => v && !COOP_ALL.includes(v)))];
+  state.filterCoop = refill($('filterCoop'), [['全部', ''], ['（空）', NO_STAGE], ...[...COOP_ALL, ...coopExtra].map((v) => [v, v])]);
+  refill($('bulkCoop'), [['批量改合作阶段…', ''], ...COOP_ALL.map((v) => [v, v]), ['（清空）', NO_STAGE]]);
 }
 
 const isStopStage = (value) => tags.stopStages.includes(normalizeStage(value));
@@ -152,6 +172,7 @@ function visibleRecords() {
     if (state.filterStatus && r.状态 !== state.filterStatus) return false;
     if (state.filterIntent && normalizeIntent(r.意向) !== state.filterIntent) return false;
     if (state.filterStage === NO_STAGE ? normalizeStage(r.阶段) !== '' : state.filterStage && normalizeStage(r.阶段) !== state.filterStage) return false;
+    if (state.filterCoop === NO_STAGE ? normalizeStage(r.合作阶段) !== '' : state.filterCoop && normalizeStage(r.合作阶段) !== state.filterCoop) return false;
     if (query && !(digits && String(r.手机号).includes(digits))) return false;
     return true;
   });
@@ -227,7 +248,7 @@ function renderRow(record, index) {
 
   for (const col of COLUMNS) {
     const td = document.createElement('td');
-    td.classList.add(`col-${col}`);
+    td.classList.add(`col-${col.replace(/\s+/g, '')}`); // 类名里不能有空格（「TK 账号」→ col-TK账号）
     if (col === '状态') {
       const sel = document.createElement('select');
       sel.className = 'status-select';
@@ -235,10 +256,21 @@ function renderRow(record, index) {
       sel.append(new Option('其他（自己填写）…', CUSTOM_STATUS));
       sel.value = record.状态;
       td.append(sel);
-    } else if (col === '意向' || col === '阶段') {
+    } else if (col === '收件地址') {
+      // 完整地址加密存在本机，表格里只显示「城市, 国家」
+      td.className = `col-${col} address`;
+      const text = document.createElement('span');
+      text.textContent = record.收件地址 || '';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'address-btn';
+      btn.textContent = record.收件地址 ? '查看' : '填写';
+      btn.title = '完整地址加密保存在本机，表格里只显示城市和国家';
+      td.append(text, btn);
+    } else if (SELECT_COLUMNS.includes(col)) {
       // 下拉修改；表格里手填的其他写法也保留显示
-      const value = col === '意向' ? normalizeIntent(record.意向) : normalizeStage(record.阶段);
-      const options = col === '意向' ? [...tags.intents] : ['', ...tags.stages];
+      const value = col === '意向' ? normalizeIntent(record.意向) : normalizeStage(record[col]);
+      const options = selectOptions(col);
       if (!options.includes(value)) options.push(value);
       const sel = document.createElement('select');
       sel.className = 'tag-select';
@@ -273,6 +305,7 @@ function renderSelection() {
   $('btnResetPending').disabled = n === 0;
   $('bulkIntent').disabled = n === 0;
   $('bulkStage').disabled = n === 0;
+  $('bulkCoop').disabled = n === 0;
   const visible = visibleRecords();
   const checkAll = $('checkAll');
   const selectedVisible = visible.filter((r) => state.selected.has(r.id)).length;
@@ -293,6 +326,7 @@ function bindEvents() {
   for (const [id, key] of [
     ['filterIntent', 'filterIntent'],
     ['filterStage', 'filterStage'],
+    ['filterCoop', 'filterCoop'],
     ['sortBy', 'sortBy'],
   ]) {
     $(id).addEventListener('change', (e) => {
@@ -302,6 +336,11 @@ function bindEvents() {
   }
   $('bulkIntent').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('意向', e.target)));
   $('bulkStage').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('阶段', e.target)));
+  $('bulkCoop').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('合作阶段', e.target)));
+  $('addrSave').addEventListener('click', () => saveAddressDialog().catch((err) => toast(`保存地址失败：${err.message}`, 'error')));
+  $('addrCopy').addEventListener('click', copyAddress);
+  $('addrClear').addEventListener('click', () => clearAddressDialog().catch((err) => toast(`清除失败：${err.message}`, 'error')));
+  $('addrClose').addEventListener('click', () => $('addrDialog').close());
   $('search').addEventListener('input', (e) => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
@@ -322,6 +361,12 @@ function bindEvents() {
   const tbody = $('tbody');
   tbody.addEventListener('change', onTableChange);
   tbody.addEventListener('click', (e) => {
+    const addr = e.target.closest?.('.address-btn');
+    if (addr) {
+      const rec = state.records.find((r) => r.id === addr.closest('tr').dataset.id);
+      if (rec) openAddressDialog(rec).catch((err) => toast(`读取地址失败：${err.message}`, 'error'));
+      return;
+    }
     const btn = e.target.closest?.('.chat-btn');
     if (!btn) return;
     const rec = state.records.find((r) => r.id === btn.closest('tr').dataset.id);
@@ -442,12 +487,20 @@ async function onTableChange(e) {
   } else if (e.target.classList.contains('tag-select')) {
     const col = e.target.dataset.col;
     const value = e.target.value;
+    const rec0 = state.records.find((r) => r.id === id);
+    if (col === '合作阶段' && value === COOP_REFUSED && !confirm(`把 ${rec0?.客户名 || rec0?.手机号 || '这位达人'} 的合作阶段改为「不感兴趣」？\n等同已拒绝：状态改为「已拒绝」，号码加入黑名单，永不再联系。`)) {
+      e.target.value = normalizeStage(rec0?.[col]);
+      e.target.blur();
+      return;
+    }
     try {
-      await ds.updateRecord(id, { [col]: value });
+      const updated = await ds.updateRecord(id, { [col]: value });
       const rec = state.records.find((r) => r.id === id);
-      if (rec) rec[col] = value;
+      if (rec) Object.assign(rec, { [col]: value }, updated ? { 状态: updated.状态 } : {});
       if (rec) markTags(tr, rec);
-      toast(`${col}已改为「${value || '空'}」${col === '阶段' && isStopStage(value) ? '，已停止对他的跟进' : ''}`);
+      const stop = (col === '阶段' && isStopStage(value)) || (col === '合作阶段' && COOP_STOP.includes(value));
+      toast(`${col}已改为「${value || '空'}」${value === COOP_REFUSED && col === '合作阶段' ? '，已标为已拒绝并加入黑名单' : stop ? '，已停止对他的跟进' : ''}`);
+      if (col === '合作阶段') scheduleReload(); // 状态可能跟着变了
     } catch (err) {
       toast(`保存失败：${err.message}`, 'error');
     }
@@ -512,6 +565,14 @@ async function commitCell(td) {
         rec.id = updated.id;
         td.closest('tr').dataset.id = updated.id;
         if (state.selected.delete(id)) state.selected.add(updated.id);
+      }
+    }
+    // 改了号码：加密地址是按号码存的，跟着搬过去
+    if (col === '手机号' && orig && orig !== value) {
+      const address = await getAddress(orig).catch(() => null);
+      if (address) {
+        await saveAddress(value, address);
+        await deleteAddress(orig);
       }
     }
     toast('已保存');
@@ -619,6 +680,7 @@ async function importRows(rows, { ignoredColumns = [], fileName = '' } = {}) {
   const existingPhones = new Set(existing.map((r) => r.手机号).filter(Boolean));
   const seen = new Set();
   const toAdd = [];
+  const addresses = [];
   const duplicates = [];
   let added = 0;
   let invalid = 0;
@@ -655,8 +717,14 @@ async function importRows(rows, { ignoredColumns = [], fileName = '' } = {}) {
       record.失败原因 = reason;
       invalid += 1;
     }
+    // 导入的完整地址：加密保存在本机，表格里不留原文
+    if (record.收件地址 && record.收件地址.trim() && phone) {
+      addresses.push([phone, record.收件地址.trim()]);
+      record.收件地址 = '（已加密，请在「查看」里补城市和国家）';
+    }
     toAdd.push(record);
   }
+  for (const [phone, text] of addresses) await saveAddress(phone, { line1: text });
 
   if (toAdd.length) await ds.addRecords(toAdd);
   log.step('导入数据', { result: `${fileName || '粘贴'}：新增 ${added}、重复 ${duplicates.length}、不合格 ${invalid}` });
@@ -761,7 +829,63 @@ async function deleteSelected() {
   await reload();
 }
 
-/** 选中的记录批量改意向 / 阶段。 */
+// ---------- 收件地址（加密） ----------
+
+let addrRecord = null;
+
+async function openAddressDialog(record) {
+  if (!record.手机号) {
+    toast('这条记录没有手机号，不能保存地址', 'error');
+    return;
+  }
+  addrRecord = record;
+  const address = (await getAddress(record.手机号)) || {};
+  const box = $('addrFields');
+  box.replaceChildren(
+    ...ADDRESS_FIELDS.map(([key, label]) => {
+      const l = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.dataset.key = key;
+      input.value = address[key] || '';
+      l.append(label, input);
+      return l;
+    }),
+  );
+  $('addrTitle').textContent = `收件地址：${record.客户名 || ''} ${record.手机号}`;
+  $('addrDialog').showModal();
+}
+
+function readAddressDialog() {
+  return Object.fromEntries([...$('addrFields').querySelectorAll('input')].map((i) => [i.dataset.key, i.value.trim()]));
+}
+
+async function saveAddressDialog() {
+  if (!addrRecord) return;
+  const summary = await saveAddress(addrRecord.手机号, readAddressDialog());
+  const updated = await ds.updateRecord(addrRecord.id, { 收件地址: summary });
+  log.step('保存收件地址', { phone: addrRecord.手机号, result: '已加密保存' });
+  $('addrDialog').close();
+  toast(updated?.skippedColumns?.includes('收件地址') ? '地址已加密保存在本机（表格里没有「收件地址」列，没有写摘要）' : `地址已加密保存，表格里显示「${summary || '空'}」`);
+  scheduleReload();
+}
+
+async function clearAddressDialog() {
+  if (!addrRecord || !confirm('清除这位达人的收件地址？清除后不能恢复。')) return;
+  await deleteAddress(addrRecord.手机号);
+  await ds.updateRecord(addrRecord.id, { 收件地址: '' });
+  log.step('清除收件地址', { phone: addrRecord.手机号 });
+  $('addrDialog').close();
+  toast('已清除收件地址');
+  scheduleReload();
+}
+
+async function copyAddress() {
+  await navigator.clipboard.writeText(formatAddress(readAddressDialog()));
+  toast('完整地址已复制（不会写进日志）');
+}
+
+/** 选中的记录批量改意向 / 阶段 / 合作阶段。 */
 async function bulkSet(col, select) {
   const raw = select.value;
   select.value = '';
@@ -775,6 +899,8 @@ async function bulkSet(col, select) {
   }
   let msg = `将 ${targets.length} 条记录的${col}改为「${value || '空'}」。`;
   if (col === '阶段' && isStopStage(value)) msg += '\n这些客户会停止自动跟进。';
+  if (col === '合作阶段' && value === COOP_REFUSED) msg += '\n「不感兴趣」等同已拒绝：状态改为「已拒绝」，号码加入黑名单，永不再联系。';
+  else if (col === '合作阶段' && COOP_STOP.includes(value)) msg += '\n这些达人会停止自动跟进。';
   if (!confirm(msg)) return;
   let failed = 0;
   for (const r of targets) {

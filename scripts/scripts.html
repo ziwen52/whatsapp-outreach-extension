@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>话术管理 - WhatsApp 建联助手</title>
+  <link rel="stylesheet" href="scripts.css">
+</head>
+<body>
+  <header class="page-header">
+    <h1>话术管理</h1>
+    <span id="summary" class="muted"></span>
+    <span class="spacer"></span>
+    <button id="btnNew" type="button" class="primary">＋ 新建话术</button>
+  </header>
+
+  <section class="toolbar">
+    <label>分组 <select id="groupBy"><option value="purpose">按用途</option><option value="stage">按阶段</option></select></label>
+    <label>用途 <select id="filterPurpose"></select></label>
+    <label>阶段 <select id="filterStage"></select></label>
+    <label>品牌 <select id="filterBrand"></select></label>
+    <input id="search" type="search" placeholder="搜索名称、文字、关键词" autocomplete="off">
+    <span class="sep"></span>
+    <label>统计 <select id="statsRange"><option value="all">全部</option><option value="30">最近 30 天</option></select></label>
+    <label>排序 <select id="sortBy"><option value="">原来的顺序</option><option value="rate">按回复率（高 → 低）</option></select></label>
+  </section>
+  <section class="toolbar secondary">
+    <button id="btnDocImport" type="button" title="支持 .docx、.md、.txt；飞书文档请先导出为 .docx">从文档导入</button>
+    <input id="fileDoc" type="file" accept=".docx,.md,.markdown,.txt" hidden>
+    <button id="btnTemplate" type="button">下载话术模板（.docx）</button>
+    <span class="sep"></span>
+    <button id="btnExport" type="button">导出话术库（.zip）</button>
+    <button id="btnZipImport" type="button">从 .zip 导入</button>
+    <input id="fileZip" type="file" accept=".zip" hidden>
+  </section>
+
+  <p class="notice">发送时按达人的「合作品牌」「合作阶段」筛选适用的话术，并替换 {客户名}、{品牌名}、{品牌账号}、{品牌标签}、{视频要求} 等变量。<strong>图片目前只保存，发送时只发文字</strong>（发送图片下一版加入）。</p>
+
+  <!-- 导入预览 -->
+  <section id="importPanel" class="panel" hidden>
+    <div class="panel-head">
+      <h2>导入预览</h2>
+      <span id="importSummary" class="muted"></span>
+    </div>
+    <ul id="importMessages" class="warn-list" hidden></ul>
+    <div class="import-mode">
+      <span>导入方式：</span>
+      <label><input type="radio" name="importMode" value="append" checked> 追加（全部新建）</label>
+      <label><input type="radio" name="importMode" value="overwrite"> 覆盖同名话术（名称相同的更新内容，编号和统计不变；其余新建）</label>
+    </div>
+    <div id="importList"></div>
+    <div class="actions">
+      <button id="btnImportConfirm" type="button" class="primary">确认导入</button>
+      <button id="btnImportCancel" type="button">取消</button>
+    </div>
+  </section>
+
+  <main id="list"></main>
+  <p id="empty" class="empty" hidden></p>
+
+  <datalist id="stageOptions"></datalist>
+
+  <!-- 编辑 -->
+  <dialog id="editDialog" class="edit-dialog">
+    <form method="dialog" id="editForm">
+      <h2 id="editTitle">新建话术</h2>
+      <div class="form-grid">
+        <label>名称 <input id="fName" type="text" maxlength="60" placeholder="例如：开场白 - 寄样邀请"></label>
+        <label>用途
+          <select id="fPurpose">
+            <option value="opener">开场白</option>
+            <option value="followup:2">第 2 轮跟进</option>
+            <option value="followup:3">第 3 轮跟进</option>
+            <option value="followup:4">第 4 轮跟进</option>
+            <option value="followup:5">第 5 轮跟进</option>
+            <option value="autoreply">自动回复</option>
+            <option value="reminder">阶段提醒</option>
+          </select>
+        </label>
+        <label>语言 <input id="fLang" type="text" maxlength="20" placeholder="例如：英文"></label>
+        <label class="check"><input id="fEnabled" type="checkbox" checked> 启用</label>
+      </div>
+      <fieldset class="chips-field">
+        <legend>适用阶段 <span class="muted">（不选 = 全部阶段）</span></legend>
+        <div id="fStages" class="chips"></div>
+      </fieldset>
+      <fieldset class="chips-field">
+        <legend>适用品牌 <span class="muted">（不选 = 全部品牌）</span></legend>
+        <div id="fBrands" class="chips"></div>
+      </fieldset>
+      <label>关键词 <span class="muted">（自动回复用：客户消息里包含任意一个就回复，逗号分隔）</span>
+        <input id="fKeywords" type="text" placeholder="price, 价格">
+      </label>
+      <label>意图描述 <span class="muted">（给 AI 用，可以不填）</span>
+        <input id="fIntent" type="text" placeholder="例如：达人问视频要怎么拍">
+      </label>
+      <label>文字
+        <textarea id="fText" rows="6" placeholder="Hi {客户名}! We are {品牌名} ({品牌账号})…"></textarea>
+      </label>
+      <p class="hint">变量：{客户名} {TK 账号} {国家} {款式/颜色} {品牌名} {品牌账号} {品牌标签} {视频要求} {品牌链接}，也可以用数据表的其他列名。</p>
+      <label>备注 <input id="fNote" type="text" placeholder="例如：中文翻译"></label>
+      <div class="images-field">
+        <div class="images-head">
+          <span>图片 <span class="muted">（0~5 张；可以直接在这里粘贴；超过 1MB 自动压缩成 JPG）</span></span>
+          <button id="btnAddImage" type="button">上传图片</button>
+          <input id="fileImage" type="file" accept="image/*" multiple hidden>
+        </div>
+        <div id="fImages" class="thumbs"></div>
+      </div>
+      <p id="editError" class="error" hidden></p>
+      <div class="actions">
+        <button id="btnSaveScript" type="button" class="primary">保存</button>
+        <button id="btnCancelEdit" type="button">取消</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 从 zip 导入 -->
+  <dialog id="zipDialog">
+    <h2>从 .zip 导入话术库</h2>
+    <p id="zipSummary"></p>
+    <label class="radio"><input type="radio" name="zipMode" value="merge" checked> 合并：编号相同的覆盖，其余追加</label>
+    <label class="radio"><input type="radio" name="zipMode" value="replace"> 整体替换：先清空现有话术库</label>
+    <div class="actions">
+      <button id="btnZipConfirm" type="button" class="primary">导入</button>
+      <button id="btnZipCancel" type="button">取消</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="../vendor/mammoth.browser.min.js"></script>
+  <script type="module" src="scripts.js"></script>
+</body>
+</html>

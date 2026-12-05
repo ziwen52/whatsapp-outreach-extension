@@ -62,7 +62,7 @@ export function updateRecord(id, fields) {
     next[index] = withStatus({ ...records[index], ...patch });
     // previous：改之前的状态 / 意向 / 阶段（index.js 据此写「状态变化」「意向变化」日志），不存入数据表
     const old = records[index];
-    const previous = { 状态: normalizeStatus(old.状态), 意向: old.意向 ?? '', 阶段: old.阶段 ?? '' };
+    const previous = { 状态: normalizeStatus(old.状态), 意向: old.意向 ?? '', 阶段: old.阶段 ?? '', 合作阶段: old.合作阶段 ?? '' };
     return { value: next, result: { ...next[index], previous } };
   });
 }

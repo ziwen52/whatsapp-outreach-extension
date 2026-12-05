@@ -25,7 +25,7 @@
    业务代码（background、data、sidepanel、content 等）不能直接访问存储中的数据表。已有 `datasource/local.js`（本地）和 `datasource/feishu-sheet.js`（飞书电子表格），在 `index.js` 的 `IMPLEMENTATIONS` 里登记。
    - 列名和状态常量在 `datasource/schema.js`，通过 `index.js` 再导出（`COLUMNS`、`STATUS`、`STATUS_LIST`）。
    - 辅助接口 `onChange(callback)`：数据变化时回调，用于界面自动刷新；不支持推送的数据源用轮询实现。
-   - 记录结构：`{ id, createdAt, ...17 个固定列 }`，列值一律是字符串；手机号存清洗后的纯数字。
+   - 记录结构：`{ id, createdAt, ...26 个固定列 }`，列值一律是字符串；手机号存清洗后的纯数字。
 4. **选择器集中管理**：WhatsApp 页面元素的定位只写在 `content/selectors.js` 一个文件里。
    - 优先使用 `aria-label`、`data-testid`、`role`、`contenteditable` 等属性，不依赖混淆过的 class 名。
    - 每个元素准备 2~3 个备选选择器，按顺序尝试。
@@ -82,6 +82,13 @@
     - 报表口径见 `buildReport` 的注释；改口径要同步 README 和侧边栏说明。
     - 意向 / 阶段的选项可自定义（设置 `intentOptions` / `stageOptions` / `stopStages` / `highIntent` / `dealStage`），一律通过 `tagOptions(settings)` 读取，`isFollowUpStopped(record, settings)` 要传设置；**不要再写死「高」「已成交」「已流失」**。
     - 话术效果统计 `templateStats`：回复算在回复之前最后一条发送的话术上，同一客户对同一条话术只算一次，按「话术 ID + 轮次」分开；少于 `MIN_SAMPLE`（30）次标「样本太少」。停用的话术 `{ disabled: true }` 留在列表里但不拼进 `templates` / `followUpTemplates`，所以发送逻辑不用改；侧边栏的 `greetingIndex` 是「启用的开场白」里的序号，设置页保存时按 ID 换算。**不做自动调权重**。
+18. **话术库、品牌、达人合作**（v0.10.0）：
+    - 话术库在 `script_library` 键，读写只用 `shared/scripts.js`（`getLibrary` / `updateLibrary`，ID 用 `nextScriptId`，只增不减）。设置里的 `templates` / `followUpTemplates` / `replyRules` / `openers` 等**只用于迁移**，不要再读；第一次运行由后台 `ensureScriptLibrary` 迁移（保留原 ID，`greetingIndex` 换成 `greetingId`）。
+    - 选话术一律用 `chooseOpener` / `followUpCandidates` + `chooseFollowUp` / `autoReplyRules`：按记录的「合作品牌」「合作阶段」筛选，用 `renderScript` 替换变量；用了品牌变量却没有品牌配置时返回 error，**不得发送缺字的消息**。任务带 `templateId`。
+    - 图片在 IndexedDB（`shared/idb.js` / `shared/images.js`），话术和品牌只存图片 id；超过 1MB 压成 JPG、长边 ≤ 1600；删除后用 `deleteUnusedImages(usedImageIds(...))` 清理。**图片目前不随消息发送**（需要两种驱动都支持并核对 WPP 函数）。
+    - 合作阶段（`COOP_STAGES` / `COOP_END_STAGES`）的规则在 `datasource/index.js` 的 `updateRecord`：已完成 / 不符合要求停止跟进，不感兴趣 = 已拒绝 + 黑名单；`isFollowUpStopped` 也认这几个。第一次发出后空的合作阶段记为「已建联」。
+    - 收件地址只用 `shared/address.js`：AES-GCM 加密存在 IndexedDB（密钥不可导出），按手机号存；数据表只写「城市, 国家」。**完整地址不得写进数据表、飞书、CSV、日志**。
+    - 文档导入在 `scripts/docimport.js`（.docx 用 vendor 的 mammoth，在扩展页面的 CSP 下运行，不联网）；.zip 读写用 `shared/zip.js`（浏览器自带的 CompressionStream，不加第三方库）。
 
 ## 数据表列名与状态
 
@@ -105,6 +112,15 @@
 | 上次发送时间 | 最近一轮发出的时间 |
 | 下次跟进时间 | 空表示不再跟进 |
 | 最后客户消息 | 截断到 200 字，不另存聊天记录 |
+| 合作品牌 | 品牌名，对应设置 `brands` |
+| TK 账号 | |
+| 粉丝数 | 手填 |
+| 合作阶段 | 已建联 → 有意向 → 已确认 → 待寄样 → 已寄样 → 已收货 → 视频已发布 → 已完成；结束：不感兴趣、不符合要求 |
+| 款式/颜色 | |
+| 收件地址 | 只写「城市, 国家」，完整地址加密在本机 |
+| 物流单号 | |
+| 视频链接 | |
+| 视频审核结果 | 通过 / 需修改 / 不通过 或自定义 |
 | 备注 | |
 
 状态（`datasource/schema.js` 的 `STATUS`，本地数据表和飞书表格一致）：
@@ -137,9 +153,10 @@ data/         data.html, data.js, data.css（数据表页面）
 content/      selectors.js, content.js
 content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
 sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css, report.js（报表页）, contact.js（当前对话卡片）
+scripts/      scripts.html, scripts.js, scripts.css（话术管理页）, docimport.js（文档导入）, docx-template.js（生成话术模板）
 options/      options.html, options.js
-shared/       phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）, events.js（发送日志与报表统计）
-vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS）
+shared/       phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）
+vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS、Mammoth）
 ```
 
 新增文件必须放在上述对应目录中；如需新增目录，先说明理由。
@@ -160,6 +177,8 @@ vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PA
   - `node -e "import('./shared/logger.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/followup.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/events.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/scripts.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/zip.js').then(m => m.runSelfTests())"`
   - `node -e "import('./datasource/feishu-sheet.js').then(m => m.runSelfTests())"`
 - 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）；同时更新 `vendor/README.md`（版本、来源、校验值）和 `THIRD_PARTY_NOTICES.md`（许可证）。
 

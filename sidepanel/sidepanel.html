@@ -28,6 +28,7 @@
     <div id="contactTags" class="tags" hidden>
       <label>意向 <select id="contactIntent"></select></label>
       <label>阶段 <select id="contactStage"></select></label>
+      <label>合作阶段 <select id="contactCoop"></select></label>
     </div>
     <div id="contactMissing" class="row-actions" hidden>
       <span class="muted">不在数据表中</span>
@@ -125,7 +126,10 @@
     <ul id="recent" class="recent"><li class="muted">暂无</li></ul>
   </section>
 
-  <button id="btnOpenData" type="button">打开数据表</button>
+  <div class="open-pages">
+    <button id="btnOpenData" type="button">打开数据表</button>
+    <button id="btnOpenScripts" type="button">话术管理</button>
+  </div>
   <section class="tools">
     <button id="btnCheck" type="button">页面自检</button>
     <button id="btnExportLogs" type="button">导出日志</button>
@@ -134,7 +138,7 @@
   <div id="logInfo" class="hint"></div>
   <ul id="checkReport" class="report" hidden></ul>
   <div class="links">
-    <button id="btnOptions" type="button" class="link">设置（驱动、话术、节奏、模板）</button>
+    <button id="btnOptions" type="button" class="link">设置（驱动、品牌、跟进、节奏）</button>
   </div>
 
   </div>

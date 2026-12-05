@@ -19,6 +19,7 @@ import { logEvent, firstContactAt, EVENT } from '../shared/events.js';
 import { addToBlacklist, blacklistSet } from '../shared/blacklist.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { decideReply } from '../shared/replies.js';
+import { getLibrary, autoReplyRules } from '../shared/scripts.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { getRunState, runExclusive } from './queue.js';
 import * as scheduler from './scheduler.js';
@@ -171,7 +172,8 @@ export function onIncoming(tabId, msg) {
 
     const decision = decideReply({
       text,
-      rules: settings.replyRules,
+      // 话术库里用途是「自动回复」、启用、适用于这位达人（品牌、合作阶段）的话术，变量按他的记录替换
+      rules: autoReplyRules(await getLibrary(settings), records[0] || { 手机号: phone }, settings),
       fallback: { enabled: settings.fallbackReplyEnabled, text: settings.fallbackReplyText },
       contact,
     });

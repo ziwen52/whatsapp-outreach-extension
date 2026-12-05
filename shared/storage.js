@@ -16,6 +16,7 @@ export const KEYS = Object.freeze({
   FEISHU_WIKI: 'feishu_wiki', // 知识库节点 token → 表格真实 token 的缓存
   BLACKLIST: 'blacklist', // 黑名单：号码 → { at, reason }，永不再联系
   FOLLOWUP_HISTORY: 'followup_history', // 每个号码收到过的话术（防止同一客户收到重复话术）
+  SCRIPTS: 'script_library', // 话术库（shared/scripts.js），v0.10.0 起替代设置里的开场白、跟进话术和自动回复规则
   // 发送日志在 events:YYYY-MM-DD、events_days、contacted_phones 键，由 shared/events.js 独占维护
 });
 
@@ -42,7 +43,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   autoReplyEnabled: false, // 自动回复总开关（侧边栏），默认关闭
   autoReplyOnlyKnown: true, // 只对数据表里有记录的号码自动回复
   autoReplyHourlyLimit: 10, // 每小时自动回复条数上限
-  replyRules: [], // 话术库：[{ id, keywords: '价格, price', reply, enabled }]
+  replyRules: [], // 旧版自动回复规则（v0.10.0 起迁移到话术库，只用于迁移）
+  greetingId: '', // 侧边栏选定的打招呼语（话术 ID），空 = 每次随机
+  brands: [], // 品牌配置（shared/scripts.js 的 normalizeBrand）
   fallbackReplyEnabled: false, // 客户首次回复、没命中规则时的兜底话术
   fallbackReplyText: '',
   // 自动跟进（多轮建联）

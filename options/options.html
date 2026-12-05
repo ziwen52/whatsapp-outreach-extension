@@ -76,6 +76,16 @@
     .tpl-item textarea { min-height: 56px; max-width: none; width: 100%; }
     .tpl-empty { color: #6b7280; font-size: 13px; }
     button.add-tpl { background: #fff; color: #128c7e; padding: 4px 12px; margin: 0; }
+    .brand { border: 1px solid #eef0f3; border-radius: 8px; padding: 8px 10px; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+    .brand-head { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; }
+    .brand-field { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: #6b7280; margin: 0; }
+    .brand-field input, .brand-field textarea { max-width: none; width: 100%; color: #1f2328; }
+    .brand-images { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .brand-thumbs { display: flex; gap: 6px; }
+    .brand-thumb { position: relative; }
+    .brand-thumb img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; border: 1px solid #d9dde3; }
+    .brand-thumb button { position: absolute; top: 2px; right: 2px; padding: 0 5px; }
+    .warn-text { color: #a36200; }
   </style>
 </head>
 <body>
@@ -140,39 +150,9 @@
   </fieldset>
 
   <fieldset>
-    <legend>话术效果统计</legend>
-    <div class="grid">
-      <span>统计范围</span>
-      <span>
-        <label class="inline"><input type="radio" name="statsRange" value="all" checked> 全部</label>
-        <label class="inline"><input type="radio" name="statsRange" value="30"> 最近 30 天</label>
-      </span>
-      <span>排序</span>
-      <span>
-        <select id="statsSort">
-          <option value="">原来的顺序</option>
-          <option value="rate">按回复率（高 → 低）</option>
-        </select>
-      </span>
-    </div>
-    <p class="hint">
-      下面每条话术旁边显示发送次数、回复次数、回复率、平均回复用时，按轮次分开统计。<br>
-      客户的一条回复算在「回复之前插件发给他的最后一条话术」头上；同一客户对同一条话术只算一次。客户主动发来的不算。<br>
-      发送少于 30 次的，回复率只作参考。插件不会自动调整话术，觉得哪条效果不好，勾选「停用」即可（不再被随机选中，统计保留）。按回复率排序只改变显示顺序。
-    </p>
-    <div id="otherStats" class="tpl-other" hidden></div>
-  </fieldset>
-
-  <fieldset>
-    <legend>开场白模板</legend>
-    <div id="openerList" class="tpl-list"></div>
-    <button id="btnAddOpener" type="button" class="add-tpl">+ 添加一条开场白</button>
-    <p class="hint">
-      可以写多条，发送时随机选一条。<span id="templateCount"></span><br>
-      每条话术有固定编号（T1、T2……），发送日志和报表按编号统计：<strong>修改文字不改编号，删除后编号不再使用</strong>。在一条里写单独一行 <code>---</code>，保存时会拆成多条。<br>
-      可用变量：<code>{客户名}</code> <code>{公司}</code> <code>{国家}</code> <code>{手机号}</code> <code>{备注}</code>（也可以用数据表的其他列名）。<br>
-      数据表里某条记录的「话术模板」列不为空时，这条记录优先使用自己的模板。
-    </p>
+    <legend>话术</legend>
+    <p class="hint">开场白、每轮跟进话术、自动回复话术和阶段提醒都在「话术管理」页：可以按阶段和用途分组、上传图片、看效果统计、导入 Word 文档。</p>
+    <button id="btnOpenScripts" type="button" class="secondary">打开话术管理</button>
     <label>默认称呼
       <input id="defaultName" type="text" placeholder="例如：朋友 / there">
     </label>
@@ -180,25 +160,19 @@
   </fieldset>
 
   <fieldset>
-    <legend>自动回复话术库</legend>
-    <p class="hint">
-      自动回复的总开关在侧边栏最上方（默认关闭）。每条规则：关键词（多个用逗号分隔，不区分大小写，消息里包含任意一个即命中）+ 回复内容 + 开关。<br>
-      从上到下匹配，命中第一条启用的规则；同一客户的同一条规则只自动回复一次；回复前随机等待 20~60 秒。
-    </p>
-    <table class="rules">
-      <thead><tr><th>启用</th><th>关键词</th><th>回复内容</th><th></th></tr></thead>
-      <tbody id="rulesBody"></tbody>
-    </table>
-    <p id="rulesEmpty" class="hint">还没有话术规则。</p>
-    <button id="btnAddRule" type="button" class="secondary">＋ 添加一条</button>
+    <legend>品牌</legend>
+    <p class="hint">每个品牌的官方账号、默认标签、视频要求等。话术里的 <code>{品牌名}</code> <code>{品牌账号}</code> <code>{品牌标签}</code> <code>{视频要求}</code> <code>{品牌链接}</code> 按达人的「合作品牌」列替换（名称不区分大小写）。话术用了品牌变量、达人却没填合作品牌或品牌没配置时，这条不会发送。</p>
+    <div id="brandList"></div>
+    <button id="btnAddBrand" type="button" class="secondary">＋ 添加品牌</button>
+  </fieldset>
 
-    <details class="import">
-      <summary>批量导入</summary>
-      <p class="hint">每行一条：<code>关键词1,关键词2 → 回复内容</code>（箭头也可以写成 <code>-&gt;</code>）。回复内容里写 <code>\n</code> 表示换行。导入的规则追加到列表末尾。</p>
-      <textarea id="importText" rows="6" spellcheck="false" placeholder="price, 价格, 报价 → Our price list: ...&#10;sample, 样品 → We can send samples ..."></textarea>
-      <button id="btnImport" type="button" class="secondary">导入</button>
-      <span id="importMsg" class="hint"></span>
-    </details>
+  <fieldset>
+    <legend>自动回复</legend>
+    <p class="hint">
+      自动回复的总开关在侧边栏最上方（默认关闭）。话术在「话术管理」里：用途选「自动回复」，填关键词（多个用逗号分隔，不区分大小写，消息里包含任意一个即命中），还可以限定适用的品牌和合作阶段。<br>
+      按话术管理里的顺序匹配，命中第一条；同一客户的同一条话术只自动回复一次；回复前随机等待 20~60 秒。
+    </p>
+    <p id="autoReplyScriptsInfo" class="hint"></p>
 
     <h3>兜底话术（可选）</h3>
     <label><input id="fallbackReplyEnabled" type="checkbox"> 客户第一次回复、且没有命中任何规则时，自动回复下面这段话</label>
@@ -216,7 +190,7 @@
   <fieldset>
     <legend>自动跟进（多轮建联）</legend>
     <p class="hint">
-      第 1 轮是初次打招呼（用上面的开场白模板），第 2 轮起是跟进。某一轮发出后，在设定时间内客户没有回复，就自动发下一轮；所有轮次发完仍没回复，状态改为「已结束-无回复」，不再联系。<br>
+      第 1 轮是初次打招呼（话术管理里用途是「开场白」的话术），第 2 轮起是跟进（用途是「第 N 轮跟进」）。某一轮发出后，在设定时间内客户没有回复，就自动发下一轮；所有轮次发完仍没回复，状态改为「已结束-无回复」，不再联系。<br>
       每次跟进前都会实时读取聊天记录确认客户没有回复（任何消息都算回复，包括图片、语音、表情）；读取失败时不发送，1 小时后再试。跟进同样受时间段、每日上限和随机间隔限制，和新建联共用每日上限。
     </p>
     <div class="grid">

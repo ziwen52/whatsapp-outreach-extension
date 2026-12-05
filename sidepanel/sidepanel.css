@@ -110,3 +110,4 @@ dialog .confirm { display: flex; gap: 6px; align-items: flex-start; margin: 8px 
 .report-table thead th { position: sticky; top: 0; background: #f6f8fa; font-weight: 600; color: var(--muted); }
 .report-table tfoot td { position: sticky; bottom: 0; background: #f6f8fa; font-weight: 600; border-top: 1px solid var(--border); }
 .report-table td.zero { color: #c0c4cc; }
+.open-pages { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

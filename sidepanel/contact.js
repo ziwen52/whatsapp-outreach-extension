@@ -1,7 +1,7 @@
 // 侧边栏「当前对话」卡片：WhatsApp 里正在看的这位客户的意向和阶段，一键修改；不在数据表里时可一键添加。
 // 按号码匹配数据表；DOM 驱动认不出号码时（对话标题是联系人名字），按「客户名」唯一匹配。
 import * as ds from '../datasource/index.js';
-import { STATUS, INTENT_UNKNOWN, normalizeIntent, normalizeStage, tagOptions } from '../datasource/index.js';
+import { STATUS, INTENT_UNKNOWN, normalizeIntent, normalizeStage, tagOptions, COOP_STAGES, COOP_END_STAGES, COOP_STOP, COOP_REFUSED } from '../datasource/index.js';
 import { getSettings } from '../shared/storage.js';
 import { normalizePhone } from '../shared/phone.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -74,6 +74,7 @@ function render(match = {}) {
     tags.hidden = false;
     fillSelect($('contactIntent'), tagOpts.intents, normalizeIntent(record.意向));
     fillSelect($('contactStage'), ['', ...tagOpts.stages], normalizeStage(record.阶段));
+    fillSelect($('contactCoop'), ['', ...COOP_STAGES, ...COOP_END_STAGES], normalizeStage(record.合作阶段));
     hint.textContent = `状态：${record.状态}${match.by === 'name' ? '（按名字匹配）' : ''}`;
     return;
   }
@@ -109,7 +110,7 @@ async function save(col, value) {
     record = { ...record, ...updated };
     recordsCache.at = 0;
     log.step(`侧边栏修改${col}`, { phone: record.手机号, result: value || '空' });
-    $('contactHint').textContent = `${col}已改为「${value || '空'}」${col === '阶段' && tagOpts.stopStages.includes(value) ? '，已停止对他的跟进' : ''}`;
+    $('contactHint').textContent = `${col}已改为「${value || '空'}」${col === '合作阶段' && value === COOP_REFUSED ? '，已标为已拒绝并加入黑名单' : (col === '阶段' && tagOpts.stopStages.includes(value)) || (col === '合作阶段' && COOP_STOP.includes(value)) ? '，已停止对他的跟进' : ''}`;
     if (updated.skippedColumns?.includes(col)) $('contactHint').textContent = `表格里没有「${col}」列，没有保存。请先在飞书表格里加上这一列。`;
   } catch (err) {
     $('contactHint').textContent = `保存失败：${err.message}`;
@@ -143,6 +144,14 @@ async function addContact() {
 
 $('contactIntent').addEventListener('change', (e) => save('意向', e.target.value).then(() => e.target.blur()));
 $('contactStage').addEventListener('change', (e) => save('阶段', e.target.value).then(() => e.target.blur()));
+$('contactCoop').addEventListener('change', (e) => {
+  if (e.target.value === COOP_REFUSED && !confirm('改为「不感兴趣」等同已拒绝：状态改为「已拒绝」，号码加入黑名单，永不再联系。确定吗？')) {
+    e.target.value = normalizeStage(record?.合作阶段);
+    e.target.blur();
+    return;
+  }
+  save('合作阶段', e.target.value).then(() => e.target.blur());
+});
 $('btnAddContact').addEventListener('click', () => addContact().catch((err) => log.error('添加客户失败', err)));
 ds.onChange(() => {
   recordsCache.at = 0;

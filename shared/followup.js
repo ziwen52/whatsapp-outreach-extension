@@ -55,23 +55,28 @@ export function sentRounds(record) {
 const normalize = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
 /**
- * 选第 round 轮（≥2）的跟进话术：从该轮话术组里随机选一条，替换变量；
- * 跳过这位客户已经收到过的话术（usedTexts）；该组都用过时，改用其他轮里没用过的。
- * 返回 { text } 或 { error }。
+ * 选第 round 轮（≥2）的跟进话术。candidates：适用于这位客户的、启用的跟进话术，已替换好变量：
+ * [{ id, round, text }] 或 [{ id, round, error }]（例如品牌没配置）。
+ * 从本轮里随机选一条，跳过这位客户已经收到过的（usedTexts）；本轮都用过时，改用其他轮里没用过的。
+ * 返回 { text, id } 或 { error }。
  */
-export function chooseFollowUp(record, round, settings, usedTexts = [], random = Math.random) {
+export function chooseFollowUp(round, candidates = [], usedTexts = [], random = Math.random) {
   const used = new Set(usedTexts.map(normalize));
-  const groups = settings?.followUpTemplates || [];
-  const render = (t) => renderTemplate(t, record, { defaultName: settings?.defaultName || '' }).trim();
-  const own = splitTemplates(groups[round - 2] || '').map(render).filter(Boolean);
-  if (!own.length) return { error: `第 ${round} 轮跟进话术还没有填写（设置 → 自动跟进）` };
+  const ownAll = candidates.filter((c) => c.round === round);
+  if (!ownAll.length) return { error: `第 ${round} 轮跟进话术还没有填写（话术管理 → 新建，用途选第 ${round} 轮跟进）` };
+  const own = ownAll.filter((c) => c.text);
+  if (!own.length) return { error: ownAll.find((c) => c.error)?.error || `第 ${round} 轮跟进话术不能用` };
   const pick = (list) => list[Math.min(list.length - 1, Math.floor(random() * list.length))];
-  const fresh = own.filter((t) => !used.has(normalize(t)));
-  if (fresh.length) return { text: pick(fresh) };
-  const others = groups
-    .flatMap((g, i) => (i === round - 2 ? [] : splitTemplates(g).map(render)))
-    .filter((t) => t && !used.has(normalize(t)));
-  if (others.length) return { text: pick(others) };
+  const fresh = own.filter((c) => !used.has(normalize(c.text)));
+  if (fresh.length) {
+    const c = pick(fresh);
+    return { text: c.text, id: c.id };
+  }
+  const others = candidates.filter((c) => c.round !== round && c.text && !used.has(normalize(c.text)));
+  if (others.length) {
+    const c = pick(others);
+    return { text: c.text, id: c.id };
+  }
   return { error: '这位客户已经收到过所有跟进话术，为避免重复不再发送' };
 }
 
@@ -150,12 +155,16 @@ export function runSelfTests() {
   const t = parseDateTime('2026-12-03 10:05:06');
   check('时间文字互转', formatDateTime(t) === '2026-12-03 10:05:06' && !Number.isNaN(parseDateTime('2026/12/3 10:05')) && Number.isNaN(parseDateTime('明天')));
   check('已发轮次', sentRounds({ 跟进轮次: '2' }) === 2 && sentRounds({ 跟进轮次: '' }) === 1 && sentRounds({ 跟进轮次: '第3轮' }) === 3);
-  const rec = { 客户名: 'Amy' };
-  check('第 2 轮话术随机', chooseFollowUp(rec, 2, s, [], () => 0.99).text === '第二轮B Amy');
-  check('不重复：跳过已收到的', chooseFollowUp(rec, 2, s, ['第二轮B Amy'], () => 0.99).text === '第二轮A Amy');
-  check('本轮都用过 → 用其他轮没用过的', chooseFollowUp(rec, 2, s, ['第二轮A Amy', '第二轮B Amy']).text === '第三轮A');
-  check('全部用过 → 不发', Boolean(chooseFollowUp(rec, 3, s, ['第二轮A Amy', '第二轮B Amy', '第三轮A']).error));
-  check('话术为空 → 提示', chooseFollowUp(rec, 4, s).error.includes('第 4 轮'));
+  const cands = [
+    { id: 'T2', round: 2, text: '第二轮A Amy' },
+    { id: 'T3', round: 2, text: '第二轮B Amy' },
+    { id: 'T4', round: 3, text: '第三轮A' },
+  ];
+  check('第 2 轮话术随机（带 ID）', JSON.stringify(chooseFollowUp(2, cands, [], () => 0.99)) === JSON.stringify({ text: '第二轮B Amy', id: 'T3' }));
+  check('不重复：跳过已收到的', chooseFollowUp(2, cands, ['第二轮B Amy'], () => 0.99).text === '第二轮A Amy');
+  check('本轮都用过 → 用其他轮没用过的', chooseFollowUp(2, cands, ['第二轮A Amy', '第二轮B Amy']).id === 'T4');
+  check('全部用过 → 不发', Boolean(chooseFollowUp(3, cands, ['第二轮A Amy', '第二轮B Amy', '第三轮A']).error));
+  check('话术为空 → 提示；品牌没配置 → 原因', chooseFollowUp(4, cands).error.includes('第 4 轮') && chooseFollowUp(5, [{ id: 'T9', round: 5, error: '找不到品牌' }]).error === '找不到品牌');
   const kw = 'stop, unsubscribe, no thanks, not interested, 不需要, 别发了';
   check('拒绝词：英文整词', matchRefusal('Please STOP texting me', kw) === 'stop' && matchRefusal('I stopped by', kw) === '');
   check('拒绝词：多词与中文', matchRefusal('no  thanks!', kw) === 'no thanks' && matchRefusal('我们不需要，谢谢', kw) === '不需要' && matchRefusal('sounds good', kw) === '');

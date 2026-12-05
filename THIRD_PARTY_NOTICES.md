@@ -19,6 +19,15 @@ WhatsApp 建联助手本身以 MIT 许可证发布（见 [LICENSE](LICENSE)）�
 - 许可证：Apache License 2.0，全文见 `vendor/LICENSE-sheetjs.txt`
 - 用途：数据表页面导入 .xlsx 文件。
 
+## Mammoth
+
+- 文件：`vendor/mammoth.browser.min.js`（npm 包 `mammoth` 1.13.0 的浏览器版，未修改）
+- 项目：https://github.com/mwilliamson/mammoth.js
+- 版权：Copyright (c) 2013, Michael Williamson
+- 许可证：BSD 2-Clause，全文见 `vendor/LICENSE-mammoth.txt`
+- 该文件内打包的其他开源组件：JSZip（MIT 或 GPLv3 双许可，此处按 MIT 使用）、underscore（MIT）、@xmldom/xmldom（MIT）、xmlbuilder（MIT）、lop（BSD-2-Clause）、base64-js（MIT）、dingbat-to-unicode（BSD-2-Clause）
+- 用途：话术管理页导入 .docx 文档（提取文字和内嵌图片）。
+
 ---
 
 WhatsApp 是 WhatsApp LLC / Meta Platforms, Inc. 的商标。本插件与 WhatsApp、Meta、WPPConnect、SheetJS 均无关联，也未获得其认可。

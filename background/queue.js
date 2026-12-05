@@ -29,7 +29,7 @@ import * as ds from '../datasource/index.js';
 import { STATUS, isContacted, FOLLOW_UP_COLUMNS, isFollowUpStopped } from '../datasource/index.js';
 import { logEvent, EVENT } from '../shared/events.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
-import { chooseOpening, allOpenings, findTemplateId } from '../shared/template.js';
+import { getLibrary, chooseOpener, allOpenerTexts, followUpCandidates, findScriptId } from '../shared/scripts.js';
 import { normalizePhone } from '../shared/phone.js';
 import {
   totalRounds,
@@ -236,8 +236,9 @@ async function runInWhatsAppTab(task, preferredTabId) {
   return tab.id;
 }
 
-function makeTask(record, stage, { text = '', checkTexts = [], retries = 0, round = 1, kind = 'new', prevStatus = STATUS.PENDING, since = 0 } = {}) {
+function makeTask(record, stage, { text = '', templateId = '', checkTexts = [], retries = 0, round = 1, kind = 'new', prevStatus = STATUS.PENDING, since = 0 } = {}) {
   return {
+    templateId, // 这次发的话术 ID（发送日志、话术统计用）
     round, // 这次发的是第几轮（1 = 初次打招呼）
     kind, // new 新建联 / followup 跟进
     prevStatus, // 还没发出就停止时恢复成这个状态
@@ -314,7 +315,7 @@ const WAIT_LABEL = {
 
 /** 中断时记下的核对信息（下次开始先核对，没发过就用同一轮、同一条话术重发）。 */
 function checkInfo(task) {
-  return { text: task.text, round: task.round || 1, kind: task.kind || 'new', prevStatus: task.prevStatus || STATUS.PENDING };
+  return { text: task.text, templateId: task.templateId || '', round: task.round || 1, kind: task.kind || 'new', prevStatus: task.prevStatus || STATUS.PENDING };
 }
 
 function readCheckInfo(value) {
@@ -548,11 +549,12 @@ async function advance() {
   if (next.kind === 'check') {
     const info = readCheckInfo(state.pendingChecks[record.id]) || (next.retry ? { text: next.retry.text, round: next.retry.round, kind: next.retry.kind, prevStatus: next.retry.prevStatus } : null);
     const remembered = info?.text || '';
-    const checkTexts = unique([remembered, record.已发内容, ...allOpenings(record, settings), ...(await usedTexts(record.手机号))]);
+    const checkTexts = unique([remembered, record.已发内容, ...allOpenerTexts(record, settings, await getLibrary(settings)), ...(await usedTexts(record.手机号))]);
     await patchRunState({ retry: null });
     await beginTask(
       makeTask(record, STAGE.CHECKING, {
         text: remembered,
+        templateId: info?.templateId || '',
         checkTexts,
         retries: next.retry?.retries ?? 0,
         round: info?.round || 1,
@@ -577,7 +579,7 @@ async function advance() {
   if (next.kind === 'followup') {
     // 跟进：先实时读聊天记录确认对方没回复，再发（不改状态，确认后才改「发送中」）
     const since = [record.上次发送时间, record.发送时间].map(parseDateTime).find((t) => !Number.isNaN(t)) ?? 0;
-    const checkTexts = unique([record.已发内容, ...(await usedTexts(record.手机号)), ...allOpenings(record, settings)]);
+    const checkTexts = unique([record.已发内容, ...(await usedTexts(record.手机号)), ...allOpenerTexts(record, settings, await getLibrary(settings))]);
     await patchRunState({ retry: null });
     await beginTask(
       makeTask(record, STAGE.FU_CHECK, { round: sentRounds(record) + 1, kind: 'followup', prevStatus: STATUS.FOLLOW_UP, since, checkTexts }),
@@ -586,16 +588,27 @@ async function advance() {
   }
 
   const retry = next.kind === 'retry' ? next.retry : null;
-  const text = retry?.text || chooseOpening(record, settings);
-  if (!text) {
-    await stopInner('没有可用的开场白：请在设置里填写开场白模板，或在数据表的「话术模板」列填写。');
+  const choice = retry?.text ? { text: retry.text, id: retry.templateId || '' } : chooseOpener(record, settings, await getLibrary(settings));
+  if (choice.noScripts) {
+    await stopInner(`${choice.error}。`);
     return;
   }
+  if (choice.error || !choice.text) {
+    // 这一条不能发（例如话术用了品牌变量但品牌没配置）：标记失败，继续下一条
+    const why = choice.error || '开场白替换变量后是空的';
+    log.step('话术不能用，这一条不发送', { phone: record.手机号, level: 'warn', result: why });
+    await safeUpdateRecord(record.id, { 状态: STATUS.FAILED, 失败原因: why });
+    await patchRunState((s) => ({ retry: null, recent: withRecent(s.recent, record, '失败', why) }));
+    await waitUntil(Date.now() + DELAY.short, 'short');
+    return;
+  }
+  const text = choice.text;
   if (record.状态 !== STATUS.SENDING) await ds.updateRecord(record.id, { 状态: STATUS.SENDING });
   await patchRunState({ retry: null });
   await beginTask(
     makeTask(record, STAGE.OPENING, {
       text,
+      templateId: choice.id || '',
       retries: retry?.retries ?? 0,
       round: retry?.round || 1,
       kind: retry?.kind || 'new',
@@ -624,7 +637,12 @@ async function markSent(task, text, how) {
     上次发送时间: fmt(now),
     下次跟进时间: nextAt === null ? '' : fmt(nextAt),
   };
-  if (round === 1) fields.发送时间 = fmt(now);
+  if (round === 1) {
+    fields.发送时间 = fmt(now);
+    // 合作阶段还没填的，第一次发出后记为「已建联」
+    const before = await findRecord(task.recordId);
+    if (before && !String(before.合作阶段 ?? '').trim()) fields.合作阶段 = '已建联';
+  }
   let updated = null;
   try {
     updated = await ds.updateRecord(task.recordId, fields);
@@ -644,7 +662,7 @@ async function markSent(task, text, how) {
     phone: task.phone,
     at: now,
     round,
-    templateId: findTemplateId(rec, sentText, settings),
+    templateId: task.templateId || findScriptId(await getLibrary(settings), rec, sentText, settings),
     driver: task.driver || DRIVER.DOM,
   });
   const label2 = round > 1 ? `已发送第 ${round} 轮` : '已发送';
@@ -711,6 +729,7 @@ async function handleFailure(task, reason, { possiblySent = false } = {}) {
         recordId: task.recordId,
         retries: task.retries + 1,
         text: task.text,
+        templateId: task.templateId || '',
         stage: task.stage,
         round: task.round || 1,
         kind: task.kind || 'new',
@@ -740,15 +759,15 @@ async function handleFailure(task, reason, { possiblySent = false } = {}) {
 }
 
 /** 跟进前读取聊天失败：不发送，1 小时后再试（不计入连续失败）。 */
-async function postponeFollowUp(task, reason) {
+async function postponeFollowUp(task, reason, what = '读取聊天记录失败') {
   const at = Date.now() + FOLLOWUP_RETRY_MS;
-  log.step('读取聊天记录失败，跟进推迟 1 小时', { phone: task.phone, level: 'warn', result: reason });
+  log.step(`${what}，跟进推迟 1 小时`, { phone: task.phone, level: 'warn', result: reason });
   await notifyCancel(task.tabId);
   await safeUpdateRecord(task.recordId, { 下次跟进时间: fmt(at) });
   await patchRunState((s) => ({
     current: null,
-    recent: withRecent(s.recent, task, '推迟跟进', `读取聊天失败：${reason}`),
-    message: `${label(task)}：读取聊天记录失败（${reason}），这次不发送，1 小时后再试。`,
+    recent: withRecent(s.recent, task, '推迟跟进', `${what}：${reason}`),
+    message: `${label(task)}：${what}（${reason}），这次不发送，1 小时后再试。`,
   }));
   await scheduleAfter('short');
 }
@@ -978,13 +997,20 @@ export function onContentChecked(tabId, { recordId, ok, found, text, reason, fat
       await scheduleAfter('skipped');
       return {};
     }
-    const sendText = task.text || chooseOpening(record, await getSettings());
+    let sendText = task.text;
+    let templateId = task.templateId || '';
     if (!sendText) {
-      await stopInner('没有可用的开场白：请在设置里填写开场白模板，或在数据表的「话术模板」列填写。');
-      return {};
+      const settings = await getSettings();
+      const choice = chooseOpener(record, settings, await getLibrary(settings));
+      if (choice.error || !choice.text) {
+        await stopInner(`${choice.error || '开场白替换变量后是空的'}。`);
+        return {};
+      }
+      sendText = choice.text;
+      templateId = choice.id || '';
     }
     await patchRunState((s) => ({ pendingChecks: withoutKey(s.pendingChecks, recordId) }));
-    await beginTask({ ...task, stage: STAGE.OPENING, text: sendText, attempts: 1, tabId });
+    await beginTask({ ...task, stage: STAGE.OPENING, text: sendText, templateId, attempts: 1, tabId });
     return {};
   });
 }
@@ -1015,7 +1041,12 @@ export function onContentFollowupChecked(tabId, { recordId, ok, replied, replies
       await scheduleAfter('checked');
       return {};
     }
-    const choice = chooseFollowUp(record, task.round, settings, await usedTexts(task.phone));
+    const choice = chooseFollowUp(task.round, followUpCandidates(await getLibrary(settings), record, settings), await usedTexts(task.phone));
+    if (choice.error && choice.error.includes('品牌')) {
+      // 品牌没配置：不发，推迟 1 小时（配置好以后自动继续）
+      await postponeFollowUp(task, choice.error, '跟进话术不能用');
+      return {};
+    }
     if (choice.error) {
       if (choice.error.includes('还没有填写')) {
         await stopInner(`${choice.error}，请填写后再开始。`);
@@ -1027,7 +1058,7 @@ export function onContentFollowupChecked(tabId, { recordId, ok, replied, replies
       return {};
     }
     await ds.updateRecord(recordId, { 状态: STATUS.SENDING });
-    await beginTask({ ...task, stage: STAGE.OPENING, text: choice.text, attempts: 1, tabId });
+    await beginTask({ ...task, stage: STAGE.OPENING, text: choice.text, templateId: choice.id || '', attempts: 1, tabId });
     return {};
   });
 }

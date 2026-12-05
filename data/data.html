@@ -22,6 +22,9 @@
     <label>阶段
       <select id="filterStage"></select>
     </label>
+    <label>合作阶段
+      <select id="filterCoop"></select>
+    </label>
     <label>排序
       <select id="sortBy">
         <option value="">默认顺序</option>
@@ -42,6 +45,7 @@
     <span id="selectedInfo" class="muted"></span>
     <select id="bulkIntent" disabled title="把选中的记录改成这个意向"></select>
     <select id="bulkStage" disabled title="把选中的记录改成这个阶段"></select>
+    <select id="bulkCoop" disabled title="把选中的达人改成这个合作阶段"></select>
     <button id="btnResetPending" type="button" disabled>选中改回未建联</button>
     <button id="btnDelete" type="button" class="danger" disabled>删除选中</button>
   </section>
@@ -76,6 +80,18 @@
     </div>
     <p class="hint">实时从 WhatsApp 读取最近 20 条，不保存。</p>
     <div id="chatBody" class="chat-body"></div>
+  </dialog>
+
+  <dialog id="addrDialog" class="addr-dialog">
+    <h2 id="addrTitle">收件地址</h2>
+    <p class="hint">完整地址加密保存在这台电脑的浏览器里，不进表格、不进飞书、不进导出的 CSV 和日志；表格的「收件地址」列只写「城市, 国家」。</p>
+    <div id="addrFields" class="addr-fields"></div>
+    <div class="actions">
+      <button id="addrSave" type="button" class="primary">保存</button>
+      <button id="addrCopy" type="button">复制完整地址</button>
+      <button id="addrClear" type="button" class="danger">清除</button>
+      <button id="addrClose" type="button">关闭</button>
+    </div>
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
