@@ -29,6 +29,7 @@ export const COLUMNS = Object.freeze([
   '物流单号',
   '视频链接',
   '视频审核结果',
+  '人工跟进', // 「人工跟进中（至 …）」：我手动发过消息，暂停对他的自动回复；清空即恢复
   '备注',
 ]);
 
@@ -124,6 +125,10 @@ export function coopOptions(settings) {
   const pick = (value, fallback) => (value === undefined ? fallback : String(value ?? '').trim());
   const refused = pick(settings?.coopRefusedStage, COOP_REFUSED);
   const first = pick(settings?.coopFirstStage, COOP_STAGES[0]);
+  const role = (key, fallback) => {
+    const v = pick(settings?.[key], fallback);
+    return all.includes(v) ? v : '';
+  };
   return {
     stages,
     endStages,
@@ -131,6 +136,12 @@ export function coopOptions(settings) {
     stop: clean(settings?.coopStopStages, COOP_STOP).filter((s) => all.includes(s)),
     refused: all.includes(refused) ? refused : '',
     first: all.includes(first) ? first : '',
+    // 自动推进用到的几个阶段（空 = 不做这项自动推进）
+    interested: role('coopInterestedStage', '有意向'), // 发来 TikTok 主页 / @用户名 → 写 TK 账号，从 first 推进到这里
+    shipped: role('coopShippedStage', '已寄样'), // 处在这个阶段时收到「收货」关键词 → received
+    received: role('coopReceivedStage', '已收货'),
+    video: role('coopVideoStage', '视频已发布'), // 发来 TikTok 视频链接 → 写视频链接，推进到这里，等我审核
+    done: role('coopDoneStage', '已完成'), // 视频审核通过 → 推进到这里
   };
 }
 

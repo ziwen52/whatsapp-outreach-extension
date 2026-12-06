@@ -3,7 +3,7 @@
 // 话术库存在 chrome.storage.local 的 script_library 键：{ version: 1, seq, items: [话术] }
 // 话术：{
 //   id（T1、T2……，只增不减，删除后不复用；从自动回复规则迁移来的保留原来的 r_ 开头 ID）,
-//   name 名称, purpose 用途（opener 开场白 / followup 跟进 / autoreply 自动回复 / reminder 阶段提醒）,
+//   name 名称, purpose 用途（opener 开场白 / followup 跟进 / autoreply 自动回复 / reminder 阶段提醒（手动发）/ nudge 停留提醒（自动发））,
 //   round 第几轮（只有跟进用，2~5）, stages 适用的合作阶段（空 = 全部）, brands 适用品牌（空 = 全部）,
 //   keywords 关键词（自动回复匹配用，逗号分隔）, intent 意图描述（给 AI 用，可空）, lang 语言,
 //   text 文字（支持变量）, note 备注, images 图片 id（0~5 张，图片在 IndexedDB）, enabled 启用
@@ -17,8 +17,9 @@ import { KEYS, get, update } from './storage.js';
 import { renderTemplate, templateLibrary, enabledItems, splitTemplates } from './template.js';
 import { coopOptions } from '../datasource/schema.js';
 
-export const PURPOSE = Object.freeze({ OPENER: 'opener', FOLLOWUP: 'followup', AUTOREPLY: 'autoreply', REMINDER: 'reminder' });
-export const PURPOSE_LABEL = Object.freeze({ opener: '开场白', followup: '跟进', autoreply: '自动回复', reminder: '阶段提醒' });
+export const PURPOSE = Object.freeze({ OPENER: 'opener', FOLLOWUP: 'followup', AUTOREPLY: 'autoreply', REMINDER: 'reminder', NUDGE: 'nudge' });
+// 阶段提醒：我手动发的；停留提醒：达人在某个阶段停留太久时插件自动发（设置 coopNudges）
+export const PURPOSE_LABEL = Object.freeze({ opener: '开场白', followup: '跟进', autoreply: '自动回复', reminder: '阶段提醒', nudge: '停留提醒' });
 export const MAX_SCRIPT_IMAGES = 5;
 export const MAX_BRAND_IMAGES = 3;
 /** 话术「适用阶段」可选的合作阶段（设置里可以自定义）。 */

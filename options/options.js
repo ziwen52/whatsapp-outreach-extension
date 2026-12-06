@@ -403,6 +403,26 @@ function renderCoopChoices(selected) {
   };
   fill($('coopFirstStage'), all, keep.first, '（不自动填）');
   fill($('coopRefusedStage'), all, keep.refused, '（没有）');
+  for (const [id, key] of ROLE_FIELDS) fill($(id), all, keep[key] ?? $(id).value, '（不自动推进）');
+  // 停留提醒：每个阶段一行（保留已填的值）
+  const nudges = keep.nudges || readNudges();
+  const nudgeBox = $('coopNudges');
+  nudgeBox.replaceChildren(
+    ...all.map((stage) => {
+      const cfg = nudges[stage] || { value: 0, unit: 'day', max: 2 };
+      const row = document.createElement('div');
+      row.className = 'nudge-row';
+      row.dataset.stage = stage;
+      const value = Object.assign(document.createElement('input'), { type: 'number', min: '0', step: '1', className: 'nudge-value', value: cfg.value || 0 });
+      const unit = document.createElement('select');
+      unit.className = 'nudge-unit';
+      for (const [k, l] of Object.entries(UNIT_LABEL)) unit.append(new Option(k === 'minute' ? `${l}（测试用）` : l, k));
+      unit.value = cfg.unit in UNIT_LABEL ? cfg.unit : 'day';
+      const max = Object.assign(document.createElement('input'), { type: 'number', min: '1', step: '1', className: 'nudge-max', value: cfg.max || 2 });
+      row.append(Object.assign(document.createElement('span'), { className: 'stage', textContent: stage }), '停留超过', value, unit, '，最多', max, '次');
+      return row;
+    }),
+  );
   const box = $('coopStopStages');
   box.replaceChildren(
     ...all.map((v) => {
@@ -418,11 +438,31 @@ function renderCoopChoices(selected) {
   if (!all.length) box.textContent = '（还没有阶段）';
 }
 
+/** 自动推进用到的阶段：[下拉框 id, coopOptions 里的字段]，设置名是 coop + 首字母大写 + Stage。 */
+const ROLE_FIELDS = [
+  ['coopInterestedStage', 'interested'],
+  ['coopShippedStage', 'shipped'],
+  ['coopReceivedStage', 'received'],
+  ['coopVideoStage', 'video'],
+  ['coopDoneStage', 'done'],
+];
+
+/** 停留提醒的设置：{ 阶段: { value, unit, max } }（时间为 0 的不保存）。 */
+function readNudges() {
+  const out = {};
+  for (const row of document.querySelectorAll('#coopNudges .nudge-row')) {
+    const value = Math.max(0, Math.floor(Number(row.querySelector('.nudge-value').value) || 0));
+    if (!value) continue;
+    out[row.dataset.stage] = { value, unit: row.querySelector('.nudge-unit').value, max: Math.max(1, Math.floor(Number(row.querySelector('.nudge-max').value) || 2)) };
+  }
+  return out;
+}
+
 function fillCoopSettings(settings) {
   const c = coopOptions(settings);
   $('coopStages').value = c.stages.join('\n');
   $('coopEndStages').value = c.endStages.join('\n');
-  renderCoopChoices({ first: c.first, refused: c.refused, stop: c.stop });
+  renderCoopChoices({ first: c.first, refused: c.refused, stop: c.stop, interested: c.interested, shipped: c.shipped, received: c.received, video: c.video, done: c.done, nudges: settings.coopNudges || {} });
 }
 
 /** 读取并校验合作阶段。 */
@@ -441,11 +481,30 @@ function readCoopSettings() {
       coopStopStages: [...document.querySelectorAll('#coopStopStages input:checked')].map((i) => i.value).filter((v) => all.includes(v)),
       coopRefusedStage: $('coopRefusedStage').value,
       coopFirstStage: $('coopFirstStage').value,
+      ...Object.fromEntries(ROLE_FIELDS.map(([id]) => [id, $(id).value])),
+      coopNudges: readNudges(),
     },
   };
 }
 
 for (const id of ['coopStages', 'coopEndStages']) $(id).addEventListener('input', () => renderCoopChoices());
+
+// ---------- 自动回复的节奏和人工接管 ----------
+
+const AUTO_NUMBER_FIELDS = ['autoReplyDelayMinSec', 'autoReplyDelayMaxSec', 'autoReplyImageGapMinSec', 'autoReplyImageGapMaxSec', 'autoReplyPerContactDaily'];
+
+function readAutoNumbers() {
+  const v = {};
+  for (const key of [...AUTO_NUMBER_FIELDS, 'takeoverHours']) {
+    const n = Math.floor(Number($(key).value));
+    if (!(n >= 1)) return { error: '自动回复的等待时间、图片间隔、每个达人每天次数、人工接管小时数都要填大于 0 的整数。' };
+    v[key] = n;
+  }
+  if (v.autoReplyDelayMinSec < 5) return { error: '回复前等待最少 5 秒。' };
+  if (v.autoReplyDelayMinSec > v.autoReplyDelayMaxSec) return { error: '回复前等待的最小值不能大于最大值。' };
+  if (v.autoReplyImageGapMinSec > v.autoReplyImageGapMaxSec) return { error: '图片间隔的最小值不能大于最大值。' };
+  return { values: v };
+}
 
 /** 读取并校验节奏参数，返回 { values } 或 { error }。 */
 function readPacing() {
@@ -508,6 +567,12 @@ async function init() {
   $('fallbackReplyText').value = settings.fallbackReplyText || '';
   $('autoReplyHourlyLimit').value = settings.autoReplyHourlyLimit;
   $('autoReplyOnlyKnown').checked = Boolean(settings.autoReplyOnlyKnown);
+  for (const key of AUTO_NUMBER_FIELDS) $(key).value = settings[key];
+  $('autoReplyNotifyNoMatch').checked = Boolean(settings.autoReplyNotifyNoMatch);
+  $('takeoverHours').value = settings.takeoverHours;
+  $('takeoverForever').checked = Boolean(settings.takeoverForever);
+  $('autoAdvanceEnabled').checked = Boolean(settings.autoAdvanceEnabled);
+  $('receivedKeywords').value = settings.receivedKeywords || '';
 }
 
 
@@ -516,6 +581,7 @@ $('btnSave').addEventListener('click', async () => {
   const pacing = readPacing();
   scriptLib = await getLibrary(await getSettings()); // 话术管理页可能刚改过
   const hourly = Math.floor(Number($('autoReplyHourlyLimit').value));
+  const autoNums = readAutoNumbers();
   const fallbackOn = $('fallbackReplyEnabled').checked;
   const followUp = readFollowUp();
   const usingFeishu = checked?.value === 'feishu-sheet';
@@ -543,6 +609,7 @@ $('btnSave').addEventListener('click', async () => {
     (!(retention >= 7 && retention <= 3650) ? '日志保留天数要在 7~3650 之间。' : '') ||
     feishuError ||
     pacing.error ||
+    autoNums.error ||
     (!(hourly >= 1) ? '每小时自动回复上限至少为 1。' : '') ||
     (fallbackOn && !$('fallbackReplyText').value.trim() ? '开启兜底话术时请填写内容。' : '');
   $('pacingError').hidden = !error;
@@ -565,6 +632,11 @@ $('btnSave').addEventListener('click', async () => {
     fallbackReplyText: $('fallbackReplyText').value.trim(),
     autoReplyHourlyLimit: hourly,
     autoReplyOnlyKnown: $('autoReplyOnlyKnown').checked,
+    ...autoNums.values,
+    autoReplyNotifyNoMatch: $('autoReplyNotifyNoMatch').checked,
+    takeoverForever: $('takeoverForever').checked,
+    autoAdvanceEnabled: $('autoAdvanceEnabled').checked,
+    receivedKeywords: $('receivedKeywords').value.trim(),
   });
   buildRoundRows(saved);
   // 删掉的品牌或示意图：不再被任何话术、品牌用到的图片一并删除

@@ -3,6 +3,7 @@
 import * as ds from '../datasource/index.js';
 import { STATUS, INTENT_UNKNOWN, normalizeIntent, normalizeStage, tagOptions, coopOptions } from '../datasource/index.js';
 import { getSettings } from '../shared/storage.js';
+import { getCoopState, takeoverText } from '../shared/coop-state.js';
 import { normalizePhone } from '../shared/phone.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { createLogger } from '../shared/logger.js';
@@ -100,6 +101,7 @@ async function refresh() {
     const match = await findRecord();
     record = match.record;
     render(match);
+    await renderTakeover();
   } catch (err) {
     $('contactHint').textContent = `读取当前对话失败：${err.message}`;
   }
@@ -155,6 +157,29 @@ $('contactCoop').addEventListener('change', (e) => {
   }
   save('合作阶段', e.target.value).then(() => e.target.blur());
 });
+/** 人工跟进中：显示暂停到什么时候，可以一键恢复自动回复。 */
+async function renderTakeover() {
+  const box = $('contactTakeover');
+  const phone = record?.手机号 || '';
+  const t = phone ? (await getCoopState()).takeover[phone] : null;
+  const active = t && (!t.until || t.until > Date.now());
+  box.hidden = !active;
+  if (active) $('contactTakeoverText').textContent = `${takeoverText(t.until)}，暂停自动回复`;
+}
+
+$('btnResumeContact').addEventListener('click', async () => {
+  if (!record?.手机号) return;
+  try {
+    const res = await withTimeout(chrome.runtime.sendMessage({ type: 'coop:resume', phone: record.手机号 }), 30_000, '后台没有响应');
+    if (!res?.ok) throw new Error(res?.error || '后台没有响应');
+    recordsCache.at = 0;
+    $('contactHint').textContent = '已恢复自动回复';
+    await refresh();
+  } catch (err) {
+    $('contactHint').textContent = `恢复失败：${err.message}`;
+  }
+});
+
 $('btnAddContact').addEventListener('click', () => addContact().catch((err) => log.error('添加客户失败', err)));
 ds.onChange(() => {
   recordsCache.at = 0;

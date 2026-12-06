@@ -29,11 +29,14 @@ import * as ds from '../datasource/index.js';
 import { STATUS, isContacted, FOLLOW_UP_COLUMNS, isFollowUpStopped, coopOptions } from '../datasource/index.js';
 import { logEvent, EVENT } from '../shared/events.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
-import { getLibrary, chooseOpener, allOpenerTexts, followUpCandidates, findScriptId } from '../shared/scripts.js';
+import { getLibrary, chooseOpener, allOpenerTexts, followUpCandidates, findScriptId, scriptsFor, renderScript, PURPOSE } from '../shared/scripts.js';
+import { getCoopState, patchCoopState, noteStageChange, notePluginSend, addAction } from '../shared/coop-state.js';
+import * as coop from './coop.js';
 import { normalizePhone } from '../shared/phone.js';
 import {
   totalRounds,
   nextFollowUpAt,
+  waitAfterRound,
   parseDateTime,
   formatDateTime as fmt,
   sentRounds,
@@ -268,6 +271,8 @@ async function beginTask(task) {
     phone: t.phone,
     result: `驱动 ${t.driver}，号码共 ${String(t.phone).length} 位（前 ${String(t.phone).slice(0, 2)}）${t.attempts > 1 ? `，第 ${t.attempts} 次打开` : ''}${t.retries ? `，重试 ${t.retries}` : ''}`,
   });
+  // 要发出的文字先记下来：页面回报「自己发出的消息」时就知道是插件发的（不是我手动回复，不算人工接管）
+  if (t.stage === STAGE.OPENING && t.text) await notePluginSend(t.phone, t.text, 'text');
   const state = await patchRunState({
     phase: PHASE.RUNNING,
     current: t,
@@ -490,16 +495,78 @@ async function pickNext(state, settings) {
   }
 
   const followUp = due[0]?.r || null;
+  // 合作阶段停留提醒：排在跟进后面，和跟进一样共用每日上限
+  const nudges = await dueNudges(records, settings, now);
+  const nudge = nudges.due[0] || null;
+  nextFollowUp = Math.min(nextFollowUp, nudges.next);
   const followFirst = settings.followUpPriority !== 'new';
-  const pick = followFirst ? (followUp ? 'followup' : fresh ? 'new' : null) : fresh ? 'new' : followUp ? 'followup' : null;
+  const order = followFirst ? ['followup', 'nudge', 'new'] : ['new', 'followup', 'nudge'];
+  const available = { followup: followUp, nudge: nudge?.r || null, new: fresh };
+  const pick = order.find((k) => available[k]) || null;
   const hasFreshLeft = records.some((r) => r.状态 === STATUS.PENDING && !black.has(r.手机号));
   return {
-    record: pick === 'followup' ? followUp : pick === 'new' ? fresh : null,
+    record: pick ? available[pick] : null,
     kind: pick,
+    nudge: pick === 'nudge' ? nudge : null,
     skipped,
     nextFollowUp,
     sessionFull: sessionFull && hasFreshLeft,
   };
+}
+
+// ---------- 合作阶段停留提醒 ----------
+// 设置 coopNudges：{ 阶段: { value, unit, max } }。达人在这个阶段停留超过这么久、期间没发过消息，
+// 就发一条用途是「停留提醒」、适用于这个阶段的话术；最多 max 次，之后只弹通知给我。
+// 发送走和跟进一样的流程（时间段、每日上限、间隔、绝不重复发送）；发送期间记录临时改「发送中」，发完恢复原状态。
+
+const NUDGE_RETRY_MS = 3_600_000;
+
+function nudgeWait(cfg) {
+  return waitAfterRound({ followUpWaits: [{ value: cfg.value, unit: cfg.unit }] }, 1);
+}
+
+/** 到期的停留提醒：{ due: [{ r, dueAt, cfg, st }], next }。顺便初始化没记录过的阶段、发「提醒次数用完」的通知。 */
+async function dueNudges(records, settings, now = Date.now()) {
+  const configs = settings.coopNudges || {};
+  const out = { due: [], next: Infinity };
+  if (settings.followUpPaused || !Object.values(configs).some((c) => Number(c?.value) > 0)) return out;
+  const cs = await getCoopState();
+  const ar = await get(KEYS.AUTOREPLY_STATE, null);
+  const black = await blacklistSet();
+  for (const r of records) {
+    const stage = String(r.合作阶段 ?? '').trim();
+    const cfg = configs[stage];
+    if (!stage || !(Number(cfg?.value) > 0) || !r.手机号) continue;
+    if (black.has(r.手机号) || [STATUS.REFUSED, STATUS.SENDING, STATUS.FOLLOW_UP, STATUS.NOT_REGISTERED].includes(r.状态)) continue;
+    const st = cs.stageSince[r.手机号];
+    if (!st || st.stage !== stage) {
+      // 第一次看到这位达人在这个阶段（例如在飞书里直接改的）：从现在开始算
+      await noteStageChange(r.手机号, stage, now);
+      continue;
+    }
+    const t = cs.takeover[r.手机号];
+    if (t && (!t.until || t.until > now)) continue; // 人工跟进中
+    const max = Math.max(1, Number(cfg.max) || 2);
+    const lastIncoming = Number(ar?.contacts?.[r.手机号]?.lastIncomingAt) || 0;
+    const dueAt = Math.max(st.since, st.lastNudgeAt || 0, lastIncoming) + nudgeWait(cfg);
+    const at = Math.max(dueAt, st.nextTryAt || 0);
+    if (st.nudges >= max) {
+      if (!st.notified && dueAt <= now) {
+        await coop.notify(`nudge-max:${r.手机号}`, `${r.客户名 || r.手机号} 需要你跟进`, `在「${stage}」已经提醒 ${st.nudges} 次，对方还没有动静，插件不再自动提醒。`);
+        await patchCoopState((s) => ({ stageSince: { ...s.stageSince, [r.手机号]: { ...s.stageSince[r.手机号], notified: true } } }));
+      }
+      continue;
+    }
+    if (at <= now) out.due.push({ r, dueAt: at, cfg, st });
+    else out.next = Math.min(out.next, at);
+  }
+  out.due.sort((a, b) => a.dueAt - b.dueAt);
+  return out;
+}
+
+/** 推迟这位达人的停留提醒（没话术、发送失败时）。 */
+function postponeNudge(phone, ms = NUDGE_RETRY_MS) {
+  return patchCoopState((s) => (s.stageSince[phone] ? { stageSince: { ...s.stageSince, [phone]: { ...s.stageSince[phone], nextTryAt: Date.now() + ms } } } : {}));
 }
 
 /** 处理下一条。调用方必须持有队列锁。 */
@@ -576,6 +643,28 @@ async function advance() {
   }
   record.手机号 = checked.phone;
 
+  if (next.kind === 'nudge') {
+    // 停留提醒：选一条适用于这个阶段、这位达人没收到过的「停留提醒」话术
+    const stage = String(record.合作阶段 ?? '').trim();
+    const squash = (t) => String(t).replace(/\s+/g, ' ').trim();
+    const used = new Set((await usedTexts(record.手机号)).map(squash));
+    const candidates = scriptsFor(await getLibrary(settings), PURPOSE.NUDGE, record)
+      .map((s) => ({ id: s.id, ...renderScript(s, record, settings) }))
+      .filter((c) => c.text && !used.has(squash(c.text)));
+    if (!candidates.length) {
+      await postponeNudge(record.手机号, 86_400_000);
+      await coop.notify(`nudge-none:${stage}`, `「${stage}」没有可用的停留提醒话术`, `${record.客户名 || record.手机号} 在「${stage}」停留太久了，但话术管理里没有适用的「停留提醒」话术（或都发过了）。请新建一条，或手动跟进。`, { throttleMs: 86_400_000 });
+      await patchRunState((s) => ({ recent: withRecent(s.recent, record, '跳过', `「${stage}」没有可用的停留提醒话术`) }));
+      await waitUntil(Date.now() + DELAY.short, 'short');
+      return;
+    }
+    const pickOne = candidates[Math.floor(Math.random() * candidates.length)];
+    await ds.updateRecord(record.id, { 状态: STATUS.SENDING });
+    await patchRunState({ retry: null });
+    await beginTask(makeTask(record, STAGE.OPENING, { text: pickOne.text, templateId: pickOne.id, kind: 'nudge', round: (next.nudge?.st?.nudges || 0) + 1, prevStatus: record.状态 }));
+    return;
+  }
+
   if (next.kind === 'followup') {
     // 跟进：先实时读聊天记录确认对方没回复，再发（不改状态，确认后才改「发送中」）
     const since = [record.上次发送时间, record.发送时间].map(parseDateTime).find((t) => !Number.isNaN(t)) ?? 0;
@@ -619,7 +708,55 @@ async function advance() {
 
 // ---------- 结果处理 ----------
 
+/** 停留提醒发出：恢复原来的状态，提醒次数 +1，写日志。 */
+async function markNudgeSent(task, text, how) {
+  const sentText = text || task.text;
+  const now = Date.now();
+  log.step(how === 'checked' ? '核对确认停留提醒已发送' : '已发送停留提醒', { phone: task.phone, result: `第 ${task.round} 次，驱动 ${task.driver || 'dom'}` });
+  await scheduler.clearWatchdog();
+  const record = await findRecord(task.recordId);
+  await safeUpdateRecord(task.recordId, { 状态: task.prevStatus || STATUS.REPLIED, 失败原因: '' });
+  const stage = String(record?.合作阶段 ?? '').trim();
+  await patchCoopState((s) => {
+    const st = s.stageSince[task.phone];
+    if (!st) return {};
+    return { stageSince: { ...s.stageSince, [task.phone]: { ...st, nudges: (st.nudges || 0) + 1, lastNudgeAt: now, nextTryAt: 0 } } };
+  });
+  await rememberText(task.phone, sentText);
+  await logEvent({ type: EVENT.NUDGE, phone: task.phone, at: now, round: task.round, templateId: task.templateId || '', stage, driver: task.driver || DRIVER.DOM });
+  await addAction({ kind: 'nudge', phone: task.phone, name: task.name || task.phone, label: `「${stage}」停留提醒第 ${task.round} 次（${task.templateId || '话术'}）` });
+  await patchRunState((s) => ({
+    current: null,
+    pendingChecks: withoutKey(s.pendingChecks, task.recordId),
+    today: { date: todayKey(), count: s.today.count + 1 },
+    batchCount: s.batchCount + 1,
+    consecutiveFailures: 0,
+    recent: withRecent(s.recent, task, `已发送停留提醒（第 ${task.round} 次）`),
+    message: `已给 ${label(task)} 发送「${stage}」停留提醒。`,
+  }));
+}
+
+/** 停留提醒没发出：恢复原来的状态，1 小时后再试。countAsSent：可能已经发出，算作发过（宁可少发）。 */
+async function nudgeFailed(task, reason, { countAsSent = false } = {}) {
+  log.step('停留提醒没发出', { phone: task.phone, level: 'warn', result: reason });
+  await scheduler.clearWatchdog();
+  await safeUpdateRecord(task.recordId, { 状态: task.prevStatus || STATUS.REPLIED });
+  if (countAsSent) {
+    await patchCoopState((s) => (s.stageSince[task.phone] ? { stageSince: { ...s.stageSince, [task.phone]: { ...s.stageSince[task.phone], nudges: (s.stageSince[task.phone].nudges || 0) + 1, lastNudgeAt: Date.now() } } } : {}));
+  } else {
+    await postponeNudge(task.phone);
+  }
+  await patchRunState((s) => ({
+    current: null,
+    pendingChecks: withoutKey(s.pendingChecks, task.recordId),
+    consecutiveFailures: s.consecutiveFailures + 1,
+    recent: withRecent(s.recent, task, '停留提醒没发出', reason),
+    message: `${label(task)}：停留提醒没发出（${reason}）${countAsSent ? '，可能已经发出，算作发过，不会重发。' : '，1 小时后再试。'}`,
+  }));
+}
+
 async function markSent(task, text, how) {
+  if (task.kind === 'nudge') return markNudgeSent(task, text, how);
   const round = task.round || 1;
   log.step(how === 'checked' ? '核对确认已发送' : '已发送', { phone: task.phone, result: `第 ${round} 轮，驱动 ${task.driver || 'dom'}` });
   await scheduler.clearWatchdog();
@@ -715,6 +852,11 @@ async function handleFailure(task, reason, { possiblySent = false } = {}) {
     return;
   }
   if (possiblySent) {
+    if (task.retries >= MAX_RETRIES && task.kind === 'nudge') {
+      await nudgeFailed(task, reason, { countAsSent: true });
+      await scheduleAfter('failed');
+      return;
+    }
     if (task.retries >= MAX_RETRIES) {
       await markFailed(task, `${reason}（可能已经发出，请在 WhatsApp 里人工核对，不要直接改回未建联）`);
       await scheduleAfter('failed');
@@ -740,6 +882,11 @@ async function handleFailure(task, reason, { possiblySent = false } = {}) {
       message: `${label(task)}：${reason}，稍后自动重试 1 次。`,
     }));
     await scheduleAfter('retry');
+    return;
+  }
+  if (task.kind === 'nudge') {
+    await nudgeFailed(task, reason, { countAsSent: possiblySent });
+    await scheduleAfter('failed');
     return;
   }
   if (task.kind === 'followup' && reason !== REASON.NOT_REGISTERED) {
@@ -1073,11 +1220,15 @@ export function followUpCheck() {
     if (settings.followUpPaused) return;
     const now = Date.now();
     let earliest = Infinity;
-    for (const r of await ds.listAll()) {
+    const records = await ds.listAll();
+    for (const r of records) {
       if (r.状态 !== STATUS.FOLLOW_UP || isFollowUpStopped(r, settings)) continue;
       const at = parseDateTime(r.下次跟进时间);
       earliest = Math.min(earliest, Number.isNaN(at) ? now : at);
     }
+    // 停留提醒也算（到期的、或比原计划更早到期的）
+    const nudges = await dueNudges(records, settings, now);
+    earliest = Math.min(earliest, nudges.due.length ? now : nudges.next);
     if (earliest <= now) {
       await patchRunState({ phase: PHASE.RUNNING, nextAt: 0, waitReason: '' });
       await advance();

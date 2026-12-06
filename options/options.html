@@ -86,6 +86,11 @@
     .brand-thumb img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; border: 1px solid #d9dde3; }
     .brand-thumb button { position: absolute; top: 2px; right: 2px; padding: 0 5px; }
     .warn-text { color: #a36200; }
+    .role-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: center; font-size: 13px; color: #6b7280; }
+    .nudge-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 4px 16px; font-size: 13px; }
+    .nudge-row { display: flex; gap: 6px; align-items: center; }
+    .nudge-row .stage { min-width: 6em; font-weight: 600; }
+    .nudge-row input[type=number] { width: 64px; }
   </style>
 </head>
 <body>
@@ -170,7 +175,8 @@
     <legend>自动回复</legend>
     <p class="hint">
       自动回复的总开关在侧边栏最上方（默认关闭）。话术在「话术管理」里：用途选「自动回复」，填关键词（多个用逗号分隔，不区分大小写，消息里包含任意一个即命中），还可以限定适用的品牌和合作阶段。<br>
-      按话术管理里的顺序匹配，命中第一条；同一客户的同一条话术只自动回复一次；回复前随机等待 20~60 秒。
+      会合并对方最近 2 分钟内的消息，只在适用于这位达人（品牌、当前合作阶段）的话术里匹配；命中多条时用关键词最长、最具体的那条；同一达人的同一条话术只回复一次。没命中时不回复，弹桌面通知提醒你处理。<br>
+      回复前随机等待一会儿，先发文字，再按顺序发图片（只有 wa-js 驱动能发图片，DOM 驱动只发文字）。
     </p>
     <p id="autoReplyScriptsInfo" class="hint"></p>
 
@@ -178,12 +184,35 @@
     <label><input id="fallbackReplyEnabled" type="checkbox"> 客户第一次回复、且没有命中任何规则时，自动回复下面这段话</label>
     <textarea id="fallbackReplyText" rows="3" placeholder="例如：Thanks for your reply! I'll get back to you shortly."></textarea>
 
-    <h3>限制</h3>
+    <h3>节奏与限制</h3>
     <div class="grid">
-      <span>每小时上限</span>
-      <span><input id="autoReplyHourlyLimit" type="number" min="1" step="1"> 条自动回复</span>
+      <span>回复前等待</span>
+      <span><input id="autoReplyDelayMinSec" type="number" min="5" step="1"> ~ <input id="autoReplyDelayMaxSec" type="number" min="5" step="1"> 秒（随机）</span>
+      <span>图片间隔</span>
+      <span><input id="autoReplyImageGapMinSec" type="number" min="1" step="1"> ~ <input id="autoReplyImageGapMaxSec" type="number" min="1" step="1"> 秒（文字发出后，每张图片之间）</span>
+      <span>每个达人每天</span>
+      <span>最多 <input id="autoReplyPerContactDaily" type="number" min="1" step="1"> 次自动回复</span>
+      <span>全局每小时</span>
+      <span>最多 <input id="autoReplyHourlyLimit" type="number" min="1" step="1"> 次自动回复</span>
     </div>
     <label><input id="autoReplyOnlyKnown" type="checkbox"> 只对数据表里有记录的号码自动回复（推荐）</label>
+    <label><input id="autoReplyNotifyNoMatch" type="checkbox"> 没匹配到自动回复话术时弹桌面通知</label>
+
+    <h3>人工接管</h3>
+    <p class="hint">你在某个对话里手动发过一条消息（插件发的不算），就暂停对这位达人的自动回复，数据表「人工跟进」列写「人工跟进中」。在侧边栏「当前对话」或数据表里点「恢复」、或清空这一列即可恢复。</p>
+    <div class="grid">
+      <span>暂停多久</span>
+      <span><input id="takeoverHours" type="number" min="1" step="1"> 小时 <label class="inline"><input id="takeoverForever" type="checkbox"> 永久（直到手动恢复）</label></span>
+    </div>
+
+    <h3>按消息自动推进合作阶段</h3>
+    <label><input id="autoAdvanceEnabled" type="checkbox"> 开启（不受自动回复开关影响，每次都可以在侧边栏「最近动作」里撤销）</label>
+    <p class="hint">
+      只做有把握的情况：发来 TikTok 视频链接 → 写「视频链接」、阶段改为「视频已发布」并通知你审核；在「已建联」时发来 TikTok 主页链接或 @用户名 → 写「TK 账号」、阶段改为「有意向」；在「已寄样」时消息里有下面的收货关键词 → 阶段改为「已收货」。阶段名对应「达人合作阶段」里的设置。
+    </p>
+    <label>收货关键词（逗号分隔，英文按整词匹配）
+      <textarea id="receivedKeywords" rows="2" spellcheck="false"></textarea>
+    </label>
     <p class="hint">不论是否开启自动回复，收到客户消息后都会把数据表里这个号码的状态改为「主动联系·等待Amazon主页」，并写入「最后回复时间」（你手动填的自定义状态不会被改）。</p>
   </fieldset>
 
@@ -257,10 +286,21 @@
         <h3>结束状态</h3>
         <textarea id="coopEndStages" rows="3" spellcheck="false" placeholder="不感兴趣&#10;不符合要求"></textarea>
         <label>等同已拒绝（状态「已拒绝」+ 黑名单） <select id="coopRefusedStage"></select></label>
+        <h3>自动推进用到的阶段</h3>
+        <div class="role-grid">
+          <span>发来 TK 账号后改为</span><select id="coopInterestedStage"></select>
+          <span>寄出样品的阶段</span><select id="coopShippedStage"></select>
+          <span>收到货后改为</span><select id="coopReceivedStage"></select>
+          <span>发来视频链接后改为</span><select id="coopVideoStage"></select>
+          <span>视频审核通过后改为</span><select id="coopDoneStage"></select>
+        </div>
         <div class="stop-stages"><span>改成这些阶段时<strong>停止自动跟进</strong>：</span><span id="coopStopStages"></span></div>
       </div>
     </div>
     <p class="hint">改名或删除阶段不会改动表格里已有的值，也不会改话术的「适用阶段」：旧阶段名照样显示，需要的话在数据表和话术管理里改成新的。</p>
+    <h3>停留提醒</h3>
+    <p class="hint">达人在某个阶段停留超过设定时间、期间没发过消息，就自动发一条用途是「停留提醒」、适用于这个阶段的话术（同一达人不重复）；到了次数上限后只通知你，不再自动发。和跟进一样只在发送队列运行时发，受时间段、每日上限和间隔限制；「暂停所有跟进」也会暂停停留提醒。时间填 0 表示这个阶段不提醒。</p>
+    <div id="coopNudges" class="nudge-grid"></div>
   </fieldset>
 
   <fieldset>

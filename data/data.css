@@ -95,3 +95,6 @@ td.address button { padding: 0 6px; font-size: 12px; }
 .addr-fields input { color: #1f2328; }
 .addr-dialog .actions { display: flex; gap: 8px; margin-top: 12px; }
 tr[data-status="已拒绝"] td.col-状态 select { color: var(--danger); }
+td.takeover { white-space: nowrap; color: #a36200; }
+td.takeover span { margin-right: 6px; }
+td.takeover button { padding: 0 6px; font-size: 12px; }

@@ -19,6 +19,16 @@
   </section>
 
   <div id="tabSend" class="tab-page">
+  <section class="autoreply card main-switch">
+    <label class="switch">
+      <input id="autoReplySwitch" type="checkbox">
+      <span class="slider"></span>
+      <span class="switch-label">自动回复 <strong id="autoReplyState">已关闭</strong></span>
+    </label>
+    <div id="autoReplyInfo" class="hint"></div>
+    <p id="domReplyHint" class="banner warn small" hidden></p>
+    <ul id="autoReplyRecent" class="recent"></ul>
+  </section>
   <section id="contactCard" class="card contact">
     <div class="row">
       <span class="label">当前对话</span>
@@ -30,21 +40,25 @@
       <label>阶段 <select id="contactStage"></select></label>
       <label>合作阶段 <select id="contactCoop"></select></label>
     </div>
+    <div id="contactTakeover" class="row-actions takeover" hidden>
+      <span id="contactTakeoverText"></span>
+      <button id="btnResumeContact" type="button">恢复自动回复</button>
+    </div>
     <div id="contactMissing" class="row-actions" hidden>
       <span class="muted">不在数据表中</span>
       <button id="btnAddContact" type="button">添加到数据表</button>
     </div>
     <p id="contactHint" class="hint"></p>
   </section>
-  <section class="autoreply card">
-    <label class="switch">
-      <input id="autoReplySwitch" type="checkbox">
-      <span class="slider"></span>
-      <span class="switch-label">自动回复 <strong id="autoReplyState">已关闭</strong></span>
-    </label>
-    <div id="autoReplyInfo" class="hint"></div>
-    <p id="domReplyHint" class="banner warn small" hidden></p>
-    <ul id="autoReplyRecent" class="recent"></ul>
+
+  <section id="reviewCard" class="card review-card" hidden>
+    <div class="label">待审核视频</div>
+    <div id="reviewList"></div>
+  </section>
+
+  <section class="card">
+    <div class="label">最近动作 <span class="muted">（自动回复、阶段变化、人工接管）</span></div>
+    <ul id="actionList" class="recent actions"></ul>
   </section>
 
   <section id="errorAlert" class="banner danger" hidden>
@@ -190,5 +204,6 @@
   <script type="module" src="sidepanel.js"></script>
   <script type="module" src="report.js"></script>
   <script type="module" src="contact.js"></script>
+  <script type="module" src="actions.js"></script>
 </body>
 </html>

@@ -5,6 +5,7 @@ import * as queue from './queue.js';
 import { ALARM_NEXT, ALARM_WATCHDOG } from './scheduler.js';
 import { injectWajs } from './injector.js';
 import * as autoreply from './autoreply.js';
+import * as coop from './coop.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
 import { KEYS, update, getSettings, saveSettings, DEFAULT_SETTINGS } from '../shared/storage.js';
 import { ensureScriptLibrary } from '../shared/scripts.js';
@@ -56,6 +57,9 @@ chrome.runtime.onStartup.addListener(() => {
   queue.onBrowserStartup().catch((err) => log.error(err));
 });
 
+// 点桌面通知：切到 WhatsApp 网页版
+chrome.notifications?.onClicked.addListener((id) => coop.onNotificationClicked(id).catch((err) => log.error(err)));
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   queue.onTabRemoved(tabId).catch((err) => log.error(err));
 });
@@ -95,6 +99,11 @@ const handlers = {
     return {};
   },
   'content:incoming': (msg, sender) => autoreply.onIncoming(sender.tab?.id, msg),
+  'content:outgoing': (msg, sender) => autoreply.onOutgoing(sender.tab?.id, msg),
+  // 侧边栏 / 数据表：撤销自动推进、视频审核、恢复自动回复
+  'coop:undo': (msg) => coop.undoAction(msg.id),
+  'coop:review': (msg) => coop.reviewVideo({ phone: msg.phone, pass: Boolean(msg.pass) }),
+  'coop:resume': (msg) => coop.resumeTakeover(msg.phone),
   // WhatsApp 页面的日志（内容脚本不能直接写存储，交给后台写入）
   'log:add': (msg) => {
     appendEntries((msg.entries || []).slice(0, 50).map((e) => ({ ...e, scope: `页面:${e.scope || ''}` })));

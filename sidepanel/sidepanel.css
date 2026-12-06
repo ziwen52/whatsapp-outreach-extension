@@ -111,3 +111,19 @@ dialog .confirm { display: flex; gap: 6px; align-items: flex-start; margin: 8px 
 .report-table tfoot td { position: sticky; bottom: 0; background: #f6f8fa; font-weight: 600; border-top: 1px solid var(--border); }
 .report-table td.zero { color: #c0c4cc; }
 .open-pages { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+.actions li { display: flex; gap: 6px; align-items: baseline; }
+.actions li span { flex: 1; }
+.actions li.stage span, .actions li.review span { color: #5b21b6; }
+.actions li.reply span { color: var(--primary); }
+.actions li.takeover span { color: #a36200; }
+.actions li.undone span { color: var(--muted); text-decoration: line-through; }
+.review-card { border-color: #c4b5fd; background: #faf5ff; }
+.review { border-top: 1px dashed #ddd6fe; padding: 6px 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.review:first-child { border-top: none; }
+.review-head { display: flex; gap: 8px; align-items: center; }
+.review-head a { margin-left: auto; }
+.review label { display: flex; gap: 6px; align-items: center; }
+.small-btn { padding: 4px 10px; font-size: 13px; }
+.contact .takeover { color: #a36200; font-size: 13px; }
+.main-switch { border: 2px solid var(--primary); }

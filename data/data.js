@@ -258,6 +258,20 @@ function renderRow(record, index) {
       sel.append(new Option('其他（自己填写）…', CUSTOM_STATUS));
       sel.value = record.状态;
       td.append(sel);
+    } else if (col === '人工跟进') {
+      // 人工跟进中：暂停对他的自动回复，点「恢复」或清空这一格即恢复
+      td.className = 'col-人工跟进 takeover';
+      const text = document.createElement('span');
+      text.textContent = record.人工跟进 || '';
+      td.append(text);
+      if (String(record.人工跟进 || '').trim()) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'takeover-btn';
+        btn.textContent = '恢复';
+        btn.title = '恢复对这位达人的自动回复';
+        td.append(btn);
+      }
     } else if (col === '收件地址') {
       // 完整地址加密存在本机，表格里只显示「城市, 国家」
       td.className = `col-${col} address`;
@@ -363,6 +377,25 @@ function bindEvents() {
   const tbody = $('tbody');
   tbody.addEventListener('change', onTableChange);
   tbody.addEventListener('click', (e) => {
+    const resume = e.target.closest?.('.takeover-btn');
+    if (resume) {
+      const rec = state.records.find((r) => r.id === resume.closest('tr').dataset.id);
+      if (rec) {
+        resume.disabled = true;
+        chrome.runtime
+          .sendMessage({ type: 'coop:resume', phone: rec.手机号 })
+          .then((res) => {
+            if (!res?.ok) throw new Error(res?.error || '后台没有响应');
+            toast(`已恢复对 ${rec.客户名 || rec.手机号} 的自动回复`);
+            scheduleReload();
+          })
+          .catch((err) => {
+            resume.disabled = false;
+            toast(`恢复失败：${err.message}`, 'error');
+          });
+      }
+      return;
+    }
     const addr = e.target.closest?.('.address-btn');
     if (addr) {
       const rec = state.records.find((r) => r.id === addr.closest('tr').dataset.id);

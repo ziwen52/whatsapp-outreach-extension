@@ -463,12 +463,71 @@ function observePage(onChange) {
  * 收到新消息时回调。DOM 方式只能看到当前打开的对话（用 MutationObserver 监听）。
  * 号码从消息的 data-id 里取（@lid 对话取不到号码，phone 为空）。只回调对方发来的消息。
  */
+/**
+ * 只把「新出现在对话最下面」的消息当作新消息：切换对话、往上翻加载出来的历史消息不算。
+ * 返回 isFresh(el)：对话标题变了就把当前所有消息记为已见；只看最后几条消息。
+ */
+function freshTracker(seen) {
+  let title = chatTitleText();
+  return (el) => {
+    const now = chatTitleText();
+    if (now !== title) {
+      // 换了对话：把这个对话里已经有的消息都记为已见
+      title = now;
+      for (const row of [...queryAll('incomingMessage'), ...queryAll('outgoingMessage')]) seen.add(messageKey(row));
+      return false;
+    }
+    const rows = queryAll('chatMessage');
+    const index = rows.findIndex((r) => r === el || r.contains(el) || el.contains(r));
+    return index < 0 || index >= rows.length - 5;
+  };
+}
+
+/** 发送图片：DOM 驱动不支持（需要切换到 wa-js 驱动）。 */
+export async function sendImage() {
+  throw new DriverError('图片需要切换到 wa-js 驱动', { possiblySent: false });
+}
+
+/**
+ * 自己发出的新消息（当前打开的对话）：插件发的和手动发的都会报告，由后台区分（判断「人工接管」）。
+ * callback({ id, phone, chatId, text, type, at })
+ */
+export function onOutgoingMessage(callback) {
+  const seen = new Set(queryAll('outgoingMessage').map(messageKey));
+  const isFresh = freshTracker(seen);
+  return observePage(() => {
+    for (const el of queryAll('outgoingMessage')) {
+      const key = messageKey(el);
+      if (seen.has(key)) continue;
+      if (!isFresh(el)) {
+        seen.add(key);
+        continue;
+      }
+      seen.add(key);
+      const chatId = chatIdOfMessage(el);
+      if (chatId && !/@(c\.us|lid)$/.test(chatId)) continue;
+      const text = readRichText(query('messageText', el) || el).trim();
+      const phone = phoneOfChat(chatId) || currentChatPhone();
+      try {
+        callback({ id: typeof key === 'string' ? key : '', chatId: chatId || (phone ? `${phone}@c.us` : ''), phone, text, type: typeOf(el, text), at: Date.now() });
+      } catch (err) {
+        console.warn('[建联助手:DOM 驱动] 发出消息回调出错', err);
+      }
+    }
+  });
+}
+
 export function onIncomingMessage(callback) {
   const seen = new Set(queryAll('incomingMessage').map(messageKey));
+  const isFresh = freshTracker(seen);
   return observePage(() => {
     for (const el of queryAll('incomingMessage')) {
       const key = messageKey(el);
       if (seen.has(key)) continue;
+      if (!isFresh(el)) {
+        seen.add(key);
+        continue;
+      }
       seen.add(key);
       const chatId = chatIdOfMessage(el);
       if (chatId && !/@(c\.us|lid)$/.test(chatId)) continue; // 群聊等不处理

@@ -41,34 +41,42 @@ export function parseRulesText(text) {
   return { rules, errors };
 }
 
-/** 找出命中的第一条启用规则；没有返回 null。 */
+/**
+ * 找出命中的启用规则；命中多条时取命中的关键词最长（最具体）的那条，一样长取排在前面的。
+ * 没有返回 null。返回的规则带 matchedKeyword。
+ */
 export function matchRule(text, rules) {
   const t = String(text ?? '').toLowerCase();
   if (!t.trim()) return null;
+  let best = null;
   for (const rule of rules || []) {
     if (!rule?.enabled || !String(rule.reply ?? '').trim()) continue;
-    if (splitKeywords(rule.keywords).some((k) => t.includes(k))) return rule;
+    const hit = splitKeywords(rule.keywords)
+      .filter((k) => t.includes(k))
+      .sort((a, b) => b.length - a.length)[0];
+    if (hit && (!best || hit.length > best.matchedKeyword.length)) best = { ...rule, matchedKeyword: hit };
   }
-  return null;
+  return best;
 }
 
 /**
  * 决定是否自动回复（不含等待和发送）。
  * contact：这位客户的自动回复记录 { firstReplyAt, rules: { ruleId: 时间 } }，第一次回复时为 null。
- * 返回 { rule, text } 或 { skip: 原因 }。
+ * 同一客户的同一条话术只回复一次：最具体的那条回复过了，就用还没回复过的里面最具体的。
+ * 返回 { rule, text } 或 { skip: 原因, noMatch }（noMatch：一条都没命中，需要人工处理）。
  */
 export function decideReply({ text, rules, fallback, contact }) {
-  const rule = matchRule(text, rules);
-  if (rule) {
-    if (contact?.rules?.[rule.id]) return { skip: `规则「${rule.keywords}」已对该客户回复过` };
-    return { rule, text: rule.reply.trim() };
-  }
+  const used = (r) => Boolean(contact?.rules?.[r.id]);
+  const rule = matchRule(text, (rules || []).filter((r) => !used(r)));
+  if (rule) return { rule, text: rule.reply.trim() };
+  const usedHit = matchRule(text, (rules || []).filter(used));
+  if (usedHit) return { skip: `话术「${usedHit.keywords}」已对该客户回复过` };
   const isFirst = !contact?.firstReplyAt;
   if (fallback?.enabled && String(fallback.text ?? '').trim() && isFirst) {
     if (contact?.rules?.[FALLBACK_RULE_ID]) return { skip: '兜底话术已回复过' };
-    return { rule: { id: FALLBACK_RULE_ID, keywords: '（兜底话术）' }, text: fallback.text.trim() };
+    return { rule: { id: FALLBACK_RULE_ID, keywords: '（兜底话术）', matchedKeyword: '' }, text: fallback.text.trim() };
   }
-  return { skip: '没有命中任何规则' };
+  return { skip: '没有命中任何自动回复话术', noMatch: true };
 }
 
 // ---- 自测 ----
@@ -88,16 +96,20 @@ export function runSelfTests() {
   check('不区分大小写', matchRule('What is the PRICE?', rules)?.id === 'a');
   check('中文关键词', matchRule('请问报价多少', rules)?.id === 'a');
   check('关闭的规则不匹配', matchRule('send me your catalog', rules) === null);
-  check('按顺序取第一条', matchRule('price and sample', rules)?.id === 'a');
+  check('命中多条取关键词最长的', matchRule('price and sample', rules)?.id === 'c' && matchRule('price and sample', rules)?.matchedKeyword === 'sample');
+  check('一样长取排在前面的', matchRule('price 报价', [{ id: 'x', keywords: 'abcde', reply: '1', enabled: true }, ...rules])?.id === 'a');
+  check('具体的短语优先于单词', matchRule('when will the free wig arrive', [{ id: 'g', keywords: 'wig', reply: '1', enabled: true }, { id: 's', keywords: 'free wig', reply: '2', enabled: true }])?.id === 's');
   const parsed = parseRulesText('price, 价格 → 我们的价格是 10 美元\\n欢迎咨询\n\nsample -> 可以寄样品\n坏行没有箭头\n空回复 → ');
   check('批量导入', parsed.rules.length === 2 && parsed.rules[0].reply === '我们的价格是 10 美元\n欢迎咨询' && parsed.errors.length === 2, parsed);
   const fb = { enabled: true, text: '您好，稍后回复您' };
   check('命中规则', decideReply({ text: 'price?', rules, fallback: fb, contact: null }).rule?.id === 'a');
-  check('同一规则只回复一次', decideReply({ text: 'price?', rules, fallback: fb, contact: { firstReplyAt: 1, rules: { a: 1 } } }).skip);
+  check('同一规则只回复一次', decideReply({ text: 'price?', rules, fallback: fb, contact: { firstReplyAt: 1, rules: { a: 1 } } }).skip && !decideReply({ text: 'price?', rules, fallback: fb, contact: { firstReplyAt: 1, rules: { a: 1 } } }).noMatch);
+  check('最具体的回复过了 → 用没回复过的', decideReply({ text: 'price and sample', rules, fallback: fb, contact: { firstReplyAt: 1, rules: { c: 1 } } }).rule?.id === 'a');
+  check('一条都没命中 → noMatch', decideReply({ text: 'hello', rules, fallback: null, contact: { firstReplyAt: 1, rules: {} } }).noMatch === true);
   check('首次回复用兜底', decideReply({ text: 'hello', rules, fallback: fb, contact: null }).rule?.id === FALLBACK_RULE_ID);
   check('非首次不用兜底', decideReply({ text: 'hello', rules, fallback: fb, contact: { firstReplyAt: 1, rules: {} } }).skip);
   check('兜底关闭', decideReply({ text: 'hello', rules, fallback: { enabled: false, text: 'x' }, contact: null }).skip);
-  const total = 11;
+  const total = 15;
   console.log(`replies.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

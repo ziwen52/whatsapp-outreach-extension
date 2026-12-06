@@ -8,6 +8,7 @@ import * as feishuSheet from './feishu-sheet.js';
 import { logEvent, EVENT } from '../shared/events.js';
 import { STATUS, normalizeStatus, normalizeIntent, normalizeStage, isFollowUpStopped, tagOptions, coopOptions } from './schema.js';
 import { addToBlacklist } from '../shared/blacklist.js';
+import { noteStageChange } from '../shared/coop-state.js';
 
 export {
   COLUMNS,
@@ -85,6 +86,7 @@ async function logChanges(updated, fields) {
   }
   if (wrote('合作阶段') && normalizeStage(prev.合作阶段) !== normalizeStage(updated.合作阶段)) {
     await logEvent({ type: EVENT.INTENT, phone, field: '合作阶段', from: normalizeStage(prev.合作阶段), to: normalizeStage(updated.合作阶段) });
+    await noteStageChange(phone, normalizeStage(updated.合作阶段)); // 停留提醒从现在开始算
   }
 }
 

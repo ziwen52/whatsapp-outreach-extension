@@ -12,16 +12,26 @@
 // 状态存在 chrome.storage.local 的 autoreply_state 键：
 //   { contacts: { 号码: { firstReplyAt, lastIncomingAt, rules: { 规则id: 回复时间 | 'pending' } } },
 //     pending: [待发送的回复], sentLog: [最近一小时的发送时间], recent: [最近 10 条记录], seenIds: [], domUnread }
+// v0.11.0 起：
+//   - 合并对方最近 2 分钟内的消息，只在适用于这位达人（品牌、合作阶段）的自动回复话术里匹配关键词，命中多条取关键词最长的；
+//   - 匹配之前先按消息自动推进合作阶段（background/coop.js），推进后的阶段参与匹配；
+//   - 我手动发过消息 → 人工接管，暂停对这个达人的自动回复（background/coop.js）；
+//   - 每个达人每天最多 autoReplyPerContactDaily 次，全局每小时最多 autoReplyHourlyLimit 次；
+//   - 回复前随机等待 autoReplyDelayMinSec~MaxSec 秒，先发文字，再按顺序发图片（每张间隔 3~8 秒，只有 wa-js 驱动能发图片）；
+//   - 没命中任何话术时不回复，弹桌面通知；每次自动回复写进发送日志（话术 ID + 阶段）和「最近动作」。
 import * as ds from '../datasource/index.js';
-import { STATUS, REPLY_UPDATABLE } from '../datasource/index.js';
+import { STATUS, REPLY_UPDATABLE, coopOptions } from '../datasource/index.js';
 import { matchRefusal, lastMessageText, parseDateTime } from '../shared/followup.js';
 import { logEvent, firstContactAt, EVENT } from '../shared/events.js';
 import { addToBlacklist, blacklistSet } from '../shared/blacklist.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
-import { decideReply } from '../shared/replies.js';
+import { decideReply, matchRule } from '../shared/replies.js';
 import { getLibrary, autoReplyRules } from '../shared/scripts.js';
+import { getImage } from '../shared/images.js';
+import { notePluginSend, addAction } from '../shared/coop-state.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { getRunState, runExclusive } from './queue.js';
+import * as coop from './coop.js';
 import * as scheduler from './scheduler.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -29,8 +39,8 @@ const log = createLogger('自动回复');
 
 export const ALARM_AUTOREPLY = 'wa-outreach:autoreply';
 const LOCK = 'wa-outreach:autoreply';
-const DELAY_MIN_SEC = 20;
-const DELAY_MAX_SEC = 60;
+const MERGE_MS = 2 * 60_000; // 合并对方最近 2 分钟内的消息
+const NO_MATCH_NOTIFY_MS = 10 * 60_000; // 同一达人「没匹配到话术」的通知 10 分钟内只弹一次
 const HOUR_MS = 3600_000;
 const RECENT_LIMIT = 10;
 const SEEN_LIMIT = 300;
@@ -74,7 +84,21 @@ function withRecent(list, entry) {
 
 function contactWith(s, phone, change) {
   const c = s.contacts[phone] || { firstReplyAt: 0, lastIncomingAt: 0, rules: {} };
-  return { ...s.contacts, [phone]: change({ ...c, rules: { ...c.rules } }) };
+  return { ...s.contacts, [phone]: change({ ...c, rules: { ...c.rules }, recentTexts: [...(c.recentTexts || [])], replyTimes: [...(c.replyTimes || [])] }) };
+}
+
+const startOfToday = () => new Date().setHours(0, 0, 0, 0);
+/** 今天已经自动回复这个达人几次。 */
+const repliesToday = (contact) => (contact?.replyTimes || []).filter((t) => t >= startOfToday()).length;
+const randomMs = (min, max) => Math.round((Number(min) + (Number(max) - Number(min)) * Math.random()) * 1000);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Blob → base64（发图片给页面用；消息里不能直接传 Blob）。 */
+async function blobToBase64(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
 }
 
 async function scheduleProcessing() {
@@ -99,12 +123,14 @@ async function markReplied(phone, at, text) {
     await addToBlacklist(phone, `回复了拒绝词「${refusal}」`);
     log.step('对方回复了拒绝词，标为已拒绝并加入黑名单', { phone, result: refusal });
   }
+  const refusedStage = coopOptions(settings).refused;
   for (const r of records) {
     const fields = { 最后回复时间: time, 最后客户消息: lastMessageText({ text }) };
     if (refusal && r.状态 !== STATUS.SENDING) {
       fields.状态 = STATUS.REFUSED;
       fields.下次跟进时间 = '';
       fields.失败原因 = `对方回复了拒绝词「${refusal}」，已加入黑名单`;
+      if (refusedStage) fields.合作阶段 = refusedStage; // 合作阶段改为「不感兴趣」
     } else if (REPLY_UPDATABLE.includes(r.状态)) {
       fields.状态 = STATUS.REPLIED;
       fields.下次跟进时间 = '';
@@ -146,16 +172,29 @@ export function onIncoming(tabId, msg) {
       return {};
     }
 
-    const records = await markReplied(phone, at, text);
-    const name = records[0]?.客户名 || '';
-    const contact = state.contacts[phone] || null;
-    // 记录客户的第一次回复时间（不论是否开启自动回复），用于判断「首次回复」。
-    await patchState((s) => ({ contacts: contactWith(s, phone, (c) => ({ ...c, firstReplyAt: c.firstReplyAt || at, lastIncomingAt: at })) }));
-
     const settings = await getSettings();
-    if (!settings.autoReplyEnabled) return {};
-    // 回复了拒绝词或在黑名单里的号码：永不再联系，也不自动回复
+    const records = await markReplied(phone, at, text);
+    let record = records[0] || null;
+    const name = record?.客户名 || '';
+    const now = Date.now();
+    const firstReplyBefore = state.contacts[phone]?.firstReplyAt || 0; // 这条消息之前有没有回复过（兜底话术只用在第一次回复）
+    // 记录客户的第一次回复时间、最后一条消息时间（不论是否开启自动回复），以及最近 2 分钟内的消息（合并匹配用）。
+    await patchState((s) => ({
+      contacts: contactWith(s, phone, (c) => ({
+        ...c,
+        firstReplyAt: c.firstReplyAt || at,
+        lastIncomingAt: at,
+        recentTexts: [...c.recentTexts.filter((x) => now - x.at < MERGE_MS), { text, at: now }].slice(-20),
+      })),
+    }));
+
+    // 回复了拒绝词或在黑名单里的号码：永不再联系，也不自动回复（拒绝词已在 markReplied 里把阶段改为「不感兴趣」）
     if (matchRefusal(text, settings.refusalKeywords) || (await blacklistSet()).has(phone)) return {};
+
+    // 按消息自动推进合作阶段（不受自动回复开关影响）；推进后的阶段参与下面的匹配
+    record = await coop.autoAdvance(record, text, settings);
+
+    if (!settings.autoReplyEnabled) return {};
     const skip = (detail) => {
       log.step('不自动回复', { phone, result: detail });
       return patchState((s) => ({ recent: withRecent(s.recent, { phone, name, result: '未回复', detail }) }));
@@ -165,51 +204,99 @@ export function onIncoming(tabId, msg) {
       await skip('账号状态异常，已停止自动回复');
       return {};
     }
-    if (settings.autoReplyOnlyKnown && !records.length) {
+    if (settings.autoReplyOnlyKnown && !record) {
       await skip('数据表里没有这个号码');
       return {};
     }
+    const takeover = await coop.takeoverStatus(phone, record);
+    if (takeover.active) {
+      await skip('人工跟进中，暂停自动回复');
+      return {};
+    }
+    const state1 = await getAutoReplyState();
+    const contact = state1.contacts[phone] || null;
+    const perDay = Math.max(1, Number(settings.autoReplyPerContactDaily) || 3);
+    if (repliesToday(contact) >= perDay) {
+      await skip(`今天已经自动回复这位达人 ${perDay} 次，达到上限`);
+      return {};
+    }
 
+    // 合并最近 2 分钟内的消息一起匹配
+    // 用空格连起来（不用换行）：分两条发的「received it」+「today」也能命中「received it today」
+    const combined = (contact?.recentTexts || []).map((x) => x.text).join(' ');
+    const lib = await getLibrary(settings);
+    // 话术库里用途是「自动回复」、启用、适用于这位达人（品牌、合作阶段）的话术，变量按他的记录替换
+    const rules = autoReplyRules(lib, record || { 手机号: phone }, settings);
     const decision = decideReply({
-      text,
-      // 话术库里用途是「自动回复」、启用、适用于这位达人（品牌、合作阶段）的话术，变量按他的记录替换
-      rules: autoReplyRules(await getLibrary(settings), records[0] || { 手机号: phone }, settings),
+      text: combined,
+      rules,
       fallback: { enabled: settings.fallbackReplyEnabled, text: settings.fallbackReplyText },
-      contact,
+      contact: contact ? { ...contact, firstReplyAt: firstReplyBefore } : null,
     });
     if (decision.skip) {
       await skip(decision.skip);
+      // 这条新消息本身什么都没命中（不管合并后是不是命中了已经回复过的话术）：需要我处理
+      if (settings.autoReplyNotifyNoMatch && (decision.noMatch || !matchRule(text, rules))) {
+        await coop.notify(`nomatch:${phone}`, `${name || phone} 发来消息，需要你处理`, `没有匹配的自动回复话术：${String(text).slice(0, 80)}`, { throttleMs: NO_MATCH_NOTIFY_MS });
+      }
       return {};
     }
 
-    const fresh = await getAutoReplyState();
-    if (fresh.sentLog.length + fresh.pending.length >= settings.autoReplyHourlyLimit) {
-      {
-      await skip(`已达到每小时自动回复上限 ${settings.autoReplyHourlyLimit} 条`);
+    const script = lib.items.find((s) => s.id === decision.rule.id);
+    const keyword = decision.rule.matchedKeyword || '';
+    const existing = state1.pending.find((p) => p.phone === phone);
+    if (existing && (existing.keyword || '').length >= keyword.length) {
+      await skip(`已有待发的回复（「${existing.ruleLabel}」）`);
       return {};
     }
+    if (!existing && state1.sentLog.length + state1.pending.length >= settings.autoReplyHourlyLimit) {
+      await skip(`已达到每小时自动回复上限 ${settings.autoReplyHourlyLimit} 次`);
+      return {};
     }
 
-    const delay = Math.round((DELAY_MIN_SEC + (DELAY_MAX_SEC - DELAY_MIN_SEC) * Math.random()) * 1000);
+    const delay = randomMs(settings.autoReplyDelayMinSec ?? 30, settings.autoReplyDelayMaxSec ?? 90);
     const item = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       phone,
       chatId,
       name,
       ruleId: decision.rule.id,
-      ruleLabel: decision.rule.keywords,
+      ruleLabel: script?.name || decision.rule.keywords,
+      keyword,
       text: decision.text,
+      images: script?.images || [],
+      stage: String(record?.合作阶段 ?? ''),
       dueAt: Date.now() + delay,
       tries: 0,
     };
-    log.step('自动回复排队', { phone, result: `规则「${item.ruleLabel}」，${Math.round(delay / 1000)} 秒后` });
-    // 先占位（rules[规则] = 'pending'），保证同一规则不会因为连续几条消息而重复回复。
+    log.step('自动回复排队', { phone, result: `${item.ruleId}「${item.ruleLabel}」，${Math.round(delay / 1000)} 秒后` });
+    // 先占位（rules[话术] = 'pending'），保证同一话术不会因为连续几条消息而重复回复。
+    // 已经有待发的回复、但这次命中的关键词更具体：换成这一条。
     await patchState((s) => ({
-      pending: [...s.pending, item],
-      contacts: contactWith(s, phone, (c) => ({ ...c, rules: { ...c.rules, [item.ruleId]: 'pending' } })),
-      recent: withRecent(s.recent, { phone, name, result: '待回复', detail: `命中「${item.ruleLabel}」，约 ${Math.round(delay / 1000)} 秒后回复` }),
+      pending: [...s.pending.filter((p) => p.phone !== phone), existing ? { ...item, dueAt: existing.dueAt } : item],
+      contacts: contactWith(s, phone, (c) => {
+        if (existing && c.rules[existing.ruleId] === 'pending') delete c.rules[existing.ruleId];
+        return { ...c, rules: { ...c.rules, [item.ruleId]: 'pending' } };
+      }),
+      recent: withRecent(s.recent, { phone, name, result: '待回复', detail: `${existing ? '换成更具体的' : '命中'}「${item.ruleLabel}」（关键词「${keyword || '兜底'}」），约 ${Math.round(((existing?.dueAt ?? item.dueAt) - Date.now()) / 1000)} 秒后回复` }),
     }));
     await scheduleProcessing();
+    return {};
+  });
+}
+
+/** 内容脚本报告的「自己发出的消息」：我手动发的 → 人工接管，取消这个达人待发的自动回复。 */
+export function onOutgoing(tabId, msg) {
+  return serial(async () => {
+    const res = await coop.onOutgoing(msg);
+    if (res.takeover) {
+      const s = await getAutoReplyState();
+      for (const p of s.pending.filter((x) => x.phone === msg.phone)) {
+        await patchState((st) => ({ pending: st.pending.filter((x) => x.id !== p.id) }));
+        await releaseInner(p, '未回复', '我手动回复了，取消待发的自动回复');
+      }
+      await scheduleProcessing();
+    }
     return {};
   });
 }
@@ -266,17 +353,50 @@ function takeDue() {
   });
 }
 
-function release(item, result, detail) {
+/** 放弃一条待发的回复（去掉占位）。调用方已持有自动回复锁时用这个。 */
+function releaseInner(item, result, detail) {
   log.step(result === '回复失败' ? '自动回复失败' : '取消自动回复', { phone: item.phone, level: result === '回复失败' ? 'warn' : 'info', result: detail });
-  return serial(() =>
-    patchState((s) => ({
-      contacts: contactWith(s, item.phone, (c) => {
-        if (c.rules[item.ruleId] === 'pending') delete c.rules[item.ruleId];
-        return c;
-      }),
-      recent: withRecent(s.recent, { phone: item.phone, name: item.name, result, detail }),
-    })),
-  );
+  return patchState((s) => ({
+    contacts: contactWith(s, item.phone, (c) => {
+      if (c.rules[item.ruleId] === 'pending') delete c.rules[item.ruleId];
+      return c;
+    }),
+    recent: withRecent(s.recent, { phone: item.phone, name: item.name, result, detail }),
+  }));
+}
+
+function release(item, result, detail) {
+  return serial(() => releaseInner(item, result, detail));
+}
+
+/** 文字发出后按顺序发图片（只有 wa-js 驱动能发）。返回说明文字（例如「图片需要切换到 wa-js 驱动」），全部成功返回空。 */
+async function sendImages(item, settings) {
+  const ids = item.images || [];
+  if (!ids.length) return '';
+  if (settings.sendDriver !== 'wajs') return `有 ${ids.length} 张图片没发：图片需要切换到 wa-js 驱动`;
+  const tab = await findWhatsAppTab();
+  if (!tab) return '图片没发：WhatsApp 网页版没有打开';
+  let sent = 0;
+  for (const id of ids) {
+    await sleep(randomMs(settings.autoReplyImageGapMinSec ?? 3, settings.autoReplyImageGapMaxSec ?? 8));
+    const img = await getImage(id);
+    if (!img) continue; // 图片被删了
+    const image = { base64: await blobToBase64(img.blob), mimetype: img.type || img.blob.type || 'image/jpeg', filename: `${id}.${(img.type || 'image/jpeg').split('/')[1] || 'jpg'}` };
+    await notePluginSend(item.phone, '', 'image');
+    let res;
+    try {
+      res = await withTimeout(chrome.tabs.sendMessage(tab.id, { type: 'wa:sendImage', phone: item.phone, chatId: item.chatId, image, caption: '', driver: 'wajs' }), 180_000, 'TIMEOUT');
+    } catch (err) {
+      res = { ok: false, error: err.message === 'TIMEOUT' ? '页面 3 分钟没有回报' : err.message, possiblySent: err.message === 'TIMEOUT' };
+    }
+    if (!res?.ok) {
+      log.step('自动回复的图片没发出', { phone: item.phone, level: 'warn', result: res?.error || '未知原因' });
+      // 可能已经发出时不再继续发后面的，避免顺序乱掉或重复
+      return `第 ${sent + 1} 张图片${res?.possiblySent ? '可能没发出' : '没发出'}：${res?.error || '未知原因'}${ids.length - sent > 1 ? '，后面的也没发' : ''}`;
+    }
+    sent += 1;
+  }
+  return '';
 }
 
 /** 闹钟到点：逐条发送到期的回复（可重复调用）。 */
@@ -296,10 +416,22 @@ export async function processDue() {
     }
     const s = await getAutoReplyState();
     if (s.sentLog.length >= settings.autoReplyHourlyLimit) {
-      await release(item, '未回复', `已达到每小时自动回复上限 ${settings.autoReplyHourlyLimit} 条`);
+      await release(item, '未回复', `已达到每小时自动回复上限 ${settings.autoReplyHourlyLimit} 次`);
+      continue;
+    }
+    const perDay = Math.max(1, Number(settings.autoReplyPerContactDaily) || 3);
+    if (repliesToday(s.contacts[item.phone]) >= perDay) {
+      await release(item, '未回复', `今天已经自动回复这位达人 ${perDay} 次，达到上限`);
+      continue;
+    }
+    // 排队期间我手动回复了：不发
+    const rec = (await ds.listAll()).find((r) => r.手机号 === item.phone) || null;
+    if ((await coop.takeoverStatus(item.phone, rec)).active) {
+      await release(item, '未回复', '人工跟进中，暂停自动回复');
       continue;
     }
 
+    await notePluginSend(item.phone, item.text, 'text'); // 先记下，页面回报「自己发出的消息」时就知道是插件发的
     const res = await dispatch(item, settings);
     if (res.busy) {
       if (item.tries + 1 >= DOM_BUSY_MAX_TRIES) {
@@ -310,12 +442,19 @@ export async function processDue() {
       continue;
     }
     if (res.ok) {
-      log.step('已自动回复', { phone: item.phone, result: `规则「${item.ruleLabel}」` });
+      log.step('已自动回复', { phone: item.phone, result: `${item.ruleId}「${item.ruleLabel}」` });
       await serial(() =>
         patchState((st) => ({
           sentLog: [...st.sentLog, Date.now()],
-          contacts: contactWith(st, item.phone, (c) => ({ ...c, rules: { ...c.rules, [item.ruleId]: Date.now() } })),
-          recent: withRecent(st.recent, { phone: item.phone, name: item.name, result: '已自动回复', detail: `「${item.ruleLabel}」` }),
+          contacts: contactWith(st, item.phone, (c) => ({ ...c, rules: { ...c.rules, [item.ruleId]: Date.now() }, replyTimes: [...c.replyTimes.filter((t) => t >= startOfToday()), Date.now()] })),
+        })),
+      );
+      const imageNote = await sendImages(item, settings);
+      await logEvent({ type: EVENT.AUTO_REPLY, phone: item.phone, templateId: item.ruleId, stage: item.stage, driver: settings.sendDriver });
+      await addAction({ kind: 'reply', phone: item.phone, name: item.name || item.phone, label: `自动回复 ${item.ruleId}「${item.ruleLabel}」${item.images?.length ? `（${imageNote ? '文字已发' : `文字 + ${item.images.length} 张图片`}）` : ''}${imageNote ? `；${imageNote}` : ''}` });
+      await serial(() =>
+        patchState((st) => ({
+          recent: withRecent(st.recent, { phone: item.phone, name: item.name, result: '已自动回复', detail: `「${item.ruleLabel}」${imageNote ? `；${imageNote}` : ''}` }),
         })),
       );
     } else if (res.possiblySent) {
@@ -324,7 +463,7 @@ export async function processDue() {
       await serial(() =>
         patchState((st) => ({
           sentLog: [...st.sentLog, Date.now()],
-          contacts: contactWith(st, item.phone, (c) => ({ ...c, rules: { ...c.rules, [item.ruleId]: Date.now() } })),
+          contacts: contactWith(st, item.phone, (c) => ({ ...c, rules: { ...c.rules, [item.ruleId]: Date.now() }, replyTimes: [...c.replyTimes, Date.now()] })),
           recent: withRecent(st.recent, { phone: item.phone, name: item.name, result: '回复未确认', detail: `${res.error}（可能已发出，不再重发）` }),
         })),
       );

@@ -146,6 +146,7 @@ export function parsePurpose(text) {
   }
   if (/开场|打招呼|开发信|首次|opener|greeting/.test(t)) return { purpose: PURPOSE.OPENER };
   if (/自动回复|回复|auto|reply|faq/.test(t)) return { purpose: PURPOSE.AUTOREPLY };
+  if (/停留|超时|nudge/.test(t)) return { purpose: PURPOSE.NUDGE };
   if (/提醒|reminder/.test(t)) return { purpose: PURPOSE.REMINDER };
   return null;
 }

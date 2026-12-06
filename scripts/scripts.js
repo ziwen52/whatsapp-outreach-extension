@@ -47,6 +47,7 @@ const PURPOSE_OPTIONS = [
   ['followup:5', '第 5 轮跟进'],
   ['autoreply', '自动回复'],
   ['reminder', '阶段提醒'],
+  ['nudge', '停留提醒'],
 ];
 const purposeKey = (s) => (s.purpose === PURPOSE.FOLLOWUP ? `followup:${s.round || 2}` : s.purpose);
 const fromPurposeKey = (key) => {
@@ -180,7 +181,7 @@ function statsLines(s) {
   const home = s.purpose === PURPOSE.OPENER ? 1 : s.purpose === PURPOSE.FOLLOWUP ? s.round : 0;
   if (home && !rounds.includes(home)) rounds.unshift(home);
   if (!rounds.length) {
-    box.textContent = s.purpose === PURPOSE.AUTOREPLY ? '自动回复不计入发送统计' : '阶段提醒不计入发送统计';
+    box.textContent = s.purpose === PURPOSE.AUTOREPLY ? '自动回复不计入发送统计（发送记录在发送日志里）' : s.purpose === PURPOSE.NUDGE ? '停留提醒不计入发送统计（发送记录在发送日志里）' : '阶段提醒是手动发的，不计入发送统计';
     box.classList.add('meta');
     return box;
   }

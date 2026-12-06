@@ -14,7 +14,7 @@ const CALL_TIMEOUT_MS = 30_000;
 
 let seq = 0;
 const pending = new Map(); // 请求 id → { resolve, reject, timer }
-const listeners = { stream_mode: new Set(), incoming: new Set(), ready: new Set() };
+const listeners = { stream_mode: new Set(), incoming: new Set(), outgoing: new Set(), ready: new Set() };
 
 window.addEventListener('message', (event) => {
   if (event.source !== window) return;
@@ -162,6 +162,25 @@ export async function getCurrentChat() {
 export async function hasReplySince(phone, since) {
   const messages = await getRecentMessages(phone, 50);
   return { replies: repliesSince(messages, Number(since) || 0), total: messages.length };
+}
+
+/** 自己发出的新消息（插件发的和手动发的），用于判断「人工接管」。 */
+export function onOutgoingMessage(callback) {
+  listeners.outgoing.add(callback);
+  call('subscribeIncoming').catch((err) => console.warn('[建联助手:wa-js] 订阅新消息失败', err?.message || err));
+  return () => listeners.outgoing.delete(callback);
+}
+
+/** 发送一张图片：image = { base64, mimetype, filename }，caption 可空。失败时抛 DriverError。 */
+export async function sendImage(phone, image, caption = '', { signal, chatId } = {}) {
+  try {
+    await call('sendImage', { phone, chatId, ...image, caption }, { timeout: 150_000, signal });
+    return { ok: true };
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    if (err.code === 'NOT_REGISTERED') throw new DriverError(REASON.NOT_REGISTERED);
+    throw new DriverError(err.message || '发送图片失败', { possiblySent: err.possiblySent !== false, driverError: err.code !== 'NO_IMAGE_API' });
+  }
 }
 
 export function onIncomingMessage(callback) {

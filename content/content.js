@@ -72,6 +72,7 @@
         return res;
       }
       wajs.onIncomingMessage((m) => send({ type: 'content:incoming', driver: 'wajs', ...m }));
+      wajs.onOutgoingMessage((m) => send({ type: 'content:outgoing', driver: 'wajs', ...m }));
       return res;
     })();
     return streamWatch;
@@ -85,6 +86,7 @@
     const dom = await loadDriver('dom');
     report('info', '开始监听新消息', 'DOM 驱动：只能看到当前打开的对话');
     dom.onIncomingMessage((m) => send({ type: 'content:incoming', driver: 'dom', ...m }));
+    dom.onOutgoingMessage((m) => send({ type: 'content:outgoing', driver: 'dom', ...m }));
     dom.onUnreadChange((count) => send({ type: 'content:domUnread', count }));
   }
 
@@ -108,6 +110,23 @@
     }
   }
 
+  /** 自动回复的图片（只有 wa-js 驱动能发）。返回 { ok } 或 { ok: false, error, possiblySent }。 */
+  async function sendImageReply({ phone, chatId, image, caption, driver }) {
+    try {
+      if (driver !== 'wajs') {
+        const dom = await loadDriver('dom');
+        await dom.sendImage();
+      }
+      const wajs = await loadDriver('wajs');
+      const init = await wajs.init();
+      if (!init.ok) return { ok: false, error: init.reason, possiblySent: false };
+      await wajs.sendImage(phone, image, caption, { chatId });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err), possiblySent: Boolean(err?.possiblySent) };
+    }
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     switch (msg?.type) {
       case 'wa:open': // DOM 驱动：跳转到 /send 链接（会刷新页面）
@@ -122,6 +141,9 @@
         return false;
       case 'wa:reply':
         sendReply(msg).then(sendResponse);
+        return true;
+      case 'wa:sendImage':
+        sendImageReply(msg).then(sendResponse);
         return true;
       case 'wa:currentChat':
         currentChat(msg).then(sendResponse);

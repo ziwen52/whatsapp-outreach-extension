@@ -1,25 +1,44 @@
 {
   "manifest_version": 3,
   "name": "WhatsApp 建联助手",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "从数据表读取客户号码，在 WhatsApp Web 上逐个发送开场白，并把结果写回数据表。",
   "minimum_chrome_version": "116",
-  "permissions": ["storage", "unlimitedStorage", "alarms", "tabs", "sidePanel", "scripting"],
-  "host_permissions": ["https://web.whatsapp.com/*", "https://open.feishu.cn/*"],
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "alarms",
+    "tabs",
+    "sidePanel",
+    "scripting",
+    "notifications"
+  ],
+  "host_permissions": [
+    "https://web.whatsapp.com/*",
+    "https://open.feishu.cn/*"
+  ],
   "background": {
     "service_worker": "background/service-worker.js",
     "type": "module"
   },
   "action": {
-    "default_title": "打开 WhatsApp 建联助手"
+    "default_title": "打开 WhatsApp 建联助手",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
   },
   "side_panel": {
     "default_path": "sidepanel/sidepanel.html"
   },
   "content_scripts": [
     {
-      "matches": ["https://web.whatsapp.com/*"],
-      "js": ["content/content.js"],
+      "matches": [
+        "https://web.whatsapp.com/*"
+      ],
+      "js": [
+        "content/content.js"
+      ],
       "run_at": "document_start"
     }
   ],
@@ -31,11 +50,19 @@
         "content/drivers/dom-driver.js",
         "content/drivers/wajs-driver.js"
       ],
-      "matches": ["https://web.whatsapp.com/*"]
+      "matches": [
+        "https://web.whatsapp.com/*"
+      ]
     }
   ],
   "options_ui": {
     "page": "options/options.html",
     "open_in_tab": true
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
   }
 }

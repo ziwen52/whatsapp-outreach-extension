@@ -16,6 +16,7 @@ export const KEYS = Object.freeze({
   FEISHU_WIKI: 'feishu_wiki', // 知识库节点 token → 表格真实 token 的缓存
   BLACKLIST: 'blacklist', // 黑名单：号码 → { at, reason }，永不再联系
   FOLLOWUP_HISTORY: 'followup_history', // 每个号码收到过的话术（防止同一客户收到重复话术）
+  COOP_STATE: 'coop_state', // 人工接管、最近动作（可撤销）、插件刚发出的消息、合作阶段停留时间（background/coop.js）
   SCRIPTS: 'script_library', // 话术库（shared/scripts.js），v0.10.0 起替代设置里的开场白、跟进话术和自动回复规则
   // 发送日志在 events:YYYY-MM-DD、events_days、contacted_phones 键，由 shared/events.js 独占维护
 });
@@ -42,7 +43,24 @@ export const DEFAULT_SETTINGS = Object.freeze({
   sessionLimit: 20, // 单次会话上限（每次点「开始」算一次会话）
   autoReplyEnabled: false, // 自动回复总开关（侧边栏），默认关闭
   autoReplyOnlyKnown: true, // 只对数据表里有记录的号码自动回复
-  autoReplyHourlyLimit: 10, // 每小时自动回复条数上限
+  autoReplyHourlyLimit: 20, // 全局每小时自动回复次数上限
+  autoReplyPerContactDaily: 3, // 每个达人每天最多自动回复次数
+  autoReplyDelayMinSec: 30, // 回复前随机等待（秒）
+  autoReplyDelayMaxSec: 90,
+  autoReplyImageGapMinSec: 3, // 文字发出后，每张图片之间的间隔（秒）
+  autoReplyImageGapMaxSec: 8,
+  autoReplyNotifyNoMatch: true, // 没匹配到自动回复话术时弹桌面通知
+  takeoverHours: 24, // 我手动发过消息后，暂停对这个达人自动回复的小时数
+  takeoverForever: false, // 改成永久暂停（直到在数据表里手动恢复）
+  autoAdvanceEnabled: true, // 按消息自动推进合作阶段（视频链接、TK 账号、收货）
+  receivedKeywords: 'received, got it, got the, arrived, came today, delivered, 收到了, 到了, 收到货', // 「已收货」类关键词
+  // 合作阶段停留提醒：{ 阶段: { value, unit: minute|hour|day, max } }，停留超过这么久（期间对方没发消息）就发「停留提醒」话术，最多 max 次
+  coopNudges: { 已收货: { value: 5, unit: 'day', max: 2 } },
+  coopInterestedStage: '有意向',
+  coopShippedStage: '已寄样',
+  coopReceivedStage: '已收货',
+  coopVideoStage: '视频已发布',
+  coopDoneStage: '已完成',
   replyRules: [], // 旧版自动回复规则（v0.10.0 起迁移到话术库，只用于迁移）
   greetingId: '', // 侧边栏选定的打招呼语（话术 ID），空 = 每次随机
   brands: [], // 品牌配置（shared/scripts.js 的 normalizeBrand）

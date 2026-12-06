@@ -40,7 +40,9 @@
 
   // 可选函数：缺少时相应功能降级（@lid 对话查不到号码），不影响发送。
   // WPP.chat.getActiveChat：侧边栏显示当前对话的客户（已对照 4.8.5 核对：ChatStore.findFirst(e => e.active)）
-  const OPTIONAL = { contact: ['getPnLidEntry'], chat: ['getActiveChat'] };
+  // WPP.chat.sendFileMessage：自动回复发图片（已对照 4.8.5 核对：sendFileMessage(chatId, 文件, { type: 'image', caption, mimetype, filename })，
+  //   文件可以是 Blob；会先检查大小上限）。缺少时只发文字。
+  const OPTIONAL = { contact: ['getPnLidEntry'], chat: ['getActiveChat', 'sendFileMessage'] };
 
   /** 逐项检查用到的 WPP 函数：[{ name, ok, optional }]。 */
   function checkFunctions() {
@@ -93,8 +95,10 @@
     try {
       // 已对照 4.8.5 核对：事件名是 WPP.on('chat.new_message')（没有 WPP.chat.on）。
       w.on('chat.new_message', (msg) => {
-        if (!forwardIncoming || !msg || msg.id?.fromMe) return; // 只处理对方发来的
-        forwardIncomingMessage(msg).catch((err) => console.warn('[建联助手:wa-js] 处理新消息失败', err));
+        if (!forwardIncoming || !msg) return;
+        // 自己发出的（包括在手机上手动发的）：报告给扩展判断「人工接管」；对方发来的：回复识别、自动回复
+        const handler = msg.id?.fromMe ? forwardOutgoingMessage : forwardIncomingMessage;
+        handler(msg).catch((err) => console.warn('[建联助手:wa-js] 处理新消息失败', err));
       });
     } catch (err) {
       console.warn('[建联助手:wa-js] 监听新消息失败', err);
@@ -131,6 +135,15 @@
     if (!isPersonalChat(chatId)) return;
     const text = String(msg.body ?? msg.caption ?? '') || (msg.type ? `[${msg.type}]` : '');
     emit('incoming', { id: idString(msg.id), chatId, phone: await phoneOf(chatId), text, at: Date.now() });
+  }
+
+  /** 自己发出的单聊消息（插件发的和手动发的都有，由扩展按「插件刚发过的内容」区分）。 */
+  async function forwardOutgoingMessage(msg) {
+    const chatId = idString(msg.id?.remote) || idString(msg.to);
+    if (!isPersonalChat(chatId)) return;
+    const type = String(msg.type || '');
+    const text = String(type === 'chat' ? msg.body ?? '' : msg.caption ?? '');
+    emit('outgoing', { id: idString(msg.id), chatId, phone: await phoneOf(chatId), text, type, at: Date.now() });
   }
 
   // ---------- 号码 → 对话 ID ----------
@@ -224,6 +237,33 @@
       }
       if (!result || !(Number(result.ack) >= 1)) throw fail(MSG.ACK_TIMEOUT, { possiblySent: true });
       return { id: idString(result.id), ack: Number(result.ack), text };
+    },
+
+    /** 发送一张图片（base64 + 类型），等到「已发出」。 */
+    async sendImage({ phone, chatId, base64, mimetype, filename, caption }) {
+      if (typeof WPP().chat.sendFileMessage !== 'function') throw fail('当前 wa-js 版本没有发送图片的函数', { code: 'NO_IMAGE_API' });
+      const target = chatId ? { exists: true, id: chatId, ids: [chatId] } : await resolveTarget(phone);
+      if (!target.exists) throw fail(MSG.NOT_REGISTERED, { code: 'NOT_REGISTERED' });
+      const bin = atob(base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const file = new Blob([bytes], { type: mimetype });
+      let result;
+      try {
+        const sending = WPP().chat.sendFileMessage(target.id, file, { type: 'image', mimetype, filename, caption: caption || undefined, markIsRead: false, waitForAck: true });
+        result = await Promise.race([
+          sending,
+          sleep(SEND_TIMEOUT_MS).then(() => {
+            throw fail(MSG.ACK_TIMEOUT, { possiblySent: true });
+          }),
+        ]);
+      } catch (err) {
+        if (err.possiblySent) throw err;
+        const tooLarge = err?.code === 'file_too_large' || /file_too_large/.test(String(err?.message || err));
+        throw fail(`发送图片出错：${err?.message || err}`, { possiblySent: !tooLarge });
+      }
+      if (!result || !(Number(result.ack) >= 1)) throw fail(MSG.ACK_TIMEOUT, { possiblySent: true });
+      return { id: idString(result.id), ack: Number(result.ack) };
     },
 
     /** 最近 limit 条消息（从旧到新）：{ fromMe, at（毫秒）, type, text }。图片等的 body 是缩略图，只取 caption。 */

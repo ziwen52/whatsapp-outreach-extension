@@ -63,7 +63,7 @@ Did it arrive safely? Hope you love it! 💕 Let me know if you have any questio
 
 ## 视频提醒
 阶段：已收货
-用途：阶段提醒
+用途：停留提醒
 备注：温馨提醒一下视频的事情：{视频要求}，记得标注 {品牌账号} 并标明是品牌合作（{合作标注}）。拍好了把链接发我就行！
 Friendly reminder about the video 🎬 {视频要求}. Don't forget to tag {品牌账号} and mark it as a brand partnership ({合作标注}). Just send me the link when it's up!
 
@@ -102,6 +102,20 @@ If you have creator friends who love hair content, feel free to introduce them t
 用途：阶段提醒
 备注：谢谢你的时间！这次的合作方向可能不太合适，希望以后有机会再合作。
 Thank you so much for your time! This campaign might not be the best fit right now, but we'd love to work together in the future 🙏
+
+## 自动回复 - 收到货了
+阶段：已寄样, 已收货
+用途：自动回复
+关键词：received, got it, arrived, delivered, 收到了, 到了
+备注：太好了，收到就好！希望你喜欢 💕 视频要求：{视频要求}。记得标注 {品牌账号} 并标明品牌合作（{合作标注}）。（可以在话术管理里给这条加上视频示意图）
+Yay, so glad it arrived! 💕 Hope you love it. Quick reminder for the video: {视频要求}. Please tag {品牌账号} and mark it as a brand partnership ({合作标注}). Can't wait to see it!
+
+## 自动回复 - 发来视频链接后致谢
+阶段：视频已发布
+用途：自动回复
+关键词：tiktok.com, my video, posted, 发了, 视频链接
+备注：谢谢！我们这就看看你的视频，有需要调整的会告诉你。
+Thank you so much! 🥰 We'll take a look at your video and let you know if anything needs a small tweak.
 
 ## 自动回复 - 需要购买吗
 用途：自动回复

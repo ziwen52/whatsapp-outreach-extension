@@ -12,7 +12,7 @@
 
 1. **运行方式**：Manifest V3，原生 JavaScript（ES modules），不使用任何打包工具；以「加载已解压的扩展程序」的方式运行。
 2. **权限最小化**：
-   - `permissions`：只有 `storage`、`unlimitedStorage`、`alarms`、`tabs`、`sidePanel`、`scripting`（阶段 4 加入，用于把 wa-js 注入页面）。
+   - `permissions`：只有 `storage`、`unlimitedStorage`、`alarms`、`tabs`、`sidePanel`、`scripting`（阶段 4 加入，用于把 wa-js 注入页面）、`notifications`（v0.11.0 加入：自动回复没匹配到话术、达人发来视频待审核、停留提醒次数用完时弹桌面通知）。
    - `host_permissions`：`https://web.whatsapp.com/*` 和 `https://open.feishu.cn/*`（阶段 7 加入，飞书数据源）。
    - 不得擅自新增权限；确需新增时先说明理由。
 3. **统一数据源接口**：所有数据读写必须经过 `datasource/index.js`，接口固定为：
@@ -25,7 +25,7 @@
    业务代码（background、data、sidepanel、content 等）不能直接访问存储中的数据表。已有 `datasource/local.js`（本地）和 `datasource/feishu-sheet.js`（飞书电子表格），在 `index.js` 的 `IMPLEMENTATIONS` 里登记。
    - 列名和状态常量在 `datasource/schema.js`，通过 `index.js` 再导出（`COLUMNS`、`STATUS`、`STATUS_LIST`）。
    - 辅助接口 `onChange(callback)`：数据变化时回调，用于界面自动刷新；不支持推送的数据源用轮询实现。
-   - 记录结构：`{ id, createdAt, ...26 个固定列 }`，列值一律是字符串；手机号存清洗后的纯数字。
+   - 记录结构：`{ id, createdAt, ...27 个固定列 }`，列值一律是字符串；手机号存清洗后的纯数字。
 4. **选择器集中管理**：WhatsApp 页面元素的定位只写在 `content/selectors.js` 一个文件里。
    - 优先使用 `aria-label`、`data-testid`、`role`、`contenteditable` 等属性，不依赖混淆过的 class 名。
    - 每个元素准备 2~3 个备选选择器，按顺序尝试。
@@ -85,11 +85,17 @@
 18. **话术库、品牌、达人合作**（v0.10.0）：
     - 话术库在 `script_library` 键，读写只用 `shared/scripts.js`（`getLibrary` / `updateLibrary`，ID 用 `nextScriptId`，只增不减）。设置里的 `templates` / `followUpTemplates` / `replyRules` / `openers` 等**只用于迁移**，不要再读；第一次运行由后台 `ensureScriptLibrary` 迁移（保留原 ID，`greetingIndex` 换成 `greetingId`）。
     - 选话术一律用 `chooseOpener` / `followUpCandidates` + `chooseFollowUp` / `autoReplyRules`：按记录的「合作品牌」「合作阶段」筛选，用 `renderScript` 替换变量；用了品牌变量却没有品牌配置时返回 error，**不得发送缺字的消息**。任务带 `templateId`。
-    - 图片在 IndexedDB（`shared/idb.js` / `shared/images.js`），话术和品牌只存图片 id；超过 1MB 压成 JPG、长边 ≤ 1600；删除后用 `deleteUnusedImages(usedImageIds(...))` 清理。**图片目前不随消息发送**（需要两种驱动都支持并核对 WPP 函数）。
+    - 图片在 IndexedDB（`shared/idb.js` / `shared/images.js`），话术和品牌只存图片 id；超过 1MB 压成 JPG、长边 ≤ 1600；删除后用 `deleteUnusedImages(usedImageIds(...))` 清理。自动回复会在文字之后发图片（只有 wa-js 驱动，见第 19 条）；开场白、跟进、停留提醒目前只发文字。
     - 合作阶段可自定义（设置 `coopStages` / `coopEndStages` / `coopStopStages` / `coopRefusedStage` / `coopFirstStage`），一律通过 `coopOptions(settings)` 读取，**不要写死阶段名**。规则在 `datasource/index.js` 的 `updateRecord`：停止跟进的阶段清空下次跟进时间、「待跟进」改「已建联·等待回复」；等同已拒绝的阶段 = 已拒绝 + 黑名单；`isFollowUpStopped(record, settings)` 也认这些。第一次发出后空的合作阶段记为 `first`。
     - 示例话术在 `scripts/samples/creator-gifting.md`，AI 整理提示词在 `scripts/ai-prompt.js`。插件面向的是合规的达人寄样合作：不写要求评价、按评价付款、先买后退款、规避平台检测的功能或话术。
     - 收件地址只用 `shared/address.js`：AES-GCM 加密存在 IndexedDB（密钥不可导出），按手机号存；数据表只写「城市, 国家」。**完整地址不得写进数据表、飞书、CSV、日志**。
     - 文档导入在 `scripts/docimport.js`（.docx 用 vendor 的 mammoth，在扩展页面的 CSP 下运行，不联网）；.zip 读写用 `shared/zip.js`（浏览器自带的 CompressionStream，不加第三方库）。
+19. **按阶段自动回复、自动推进、人工接管、停留提醒**（v0.11.0）：
+    - 自动回复在 `background/autoreply.js`：合并 2 分钟内的消息，只在 `autoReplyRules`（适用品牌 / 当前合作阶段）里匹配，`matchRule` 取关键词最长的；同一达人同一话术一次；每人每天、全局每小时有上限；文字之后按顺序发图片（驱动 `sendImage`，wa-js 用已核对的 `WPP.chat.sendFileMessage`，DOM 不支持）。每次写 `EVENT.AUTO_REPLY`。
+    - 自动推进、视频审核、人工接管、桌面通知在 `background/coop.js`；识别规则在 `shared/coop-detect.js`（纯函数，有自测）；状态在 `shared/coop-state.js`（`coop_state` 键）。**自动推进只做有把握的三种情况**，每次都要 `addAction`（带 prev，可撤销）。
+    - 人工接管：驱动的 `onOutgoingMessage` 报告自己发出的消息；插件发消息前必须 `notePluginSend`（队列在 `beginTask` 里、自动回复在发送前），对不上的才算手动回复。DOM 驱动只把对话最下面新出现的消息当新消息（切换对话、翻历史不算）。
+    - 停留提醒在 `queue.js` 的 `dueNudges`：任务 kind 'nudge'，发送期间状态临时「发送中」、发完恢复 `prevStatus`，复用核对 / 不重复发送的流程；计时从进入阶段、上次提醒、对方上次发消息三者最晚的开始。阶段变化时 `datasource/index.js` 调 `noteStageChange`。
+    - 角色阶段（interested / shipped / received / video / done）一律从 `coopOptions(settings)` 取，不写死阶段名。
 
 ## 数据表列名与状态
 
@@ -122,6 +128,7 @@
 | 物流单号 | |
 | 视频链接 | |
 | 视频审核结果 | 通过 / 需修改 / 不通过 或自定义 |
+| 人工跟进 | 「人工跟进中（至 …）」，清空即恢复自动回复 |
 | 备注 | |
 
 状态（`datasource/schema.js` 的 `STATUS`，本地数据表和飞书表格一致）：
@@ -148,15 +155,16 @@
 
 ```
 manifest.json
-background/   service-worker.js, queue.js, scheduler.js, injector.js（注入 wa-js）, autoreply.js（回复识别与自动回复）
+icons/        扩展图标（16 / 32 / 48 / 128，桌面通知也用）
+background/   service-worker.js, queue.js, scheduler.js, injector.js（注入 wa-js）, autoreply.js（回复识别与自动回复）, coop.js（自动推进、视频审核、人工接管、桌面通知）
 datasource/   index.js, schema.js, local.js, feishu-sheet.js（飞书电子表格）
 data/         data.html, data.js, data.css（数据表页面）
 content/      selectors.js, content.js
 content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
-sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css, report.js（报表页）, contact.js（当前对话卡片）
+sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css, report.js（报表页）, contact.js（当前对话卡片）, actions.js（待审核视频、最近动作）
 scripts/      scripts.html, scripts.js, scripts.css（话术管理页）, docimport.js（文档导入）, docx-template.js（生成话术模板）, ai-prompt.js（AI 整理提示词）, samples/（示例话术）
 options/      options.html, options.js
-shared/       phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）
+shared/       coop-detect.js（识别视频链接、TK 账号、关键词）, coop-state.js（人工接管、最近动作、停留时间）, phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）
 vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS、Mammoth）
 ```
 
@@ -180,6 +188,7 @@ vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PA
   - `node -e "import('./shared/events.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/scripts.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/zip.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/coop-detect.js').then(m => m.runSelfTests())"`
   - `node -e "import('./datasource/feishu-sheet.js').then(m => m.runSelfTests())"`
 - 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）；同时更新 `vendor/README.md`（版本、来源、校验值）和 `THIRD_PARTY_NOTICES.md`（许可证）。
 
