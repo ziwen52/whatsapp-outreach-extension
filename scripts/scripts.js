@@ -33,6 +33,7 @@ const state = {
   editImages: [], // [{ id } 已保存的 | { blob } 新加的]
   importItems: null, // 导入预览
   zipData: null,
+  selected: new Set(), // 勾选的话术 id（换筛选条件也保留）
 };
 const urlCache = new Map(); // 图片 id → object URL
 /** 合作阶段（设置里可以自定义）。 */
@@ -207,10 +208,17 @@ function statsLines(s) {
 
 function card(s) {
   const el = document.createElement('article');
-  el.className = `card${s.enabled ? '' : ' off'}`;
+  el.className = `card${s.enabled ? '' : ' off'}${state.selected.has(s.id) ? ' selected' : ''}`;
   el.dataset.id = s.id;
   const head = document.createElement('div');
   head.className = 'card-head';
+  const pick = document.createElement('input');
+  pick.type = 'checkbox';
+  pick.className = 'card-select';
+  pick.dataset.action = 'select';
+  pick.title = '选中这条（批量删除）';
+  pick.checked = state.selected.has(s.id);
+  head.append(pick);
   const id = document.createElement('span');
   id.className = 'id';
   id.textContent = s.id;
@@ -293,6 +301,61 @@ function render() {
   }
   $('empty').hidden = items.length > 0;
   $('empty').textContent = total ? '没有符合条件的话术。' : '话术库还是空的：点「新建话术」，或「从文档导入」。';
+  renderSelection();
+}
+
+/** 批量操作栏：已选数量、全选框状态、按钮可不可用。 */
+function renderSelection() {
+  const ids = new Set(state.lib.items.map((s) => s.id));
+  for (const id of state.selected) if (!ids.has(id)) state.selected.delete(id); // 已被删除的不算
+  const n = state.selected.size;
+  const visible = visibleItems();
+  const visibleSelected = visible.filter((s) => state.selected.has(s.id)).length;
+  const all = $('selectAll');
+  all.checked = visible.length > 0 && visibleSelected === visible.length;
+  all.indeterminate = visibleSelected > 0 && visibleSelected < visible.length;
+  all.disabled = !visible.length;
+  const hidden = n - visibleSelected;
+  $('selectedInfo').textContent = n ? `已选 ${n} 条${hidden ? `（其中 ${hidden} 条不在当前筛选结果里）` : ''}` : '勾选话术卡片左上角的方框可以多选';
+  $('btnDeleteSelected').disabled = !n;
+  $('btnClearSelection').disabled = !n;
+  $('btnDeleteAll').disabled = !state.lib.items.length;
+}
+
+/** 删除一批话术（编号不再使用；发送统计保留在发送日志里；不再用到的图片一并删除）。 */
+async function deleteScripts(ids, what) {
+  const set = new Set(ids);
+  const n = await updateLibrary((lib) => {
+    const before = lib.items.length;
+    lib.items = lib.items.filter((s) => !set.has(s.id));
+    return before - lib.items.length;
+  });
+  const images = await cleanupImages();
+  for (const id of ids) state.selected.delete(id);
+  log.step(what, { result: `${n} 条，清理图片 ${images} 张` });
+  toast(`已删除 ${n} 条话术`);
+  await reload();
+}
+
+async function deleteSelected() {
+  const chosen = state.lib.items.filter((s) => state.selected.has(s.id));
+  if (!chosen.length) return;
+  const names = chosen.slice(0, 5).map((s) => `${s.id}「${s.name || '未命名'}」`).join('\n');
+  const more = chosen.length > 5 ? `\n…等 ${chosen.length} 条` : '';
+  if (!confirm(`删除选中的 ${chosen.length} 条话术？\n${names}${more}\n\n编号不会再使用；发送统计还保留在发送日志里。只想不再发送的话，可以改成停用。`)) return;
+  await deleteScripts(chosen.map((s) => s.id), '批量删除话术');
+}
+
+async function deleteAll() {
+  const n = state.lib.items.length;
+  if (!n) return;
+  const typed = prompt(`将删除话术库里的全部 ${n} 条话术和它们的图片，不能恢复。\n建议先点「导出话术库（.zip）」备份。\n\n确定的话，请输入「删除全部」：`, '');
+  if (typed === null) return;
+  if (typed.trim() !== '删除全部') {
+    toast('输入的不是「删除全部」，没有删除', 'error');
+    return;
+  }
+  await deleteScripts(state.lib.items.map((s) => s.id), '删除全部话术');
 }
 
 // ---------- 编辑 ----------
@@ -451,8 +514,15 @@ async function onCardAction(e) {
   const script = state.lib.items.find((s) => s.id === cardEl.dataset.id);
   if (!script) return;
   const action = target.dataset.action;
-  // 启用开关只响应 change，按钮只响应 click（同一次点击两个事件都会触发）
-  if ((e.type === 'change') !== (action === 'toggle')) return;
+  // 启用开关和勾选框只响应 change，按钮只响应 click（同一次点击两个事件都会触发）
+  if ((e.type === 'change') !== (action === 'toggle' || action === 'select')) return;
+  if (action === 'select') {
+    if (target.checked) state.selected.add(script.id);
+    else state.selected.delete(script.id);
+    cardEl.classList.toggle('selected', target.checked);
+    renderSelection();
+    return;
+  }
   if (action === 'edit') openEditor(script);
   else if (action === 'copy') openEditor(script, { copy: true });
   else if (action === 'delete') {
@@ -781,6 +851,20 @@ function bindEvents() {
     render();
   }));
   $('btnNew').addEventListener('click', () => openEditor(null));
+  $('selectAll').addEventListener('change', (e) => {
+    // 全选 / 取消全选只针对当前筛选结果
+    for (const s of visibleItems()) {
+      if (e.target.checked) state.selected.add(s.id);
+      else state.selected.delete(s.id);
+    }
+    render();
+  });
+  $('btnClearSelection').addEventListener('click', () => {
+    state.selected.clear();
+    render();
+  });
+  $('btnDeleteSelected').addEventListener('click', guard('批量删除话术', deleteSelected));
+  $('btnDeleteAll').addEventListener('click', guard('删除全部话术', deleteAll));
   $('list').addEventListener('click', guard('操作', onCardAction));
   $('list').addEventListener('change', guard('操作', onCardAction));
   $('btnSaveScript').addEventListener('click', guard('保存话术', saveEditor));

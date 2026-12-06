@@ -58,6 +58,16 @@
     </div>
   </section>
 
+  <!-- 批量操作 -->
+  <section id="bulkBar" class="bulk-bar">
+    <label><input id="selectAll" type="checkbox"> 全选当前列表</label>
+    <span id="selectedInfo" class="muted">勾选话术卡片左上角的方框可以多选</span>
+    <button id="btnDeleteSelected" type="button" class="danger" disabled>删除选中</button>
+    <button id="btnClearSelection" type="button" disabled>清空选择</button>
+    <span class="spacer"></span>
+    <button id="btnDeleteAll" type="button" class="danger" title="删除话术库里的全部话术（建议先导出备份）">删除全部话术</button>
+  </section>
+
   <main id="list"></main>
   <p id="empty" class="empty" hidden></p>
 
