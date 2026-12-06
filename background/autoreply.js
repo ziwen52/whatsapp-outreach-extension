@@ -33,13 +33,18 @@ import { withTimeout } from '../content/drivers/common.js';
 import { getRunState, runExclusive } from './queue.js';
 import * as coop from './coop.js';
 import * as scheduler from './scheduler.js';
+import { aiConfig } from '../shared/ai.js';
+import { aiFallback } from './ai-intent.js';
 import { createLogger } from '../shared/logger.js';
 
 const log = createLogger('自动回复');
 
 export const ALARM_AUTOREPLY = 'wa-outreach:autoreply';
 const LOCK = 'wa-outreach:autoreply';
-const MERGE_MS = 2 * 60_000; // 合并对方最近 2 分钟内的消息
+const MERGE_MS = 2 * 60_000;
+const AI_HISTORY = 5; // 发给 AI 的最近消息条数
+// 「最近动作」里的说明：AI 自动选的话术 / 我确认的 AI 建议 / 我确认的 AI 草稿
+const VIA_LABEL = { ai: 'AI 自动回复', confirmed: '确认 AI 建议', draft: '发送 AI 草稿' }; // 合并对方最近 2 分钟内的消息
 const NO_MATCH_NOTIFY_MS = 10 * 60_000; // 同一达人「没匹配到话术」的通知 10 分钟内只弹一次
 const HOUR_MS = 3600_000;
 const RECENT_LIMIT = 10;
@@ -159,8 +164,15 @@ async function wasContacted(phone, at, records) {
 }
 
 /** 内容脚本报告的新消息（只有对方发来的）。 */
-export function onIncoming(tabId, msg) {
-  return serial(async () => {
+export async function onIncoming(tabId, msg) {
+  const res = await serial(() => handleIncoming(msg));
+  // 关键词没命中、开了 AI：在锁外调用 AI（可能要十几秒），不挡住其他消息
+  if (res?.ai) await aiFallback(res.ai).catch((err) => log.error('AI 识别意图失败', err));
+  return {};
+}
+
+async function handleIncoming(msg) {
+  {
     const { id = '', phone = '', chatId = '', text = '', at = Date.now() } = msg;
     const state = await getAutoReplyState();
     if (id && state.seenIds.includes(id)) return {};
@@ -185,6 +197,7 @@ export function onIncoming(tabId, msg) {
         firstReplyAt: c.firstReplyAt || at,
         lastIncomingAt: at,
         recentTexts: [...c.recentTexts.filter((x) => now - x.at < MERGE_MS), { text, at: now }].slice(-20),
+        history: [...(c.history || []), String(text).slice(0, 500)].slice(-AI_HISTORY), // 最近几条消息（AI 识别意图用）
       })),
     }));
 
@@ -235,6 +248,33 @@ export function onIncoming(tabId, msg) {
     });
     if (decision.skip) {
       await skip(decision.skip);
+      // 关键词没命中：开了 AI 时交给 AI 识别意图（在锁外进行，AI 失败再按没匹配通知）
+      const cfg = aiConfig(settings);
+      if (decision.noMatch && cfg.enabled && (cfg.intentEnabled || cfg.draftEnabled)) {
+        const latest = await getAutoReplyState();
+        const used = latest.contacts[phone]?.rules || {};
+        const candidates = rules
+          .filter((r) => !used[r.id])
+          .map((r) => {
+            const s = lib.items.find((x) => x.id === r.id);
+            return { id: r.id, name: s?.name || r.id, intent: s?.intent || '', keywords: r.keywords || '', reply: r.reply, images: s?.images || [] };
+          });
+        if (candidates.length || cfg.draftEnabled) {
+          return {
+            ai: {
+              phone,
+              chatId,
+              name,
+              stage: String(record?.合作阶段 ?? '').trim(),
+              messages: latest.contacts[phone]?.history || [text],
+              combined,
+              candidates,
+              // 草稿参考的语气：话术原文（变量不替换，不把达人的名字等发给 AI）
+              samples: rules.map((r) => lib.items.find((x) => x.id === r.id)?.text).filter(Boolean).slice(0, 6),
+            },
+          };
+        }
+      }
       // 这条新消息本身什么都没命中（不管合并后是不是命中了已经回复过的话术）：需要我处理
       if (settings.autoReplyNotifyNoMatch && (decision.noMatch || !matchRule(text, rules))) {
         await coop.notify(`nomatch:${phone}`, `${name || phone} 发来消息，需要你处理`, `没有匹配的自动回复话术：${String(text).slice(0, 80)}`, { throttleMs: NO_MATCH_NOTIFY_MS });
@@ -282,6 +322,61 @@ export function onIncoming(tabId, msg) {
     }));
     await scheduleProcessing();
     return {};
+  }
+}
+
+/**
+ * 把一条回复放进待发队列（AI 识别到的话术，或我在侧边栏确认的 AI 建议 / 草稿）。
+ * 返回 null 表示已排队，否则返回没能排队的原因。
+ * manual：我在侧边栏确认发送的——不受人工接管、自动回复开关和次数上限限制，马上发送（封禁状态仍然不发）。
+ */
+export function queueReply({ phone, chatId = '', name = '', ruleId = '', ruleLabel = '', text, images = [], stage = '', manual = false, via = '' }) {
+  return serial(async () => {
+    const settings = await getSettings();
+    if ((await getRunState()).blocked) return '账号状态异常，已停止自动回复';
+    if (!String(text ?? '').trim()) return '没有要发送的内容';
+    const st = await getAutoReplyState();
+    const c = st.contacts[phone];
+    if (!manual) {
+      if (!settings.autoReplyEnabled) return '自动回复已关闭';
+      const rec = (await ds.listAll()).find((r) => r.手机号 === phone) || null;
+      if ((await coop.takeoverStatus(phone, rec)).active) return '人工跟进中，暂停自动回复';
+      if (ruleId && c?.rules?.[ruleId]) return '这条话术已经回复过这位达人';
+      const perDay = Math.max(1, Number(settings.autoReplyPerContactDaily) || 3);
+      if (repliesToday(c) >= perDay) return `今天已经自动回复这位达人 ${perDay} 次，达到上限`;
+      if (st.pending.some((p) => p.phone === phone)) return '已有待发的回复';
+      if (st.sentLog.length + st.pending.length >= settings.autoReplyHourlyLimit) return `已达到每小时自动回复上限 ${settings.autoReplyHourlyLimit} 次`;
+    }
+    const delay = manual ? 0 : randomMs(settings.autoReplyDelayMinSec ?? 30, settings.autoReplyDelayMaxSec ?? 90);
+    const item = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      phone,
+      chatId,
+      name,
+      ruleId,
+      ruleLabel: ruleLabel || (ruleId ? ruleId : 'AI 草稿'),
+      keyword: '',
+      text: String(text).trim(),
+      images,
+      stage,
+      dueAt: Date.now() + delay,
+      tries: 0,
+      manual,
+      via,
+    };
+    log.step(manual ? '确认发送 AI 建议' : 'AI 命中话术，排队回复', { phone, result: `${ruleId || 'AI 草稿'}，${Math.round(delay / 1000)} 秒后` });
+    await patchState((s) => ({
+      pending: [...s.pending, item],
+      contacts: ruleId ? contactWith(s, phone, (x) => ({ ...x, rules: { ...x.rules, [ruleId]: 'pending' } })) : s.contacts,
+      recent: withRecent(s.recent, {
+        phone,
+        name,
+        result: '待回复',
+        detail: manual ? `我确认发送「${item.ruleLabel}」` : `AI 识别命中「${item.ruleLabel}」，约 ${Math.round(delay / 1000)} 秒后回复`,
+      }),
+    }));
+    await scheduleProcessing();
+    return null;
   });
 }
 
@@ -410,23 +505,23 @@ export async function processDue() {
       await release(item, '未回复', '账号状态异常，已停止自动回复');
       continue;
     }
-    if (!settings.autoReplyEnabled) {
+    if (!settings.autoReplyEnabled && !item.manual) {
       await release(item, '未回复', '自动回复已关闭');
       continue;
     }
     const s = await getAutoReplyState();
-    if (s.sentLog.length >= settings.autoReplyHourlyLimit) {
+    if (!item.manual && s.sentLog.length >= settings.autoReplyHourlyLimit) {
       await release(item, '未回复', `已达到每小时自动回复上限 ${settings.autoReplyHourlyLimit} 次`);
       continue;
     }
     const perDay = Math.max(1, Number(settings.autoReplyPerContactDaily) || 3);
-    if (repliesToday(s.contacts[item.phone]) >= perDay) {
+    if (!item.manual && repliesToday(s.contacts[item.phone]) >= perDay) {
       await release(item, '未回复', `今天已经自动回复这位达人 ${perDay} 次，达到上限`);
       continue;
     }
-    // 排队期间我手动回复了：不发
+    // 排队期间我手动回复了：不发（我在侧边栏确认发送的除外）
     const rec = (await ds.listAll()).find((r) => r.手机号 === item.phone) || null;
-    if ((await coop.takeoverStatus(item.phone, rec)).active) {
+    if (!item.manual && (await coop.takeoverStatus(item.phone, rec)).active) {
       await release(item, '未回复', '人工跟进中，暂停自动回复');
       continue;
     }
@@ -446,12 +541,12 @@ export async function processDue() {
       await serial(() =>
         patchState((st) => ({
           sentLog: [...st.sentLog, Date.now()],
-          contacts: contactWith(st, item.phone, (c) => ({ ...c, rules: { ...c.rules, [item.ruleId]: Date.now() }, replyTimes: [...c.replyTimes.filter((t) => t >= startOfToday()), Date.now()] })),
+          contacts: contactWith(st, item.phone, (c) => ({ ...c, rules: item.ruleId ? { ...c.rules, [item.ruleId]: Date.now() } : c.rules, replyTimes: [...c.replyTimes.filter((t) => t >= startOfToday()), Date.now()] })),
         })),
       );
       const imageNote = await sendImages(item, settings);
-      await logEvent({ type: EVENT.AUTO_REPLY, phone: item.phone, templateId: item.ruleId, stage: item.stage, driver: settings.sendDriver });
-      await addAction({ kind: 'reply', phone: item.phone, name: item.name || item.phone, label: `自动回复 ${item.ruleId}「${item.ruleLabel}」${item.images?.length ? `（${imageNote ? '文字已发' : `文字 + ${item.images.length} 张图片`}）` : ''}${imageNote ? `；${imageNote}` : ''}` });
+      await logEvent({ type: EVENT.AUTO_REPLY, phone: item.phone, templateId: item.ruleId, stage: item.stage, driver: settings.sendDriver, ...(item.via ? { ai: item.via } : {}) });
+      await addAction({ kind: 'reply', phone: item.phone, name: item.name || item.phone, label: `${VIA_LABEL[item.via] || '自动回复'} ${item.ruleId}「${item.ruleLabel}」${item.images?.length ? `（${imageNote ? '文字已发' : `文字 + ${item.images.length} 张图片`}）` : ''}${imageNote ? `；${imageNote}` : ''}` });
       await serial(() =>
         patchState((st) => ({
           recent: withRecent(st.recent, { phone: item.phone, name: item.name, result: '已自动回复', detail: `「${item.ruleLabel}」${imageNote ? `；${imageNote}` : ''}` }),
@@ -463,7 +558,7 @@ export async function processDue() {
       await serial(() =>
         patchState((st) => ({
           sentLog: [...st.sentLog, Date.now()],
-          contacts: contactWith(st, item.phone, (c) => ({ ...c, rules: { ...c.rules, [item.ruleId]: Date.now() }, replyTimes: [...c.replyTimes, Date.now()] })),
+          contacts: contactWith(st, item.phone, (c) => ({ ...c, rules: item.ruleId ? { ...c.rules, [item.ruleId]: Date.now() } : c.rules, replyTimes: [...c.replyTimes, Date.now()] })),
           recent: withRecent(st.recent, { phone: item.phone, name: item.name, result: '回复未确认', detail: `${res.error}（可能已发出，不再重发）` }),
         })),
       );

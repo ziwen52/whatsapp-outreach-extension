@@ -127,3 +127,14 @@ dialog .confirm { display: flex; gap: 6px; align-items: flex-start; margin: 8px 
 .small-btn { padding: 4px 10px; font-size: 13px; }
 .contact .takeover { color: #a36200; font-size: 13px; }
 .main-switch { border: 2px solid var(--primary); }
+
+/* AI 建议 */
+.ai-card { border-color: #93c5fd; background: #f0f7ff; }
+.ai-sug { border-top: 1px dashed #bfdbfe; padding: 6px 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.ai-sug:first-child { border-top: none; }
+.ai-sug .head { display: flex; gap: 6px; align-items: baseline; }
+.ai-sug .head .muted { margin-left: auto; font-size: 12px; }
+.ai-sug .msg { color: var(--muted); }
+.ai-sug .script { white-space: pre-wrap; background: #fff; border: 1px solid #dbeafe; border-radius: 6px; padding: 4px 6px; max-height: 120px; overflow: auto; }
+.ai-sug textarea { font: inherit; font-size: 13px; width: 100%; box-sizing: border-box; min-height: 64px; padding: 4px 6px; border: 1px solid #dbeafe; border-radius: 6px; resize: vertical; }
+.ai-sug .row-actions { flex-wrap: wrap; gap: 6px; }

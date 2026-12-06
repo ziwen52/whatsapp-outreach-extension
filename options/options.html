@@ -91,6 +91,15 @@
     .nudge-row { display: flex; gap: 6px; align-items: center; }
     .nudge-row .stage { min-width: 6em; font-weight: 600; }
     .nudge-row input[type=number] { width: 64px; }
+    .ai-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+    .ai-row select, .ai-row input { font: inherit; padding: 4px 6px; border: 1px solid #d9dde3; border-radius: 6px; }
+    #aiFields.off { opacity: .55; }
+    .ai-usage { background: #f6f8fa; border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
+    table.ai-log { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+    table.ai-log th, table.ai-log td { text-align: left; padding: 3px 4px; border-bottom: 1px solid #eef0f3; vertical-align: top; }
+    table.ai-log th { color: #6b7280; font-weight: 600; }
+    dialog.consent { max-width: 520px; border: 1px solid #d9dde3; border-radius: 10px; padding: 16px 20px; }
+    dialog.consent .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
   </style>
 </head>
 <body>
@@ -302,6 +311,64 @@
     <p class="hint">达人在某个阶段停留超过设定时间、期间没发过消息，就自动发一条用途是「停留提醒」、适用于这个阶段的话术（同一达人不重复）；到了次数上限后只通知你，不再自动发。和跟进一样只在发送队列运行时发，受时间段、每日上限和间隔限制；「暂停所有跟进」也会暂停停留提醒。时间填 0 表示这个阶段不提醒。</p>
     <div id="coopNudges" class="nudge-grid"></div>
   </fieldset>
+
+  <fieldset id="aiSection">
+    <legend>AI 助手</legend>
+    <p class="hint">用 AI 整理话术文档（话术管理页「用 AI 整理」），以及自动回复的关键词没命中时识别达人的意图。AI 只能从话术库里选话术，不会自己编回复；没把握时只给建议，由你在侧边栏确认。</p>
+    <label><input id="aiEnabled" type="checkbox"> 开启 AI 助手</label>
+    <div id="aiFields">
+      <div class="grid wide">
+        <span>服务商</span>
+        <span><select id="aiProvider"><option value="anthropic">Anthropic Claude</option><option value="openai">OpenAI 兼容接口（OpenAI、DeepSeek、通义千问、Kimi、本机模型等）</option></select></span>
+        <span>接口地址</span>
+        <span><input id="aiEndpoint" type="text" spellcheck="false" placeholder=""></span>
+        <span>模型名称</span>
+        <span><input id="aiModel" type="text" spellcheck="false" list="aiModelList"></span>
+        <span>API Key</span>
+        <span class="secret"><input id="aiApiKey" type="password" autocomplete="off" spellcheck="false"><button id="btnShowAiKey" type="button" class="small secondary">显示</button><button id="btnClearAiKey" type="button" class="small remove">清除</button></span>
+      </div>
+      <datalist id="aiModelList">
+        <option value="claude-opus-5-5"></option>
+        <option value="claude-sonnet-5-5"></option>
+        <option value="claude-haiku-5-5"></option>
+      </datalist>
+      <p class="hint">API Key 只保存在本机浏览器里（chrome.storage.local），不会写进日志、不会导出。保存时浏览器会请你允许插件访问接口地址（只申请这一个网站）。</p>
+      <div class="grid">
+        <span>每天最多调用</span>
+        <span><input id="aiDailyLimit" type="number" min="1" max="5000" step="1"> 次</span>
+        <span>识别超时</span>
+        <span><input id="aiTimeoutSec" type="number" min="5" max="120" step="1"> 秒（超时按没匹配处理）</span>
+      </div>
+      <h3>识别达人意图</h3>
+      <label><input id="aiIntentEnabled" type="checkbox"> 自动回复的关键词没命中时，用 AI 从当前阶段的自动回复话术里选一条</label>
+      <div class="ai-row">置信度达到 <input id="aiConfidence" type="number" min="0.5" max="1" step="0.05" style="width:72px"> 才自动发送；低于它只通知你，侧边栏「AI 建议」里一键确认。</div>
+      <label><input id="aiDraftEnabled" type="checkbox"> AI 草稿：没有可以自动发的话术时，AI 按话术库的语气起草一条回复（只显示在侧边栏，必须由你确认后发送，永远不会自动发送）</label>
+      <p class="hint">AI 建议的合作阶段只显示在侧边栏，由你确认后才修改。AI 失败或超时时按「没有匹配的话术」处理。</p>
+      <div class="ai-row">
+        <button id="btnAiSave" type="button">保存 AI 设置</button>
+        <button id="btnAiTest" type="button" class="secondary">测试连接</button>
+        <span id="aiSaved" class="hint" hidden>已保存</span>
+      </div>
+      <div id="aiResult" class="result" hidden></div>
+      <div id="aiUsage" class="ai-usage"></div>
+      <details>
+        <summary>最近的 AI 判断记录</summary>
+        <p class="hint">每次 AI 判断都记在这里（号码只显示后四位，消息只保存开头 60 个字）。运行日志里只记话术编号和置信度。</p>
+        <table class="ai-log"><thead><tr><th>时间</th><th>达人</th><th>消息摘要</th><th>选中的话术</th><th>置信度</th><th>结果</th></tr></thead><tbody id="aiLogBody"></tbody></table>
+        <button id="btnAiLogClear" type="button" class="small secondary">清空记录</button>
+      </details>
+    </div>
+  </fieldset>
+
+  <dialog id="aiConsentDialog" class="consent">
+    <h3>开启 AI 助手</h3>
+    <p>开启后，达人发来的消息内容会发送给你选择的 AI 服务商处理（识别意图、起草回复），用「用 AI 整理」时话术文档的文字也会发给它。</p>
+    <p class="hint">发送的内容：达人最近几条消息、当前合作阶段、当前阶段自动回复话术的名称 / 意图描述 / 关键词 / 正文示例。不发送手机号、收件地址和数据表的其他列。请确认你选择的服务商的数据政策符合你和达人的要求。</p>
+    <div class="actions">
+      <button id="btnAiConsentCancel" type="button" class="secondary">取消</button>
+      <button id="btnAiConsentOk" type="button">我知道了，开启</button>
+    </div>
+  </dialog>
 
   <fieldset>
     <legend>发送日志与报表</legend>

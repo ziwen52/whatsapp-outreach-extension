@@ -18,6 +18,8 @@ export const KEYS = Object.freeze({
   FOLLOWUP_HISTORY: 'followup_history', // 每个号码收到过的话术（防止同一客户收到重复话术）
   COOP_STATE: 'coop_state', // 人工接管、最近动作（可撤销）、插件刚发出的消息、合作阶段停留时间（background/coop.js）
   SCRIPTS: 'script_library', // 话术库（shared/scripts.js），v0.10.0 起替代设置里的开场白、跟进话术和自动回复规则
+  AI_KEY: 'ai_api_key', // AI 服务商的 API Key（只存在本机，和设置分开存，绝不写日志）
+  AI_STATE: 'ai_state', // AI 调用次数、等我确认的 AI 建议、AI 判断记录（shared/ai.js）
   // 发送日志在 events:YYYY-MM-DD、events_days、contacted_phones 键，由 shared/events.js 独占维护
 });
 
@@ -52,6 +54,17 @@ export const DEFAULT_SETTINGS = Object.freeze({
   autoReplyNotifyNoMatch: true, // 没匹配到自动回复话术时弹桌面通知
   takeoverHours: 24, // 我手动发过消息后，暂停对这个达人自动回复的小时数
   takeoverForever: false, // 改成永久暂停（直到在数据表里手动恢复）
+  // AI 助手（v0.12.0，shared/ai.js、background/ai.js）。API Key 不在设置里，存在 ai_api_key 键
+  aiEnabled: false, // 总开关；第一次开启要同意「达人消息会发给 AI 服务商」
+  aiConsentAt: 0, // 同意的时间
+  aiProvider: 'anthropic', // anthropic / openai（任意 OpenAI 兼容接口）
+  aiEndpoint: '', // 接口地址，空 = 服务商默认地址
+  aiModel: 'claude-opus-5-5', // 模型名称
+  aiDailyLimit: 200, // 每天最多调用次数
+  aiTimeoutSec: 30, // 意图识别超时（秒），超时按没匹配处理
+  aiIntentEnabled: true, // 关键词没命中时用 AI 识别达人意图
+  aiConfidence: 0.8, // 置信度达到这个值才自动发送
+  aiDraftEnabled: false, // AI 草稿：没有合适的话术时起草一条回复，只显示在侧边栏，绝不自动发送
   autoAdvanceEnabled: true, // 按消息自动推进合作阶段（视频链接、TK 账号、收货）
   receivedKeywords: 'received, got it, got the, arrived, came today, delivered, 收到了, 到了, 收到货', // 「已收货」类关键词
   // 合作阶段停留提醒：{ 阶段: { value, unit: minute|hour|day, max } }，停留超过这么久（期间对方没发消息）就发「停留提醒」话术，最多 max 次

@@ -1,4 +1,4 @@
-// 设置页：数据源、发送驱动、品牌、默认称呼、自动回复、自动跟进、意向与阶段、日志、发送节奏。
+// 设置页：数据源、发送驱动、品牌、默认称呼、自动回复、自动跟进、意向与阶段、AI 助手（options/ai-settings.js）、日志、发送节奏。
 // 开场白、跟进话术和自动回复话术在「话术管理」页（scripts/）。
 import { DATA_SOURCE_OPTIONS, tagOptions, coopOptions, INTENT_UNKNOWN } from '../datasource/index.js';
 import * as feishu from '../datasource/feishu-sheet.js';
@@ -12,6 +12,7 @@ installGlobalErrorHandlers('设置');
 import { getBlacklist, setBlacklistPhones } from '../shared/blacklist.js';
 import { totalRounds, UNIT_LABEL } from '../shared/followup.js';
 import { normalizePhone } from '../shared/phone.js';
+import { initAiSettings, saveAi } from './ai-settings.js';
 
 const $ = (id) => document.getElementById(id);
 const container = $('dataSourceOptions');
@@ -573,10 +574,12 @@ async function init() {
   $('takeoverForever').checked = Boolean(settings.takeoverForever);
   $('autoAdvanceEnabled').checked = Boolean(settings.autoAdvanceEnabled);
   $('receivedKeywords').value = settings.receivedKeywords || '';
+  await initAiSettings();
 }
 
 
 $('btnSave').addEventListener('click', async () => {
+  const aiSaving = saveAi(); // 要在点击后马上申请接口地址的权限（AI 设置也一起保存）
   const checked = container.querySelector('input[name="dataSource"]:checked');
   const pacing = readPacing();
   scriptLib = await getLibrary(await getSettings()); // 话术管理页可能刚改过
@@ -652,6 +655,12 @@ $('btnSave').addEventListener('click', async () => {
   const n = await setBlacklistPhones(phones);
   $('blacklistText').value = [...new Set(phones)].join('\n');
   $('blacklistCount').textContent = `（${n} 个号码）`;
+  const aiRes = await aiSaving;
+  if (aiRes.error) {
+    $('pacingError').hidden = false;
+    $('pacingError').textContent = `其他设置已保存；AI 助手：${aiRes.error}`;
+    return;
+  }
   $('savedMsg').hidden = false;
   setTimeout(() => ($('savedMsg').hidden = true), 1500);
 });

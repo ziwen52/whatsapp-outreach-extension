@@ -6,6 +6,8 @@ import { ALARM_NEXT, ALARM_WATCHDOG } from './scheduler.js';
 import { injectWajs } from './injector.js';
 import * as autoreply from './autoreply.js';
 import * as coop from './coop.js';
+import * as ai from './ai.js';
+import * as aiIntent from './ai-intent.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
 import { KEYS, update, getSettings, saveSettings, DEFAULT_SETTINGS } from '../shared/storage.js';
 import { ensureScriptLibrary } from '../shared/scripts.js';
@@ -104,6 +106,12 @@ const handlers = {
   'coop:undo': (msg) => coop.undoAction(msg.id),
   'coop:review': (msg) => coop.reviewVideo({ phone: msg.phone, pass: Boolean(msg.pass) }),
   'coop:resume': (msg) => coop.resumeTakeover(msg.phone),
+  // AI 助手（所有 AI 请求只在后台发出）：设置页测试连接、话术页整理文档、侧边栏确认 / 忽略 AI 建议
+  'ai:test': () => ai.testConnection(),
+  'ai:organize': (msg) => ai.organizeDocument({ text: String(msg.text || ''), stages: msg.stages || [], brands: msg.brands || [] }),
+  'ai:accept': (msg) => aiIntent.acceptSuggestion({ id: msg.id, use: msg.use, text: msg.text }),
+  'ai:acceptStage': (msg) => aiIntent.acceptStage({ id: msg.id }),
+  'ai:dismiss': (msg) => aiIntent.dismissSuggestion({ id: msg.id }),
   // WhatsApp 页面的日志（内容脚本不能直接写存储，交给后台写入）
   'log:add': (msg) => {
     appendEntries((msg.entries || []).slice(0, 50).map((e) => ({ ...e, scope: `页面:${e.scope || ''}` })));

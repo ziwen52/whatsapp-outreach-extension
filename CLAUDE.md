@@ -14,6 +14,7 @@
 2. **权限最小化**：
    - `permissions`：只有 `storage`、`unlimitedStorage`、`alarms`、`tabs`、`sidePanel`、`scripting`（阶段 4 加入，用于把 wa-js 注入页面）、`notifications`（v0.11.0 加入：自动回复没匹配到话术、达人发来视频待审核、停留提醒次数用完时弹桌面通知）。
    - `host_permissions`：`https://web.whatsapp.com/*` 和 `https://open.feishu.cn/*`（阶段 7 加入，飞书数据源）。
+   - `optional_host_permissions`：`https://*/*`、`http://localhost/*`、`http://127.0.0.1/*`（v0.12.0 加入，AI 接口地址由用户自己填）。只在设置页保存 AI 设置时用 `chrome.permissions.request` 申请用户填写的那一个 origin（必须在点击事件里、第一个 await 之前发起），换地址时收回旧的；不开 AI 不申请。
    - 不得擅自新增权限；确需新增时先说明理由。
 3. **统一数据源接口**：所有数据读写必须经过 `datasource/index.js`，接口固定为：
    - `listAll()`
@@ -97,6 +98,13 @@
     - 停留提醒在 `queue.js` 的 `dueNudges`：任务 kind 'nudge'，发送期间状态临时「发送中」、发完恢复 `prevStatus`，复用核对 / 不重复发送的流程；计时从进入阶段、上次提醒、对方上次发消息三者最晚的开始。阶段变化时 `datasource/index.js` 调 `noteStageChange`。
     - 角色阶段（interested / shipped / received / video / done）一律从 `coopOptions(settings)` 取，不写死阶段名。
 
+20. **AI 助手**（v0.12.0，默认关闭）：
+    - 公共部分（配置、Key 读写、用量、AI 判断记录、提示词、结果校验）在 `shared/ai.js`，不联网；**所有 AI 请求只在后台发出**（`background/ai.js`），页面通过消息 `ai:test` / `ai:organize` / `ai:accept` / `ai:acceptStage` / `ai:dismiss` 调用。没有用官方 SDK：插件不打包，SDK 依赖其他 npm 包，不能按原样在 service worker 加载；两种服务商都用 `fetch`（Anthropic 用流式 SSE）。
+    - API Key 只存在 `ai_api_key` 键（不放进设置），只放进请求头；**不写日志、不放进错误信息、不导出**。错误一律转成中文（`httpError`）。
+    - 每次请求先 `reserveCall`（每日上限 `aiDailyLimit`），有超时；Anthropic 新模型用结构化输出（`output_config.format`）限定话术编号和阶段只能从列表里选，返回后再用 `validateIntent` 校验一次。
+    - 意图识别在 `background/ai-intent.js`（`autoreply.js` 在锁外调用 `aiFallback`）：只在关键词没命中时调用；只发最近几条消息、当前阶段、可选阶段、话术的编号 / 名称 / 意图描述 / 关键词，**不发手机号、地址和数据表其他列**；AI **只能选话术，不能写回复**；置信度 ≥ 门槛才走正常自动回复流程（`queueReply`，同样的等待、上限、人工接管检查）；否则只存建议（`ai_state.suggestions`）并通知。**建议阶段、草稿都必须由我在侧边栏确认**（`manual: true` 的待发回复），绝不自动改阶段、绝不自动发草稿。AI 失败 / 超时 = 没匹配。每次判断都 `addAiLog`（号码后四位、消息摘要 60 字），运行日志只记话术编号和置信度。
+    - 文档整理在 `scripts/ai-import.js`（纯函数，有自测）：正文必须能在原文里原样找到，导入的正文取原文；对不上的默认跳过；图片按位置分给最近的话术；结果只进导入预览。
+
 ## 数据表列名与状态
 
 列名固定（不得更改、不得改用英文键名对外展示）。表头**只必须有「手机号」「状态」**，其他列可选，没有的列不读不写（`REQUIRED_COLUMNS`）：
@@ -156,15 +164,15 @@
 ```
 manifest.json
 icons/        扩展图标（16 / 32 / 48 / 128，桌面通知也用）
-background/   service-worker.js, queue.js, scheduler.js, injector.js（注入 wa-js）, autoreply.js（回复识别与自动回复）, coop.js（自动推进、视频审核、人工接管、桌面通知）
+background/   service-worker.js, queue.js, scheduler.js, injector.js（注入 wa-js）, autoreply.js（回复识别与自动回复）, coop.js（自动推进、视频审核、人工接管、桌面通知）, ai.js（AI 请求）, ai-intent.js（AI 识别达人意图、建议确认）
 datasource/   index.js, schema.js, local.js, feishu-sheet.js（飞书电子表格）
 data/         data.html, data.js, data.css（数据表页面）
 content/      selectors.js, content.js
 content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
-sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css, report.js（报表页）, contact.js（当前对话卡片）, actions.js（待审核视频、最近动作）
-scripts/      scripts.html, scripts.js, scripts.css（话术管理页）, docimport.js（文档导入）, docx-template.js（生成话术模板）, ai-prompt.js（AI 整理提示词）, samples/（示例话术）
-options/      options.html, options.js
-shared/       coop-detect.js（识别视频链接、TK 账号、关键词）, coop-state.js（人工接管、最近动作、停留时间）, phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）
+sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css, report.js（报表页）, contact.js（当前对话卡片）, actions.js（待审核视频、最近动作）, ai.js（AI 建议）
+scripts/      scripts.html, scripts.js, scripts.css（话术管理页）, docimport.js（文档导入）, docx-template.js（生成话术模板）, ai-prompt.js（AI 整理提示词）, ai-import.js（用 AI 整理文档：核对正文、分配图片）, samples/（示例话术）
+options/      options.html, options.js, ai-settings.js（AI 助手设置）
+shared/       ai.js（AI 配置、用量、提示词、结果校验）, coop-detect.js（识别视频链接、TK 账号、关键词）, coop-state.js（人工接管、最近动作、停留时间）, phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）
 vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS、Mammoth）
 ```
 
@@ -190,6 +198,8 @@ vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PA
   - `node -e "import('./shared/zip.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/coop-detect.js').then(m => m.runSelfTests())"`
   - `node -e "import('./datasource/feishu-sheet.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/ai.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./scripts/ai-import.js').then(m => m.runSelfTests())"`
 - 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）；同时更新 `vendor/README.md`（版本、来源、校验值）和 `THIRD_PARTY_NOTICES.md`（许可证）。
 
 ## Git 与发布

@@ -51,6 +51,11 @@
     <p id="contactHint" class="hint"></p>
   </section>
 
+  <section id="aiCard" class="card ai-card" hidden>
+    <div class="label">AI 建议 <span class="muted">（等你确认，不会自动发送）</span></div>
+    <div id="aiList"></div>
+  </section>
+
   <section id="reviewCard" class="card review-card" hidden>
     <div class="label">待审核视频</div>
     <div id="reviewList"></div>
@@ -205,5 +210,6 @@
   <script type="module" src="report.js"></script>
   <script type="module" src="contact.js"></script>
   <script type="module" src="actions.js"></script>
+  <script type="module" src="ai.js"></script>
 </body>
 </html>

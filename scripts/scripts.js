@@ -19,6 +19,9 @@ import { zipFiles, unzip } from '../shared/zip.js';
 import { readDocument, parseBlocks } from './docimport.js';
 import { buildTemplateDocx } from './docx-template.js';
 import { buildAiPrompt } from './ai-prompt.js';
+import { blocksToAiText, chunkText, itemsFromAi, looksUnstructured } from './ai-import.js';
+import { PROVIDER_LABEL, aiConfig } from '../shared/ai.js';
+import { withTimeout } from '../content/drivers/common.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
 
 const log = createLogger('话术管理');
@@ -637,16 +640,25 @@ async function startDocImport(file) {
   toast('正在读取文档……');
   const { blocks, messages } = await readDocument(file);
   state.lastDoc = { blocks, messages, name: file.name };
-  showParsed(blocks, messages, file.name);
+  const parsed = parseBlocks(blocks, { stages: stageList() });
+  if (!parsed.items.length) {
+    if (state.settings?.aiEnabled) {
+      if (confirm('这份文档不是推荐的格式，没有识别出话术。\n要用 AI 整理吗？（会把文档文字发送给设置里选择的 AI 服务商）')) await runAiOrganize({ asked: true });
+      return;
+    }
+    throw new Error('没有识别出话术：请按「下载话术模板」里的格式整理（二级标题，或加粗分类 + 两列表格），或在设置里开启 AI 助手后用「用 AI 整理」');
+  }
+  showParsed(blocks, messages, file.name, parsed);
 }
 
 /** 把解析结果放进导入预览（加了合作阶段后会用同一份文档重新识别）。 */
-function showParsed(blocks, messages, fileName) {
-  const { items, ignored } = parseBlocks(blocks, { stages: stageList() });
+function showParsed(blocks, messages, fileName, parsed = parseBlocks(blocks, { stages: stageList() })) {
+  const { items, ignored } = parsed;
   if (!items.length) throw new Error('没有识别出话术：请按「下载话术模板」里的格式整理（二级标题，或加粗分类 + 两列表格）');
   state.importItems = items.map((it, i) => ({ ...it, key: i, removed: false }));
   const cats = [...new Set(items.map((it) => it.category))];
   $('importSummary').textContent = `${fileName}：识别到 ${items.length} 条话术，${cats.length} 个分类${ignored ? `；${ignored} 段文字不在任何话术下，已忽略` : ''}`;
+  updateAiBox(looksUnstructured(parsed));
   const msgs = $('importMessages');
   const unique = [...new Set(messages)].slice(0, 5);
   msgs.replaceChildren(...unique.map((m) => Object.assign(document.createElement('li'), { textContent: `文档解析提示：${m}` })));
@@ -660,6 +672,61 @@ function showParsed(blocks, messages, fileName) {
   $('importPanel').hidden = false;
   $('importPanel').scrollIntoView({ behavior: 'smooth' });
   log.step('读取话术文档', { result: `${items.length} 条，${cats.length} 个分类` });
+}
+
+/** 导入预览里的「用 AI 整理」提示：文档不规范时醒目提示。 */
+function updateAiBox(suggest) {
+  const on = Boolean(state.settings?.aiEnabled);
+  $('aiImportBox').classList.toggle('suggest', suggest);
+  $('btnAiOrganize').disabled = !state.lastDoc;
+  $('aiImportHint').textContent = !on
+    ? '文档格式不规范、识别得不对？在设置页开启「AI 助手」后，可以让 AI 按阶段、用途整理（正文原样摘录，不会改写）。'
+    : suggest
+      ? '这份文档看起来不是推荐的格式（很多话术没有阶段、用途，或有文字没归到话术下）。可以让 AI 按阶段、用途整理，正文原样摘录，不会改写。'
+      : '识别得不对？可以让 AI 按阶段、用途重新整理（正文原样摘录，不会改写）。';
+}
+
+/** 用 AI 整理当前文档：分段交给后台 AI，结果核对正文、分配图片后放进导入预览。 */
+async function runAiOrganize({ asked = false } = {}) {
+  if (!state.lastDoc) throw new Error('先选择一份文档');
+  const settings = await getSettings();
+  if (!settings.aiEnabled) throw new Error('AI 助手没有开启：请先在设置页「AI 助手」里填写服务商和 API Key 并开启');
+  const doc = blocksToAiText(state.lastDoc.blocks);
+  if (!doc.text.trim()) throw new Error('文档里没有文字');
+  const chunks = chunkText(doc.text);
+  const provider = PROVIDER_LABEL[aiConfig(settings).provider];
+  if (!asked && !confirm(`把文档文字（约 ${doc.text.length} 字，不含图片）发送给 ${provider} 整理，需要 ${chunks.length} 次 AI 调用。继续吗？`)) return;
+  const btn = $('btnAiOrganize');
+  btn.disabled = true;
+  try {
+    const all = [];
+    for (let i = 0; i < chunks.length; i += 1) {
+      toast(`AI 正在整理${chunks.length > 1 ? `第 ${i + 1} / ${chunks.length} 段` : ''}……（可能要 1~3 分钟）`);
+      const res = await withTimeout(
+        chrome.runtime.sendMessage({ type: 'ai:organize', text: chunks[i], stages: stageList(), brands: brandNames() }),
+        6 * 60_000,
+        'AI 整理超时',
+      );
+      if (!res?.ok) throw new Error(res?.error || '后台没有响应');
+      all.push(...res.items);
+    }
+    const items = itemsFromAi(all, doc, { stages: stageList() });
+    if (!items.length) throw new Error('AI 没有从文档里整理出话术');
+    state.importItems = items.map((it, i) => ({ ...it, key: i, removed: false }));
+    const bad = items.filter((it) => it.aiMismatch).length;
+    const withImg = items.filter((it) => it.images.length).length;
+    $('importSummary').textContent = `${state.lastDoc.name}：AI 整理出 ${items.length} 条话术${withImg ? `，${withImg} 条带图片` : ''}${bad ? `；${bad} 条正文和原文对不上，放在「需要核对」分类里，默认跳过` : ''}。请逐条检查后再确认导入。`;
+    $('unknownStages').hidden = true;
+    $('importMessages').hidden = true;
+    updateAiBox(false);
+    renderImport();
+    $('importPanel').hidden = false;
+    $('importPanel').scrollIntoView({ behavior: 'smooth' });
+    log.step('AI 整理话术文档', { result: `${items.length} 条，${bad} 条需要核对，${chunks.length} 次调用` });
+    toast(`AI 整理完成：${items.length} 条话术，请在导入预览里检查`);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function renderImport() {
@@ -897,6 +964,7 @@ function bindEvents() {
     if (f) await startDocImport(f);
   }));
   $('btnImportConfirm').addEventListener('click', guard('导入话术', confirmImport));
+  $('btnAiOrganize').addEventListener('click', guard('AI 整理', () => runAiOrganize()));
   $('btnAddStages').addEventListener('click', guard('添加合作阶段', async () => {
     const add = state.unknownStages || [];
     if (!add.length || !state.lastDoc) return;
