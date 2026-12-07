@@ -21,7 +21,7 @@ async function call(type, data) {
   return res;
 }
 
-const KIND_LABEL = { reply: '自动回复', stage: '阶段', takeover: '人工', review: '审核', nudge: '提醒' };
+const KIND_LABEL = { reply: '自动回复', stage: '阶段', takeover: '人工', review: '审核', nudge: '提醒', replyfollow: '跟进' };
 
 async function renderActions() {
   const { actions } = await getCoopState();

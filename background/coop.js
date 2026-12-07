@@ -13,7 +13,7 @@
 import * as ds from '../datasource/index.js';
 import { coopOptions } from '../datasource/index.js';
 import { getSettings } from '../shared/storage.js';
-import { getCoopState, patchCoopState, addAction, consumePluginEcho, takeoverText } from '../shared/coop-state.js';
+import { getCoopState, patchCoopState, addAction, consumePluginEcho, takeoverText, noteOutgoing } from '../shared/coop-state.js';
 import { findTikTokVideo, findTikTokProfile, findKeyword } from '../shared/coop-detect.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -211,6 +211,7 @@ export async function resumeTakeover(phone, { reason = '手动恢复' } = {}) {
 export async function onOutgoing(msg) {
   const phone = String(msg.phone || '');
   if (!phone) return { takeover: false };
+  await noteOutgoing(phone, Number(msg.at) > 0 ? Math.min(Number(msg.at), Date.now()) : Date.now()); // 插件发的和我手动发的都算（回复后跟进从这里算起）
   if (await consumePluginEcho(phone, msg.text, msg.type)) return { takeover: false };
   const settings = await getSettings();
   const record = await recordByPhone(phone);

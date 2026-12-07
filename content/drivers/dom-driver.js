@@ -682,15 +682,16 @@ export async function getRecentMessages(phone, limit = 20) {
 /**
  * since 之后对方有没有发来消息。DOM 读不准消息日期，所以优先按位置判断：
  * 找到我们上次发出的那条（lastSentTexts 之一），看它后面有没有对方的消息。
+ * anyMine：我发的最后一条消息就算（回复后跟进用，那条可能是我手动发的）。
  * 找不到上次发出的消息、又有对方消息时无法判断 → 抛错（调用方推迟，不发送）。
  */
-export async function hasReplySince(phone, since, { lastSentTexts = [] } = {}) {
+export async function hasReplySince(phone, since, { lastSentTexts = [], anyMine = false } = {}) {
   assertChatOpenFor(phone);
   const messages = readChatMessages();
   if (!messages.length) throw new DriverError('没有读到任何消息（聊天记录可能还没加载），无法确认对方是否回复');
   let lastMine = -1;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].fromMe && matchesAnyText(messages[i].text, lastSentTexts)) {
+    if (messages[i].fromMe && (anyMine || matchesAnyText(messages[i].text, lastSentTexts))) {
       lastMine = i;
       break;
     }

@@ -28,7 +28,7 @@ import { KEYS, get, update, withLock, getSettings, saveSettings } from '../share
 import { decideReply, matchRule } from '../shared/replies.js';
 import { getLibrary, autoReplyRules } from '../shared/scripts.js';
 import { getImage } from '../shared/images.js';
-import { notePluginSend, addAction } from '../shared/coop-state.js';
+import { notePluginSend, addAction, noteOutgoing } from '../shared/coop-state.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { getRunState, runExclusive } from './queue.js';
 import * as coop from './coop.js';
@@ -544,6 +544,7 @@ export async function processDue() {
           contacts: contactWith(st, item.phone, (c) => ({ ...c, rules: item.ruleId ? { ...c.rules, [item.ruleId]: Date.now() } : c.rules, replyTimes: [...c.replyTimes.filter((t) => t >= startOfToday()), Date.now()] })),
         })),
       );
+      await noteOutgoing(item.phone);
       const imageNote = await sendImages(item, settings);
       await logEvent({ type: EVENT.AUTO_REPLY, phone: item.phone, templateId: item.ruleId, stage: item.stage, driver: settings.sendDriver, ...(item.via ? { ai: item.via } : {}) });
       await addAction({ kind: 'reply', phone: item.phone, name: item.name || item.phone, label: `${VIA_LABEL[item.via] || '自动回复'} ${item.ruleId}「${item.ruleLabel}」${item.images?.length ? `（${imageNote ? '文字已发' : `文字 + ${item.images.length} 张图片`}）` : ''}${imageNote ? `；${imageNote}` : ''}` });

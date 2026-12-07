@@ -277,12 +277,12 @@ export async function draftReply({ messages, stage, samples }, settings) {
  * 整理话术文档（一段）：返回 AI 给出的话术数组（正文要求原样摘录，页面上再核对）。
  * stages / brands：当前设置里的合作阶段、品牌名（AI 只能从里面选）。
  */
-export async function organizeDocument({ text, stages, brands }) {
+export async function organizeDocument({ text, stages, brands, customs = [] }) {
   const out = await callAi({
     purpose: '整理话术文档',
     system: DOC_SYSTEM,
-    input: buildDocInput({ text, stages, brands }),
-    schema: docSchema(stages),
+    input: buildDocInput({ text, stages, brands, customs }),
+    schema: docSchema(stages, customs),
     maxTokens: 32000,
     timeoutMs: 5 * 60_000,
   });

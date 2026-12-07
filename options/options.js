@@ -173,6 +173,85 @@ function readFollowUp() {
 
 $('followUpRounds').addEventListener('change', updateRoundVisibility);
 
+// ---------- 回复后跟进 ----------
+
+/** 第 n 次回复后跟进可以用的话术数量：{ own 专门的, reuse 沿用的「第 n+1 轮跟进」 }。 */
+function replyFollowCounts(n) {
+  const on = (s) => s.enabled && s.text;
+  return {
+    own: scriptLib.items.filter((s) => on(s) && s.purpose === PURPOSE.REPLY_FOLLOW && s.round === n).length,
+    reuse: scriptLib.items.filter((s) => on(s) && s.purpose === PURPOSE.FOLLOWUP && s.round === n + 1).length,
+  };
+}
+
+function buildReplyFollowRows(settings) {
+  $('replyFollowUpRounds').value = String(Math.min(4, Math.max(0, Number(settings.replyFollowUpRounds) || 0)));
+  $('replyFollowUpReuse').checked = settings.replyFollowUpReuse !== false;
+  const box = $('replyFollowRows');
+  box.replaceChildren();
+  for (let n = 1; n <= 4; n += 1) {
+    const w = (settings.replyFollowUpWaits || [])[n - 1] || { value: n === 1 ? 48 : 72, unit: 'hour' };
+    const div = document.createElement('div');
+    div.className = 'round';
+    div.dataset.n = String(n);
+    const h = document.createElement('h4');
+    h.textContent = `回复后第 ${n} 次`;
+    const wait = document.createElement('div');
+    wait.className = 'wait';
+    const value = Object.assign(document.createElement('input'), { type: 'number', min: '1', step: '1', className: 'wait-value', value: w.value });
+    const unit = document.createElement('select');
+    unit.className = 'wait-unit';
+    for (const [k, l] of Object.entries(UNIT_LABEL)) unit.append(new Option(k === 'minute' ? `${l}（测试用）` : l, k));
+    unit.value = w.unit in UNIT_LABEL ? w.unit : 'hour';
+    wait.append(n === 1 ? '你最后一条消息发出后，达人一直没动静，等待' : `第 ${n - 1} 次发出后仍没动静，等待`, value, unit);
+    const info = document.createElement('div');
+    info.className = 'hint rf-info';
+    div.append(h, wait, info);
+    box.append(div);
+  }
+  updateReplyFollowRows();
+}
+
+function updateReplyFollowRows() {
+  const rounds = Number($('replyFollowUpRounds').value);
+  const reuse = $('replyFollowUpReuse').checked;
+  for (const div of $('replyFollowRows').children) {
+    const n = Number(div.dataset.n);
+    div.hidden = n > rounds;
+    const c = replyFollowCounts(n);
+    const info = div.querySelector('.rf-info');
+    const ok = c.own || (reuse && c.reuse);
+    info.className = `hint rf-info${ok ? '' : ' warn-text'}`;
+    info.textContent = c.own
+      ? `话术：「回复后第 ${n} 次跟进」${c.own} 条启用中`
+      : reuse && c.reuse
+        ? `话术：沿用「第 ${n + 1} 轮跟进」${c.reuse} 条（也可以在「话术管理」里新建用途「回复后第 ${n} 次跟进」的专门话术）`
+        : `还没有可用的话术：请在「话术管理」里新建用途「回复后第 ${n} 次跟进」${reuse ? `或「第 ${n + 1} 轮跟进」` : ''}的话术`;
+  }
+}
+
+/** 读取回复后跟进设置；显示中的次数必须有等待时间和可用的话术。 */
+function readReplyFollow() {
+  const rounds = Number($('replyFollowUpRounds').value);
+  const reuse = $('replyFollowUpReuse').checked;
+  const waits = [];
+  for (const div of $('replyFollowRows').children) {
+    const n = Number(div.dataset.n);
+    const value = Number(div.querySelector('.wait-value').value);
+    const unit = div.querySelector('.wait-unit').value;
+    if (n <= rounds) {
+      if (!(value > 0)) return { error: `回复后第 ${n} 次跟进的等待时间要大于 0。` };
+      const c = replyFollowCounts(n);
+      if (!c.own && !(reuse && c.reuse)) return { error: `回复后第 ${n} 次跟进还没有可用的话术：请先在「话术管理」里新建（用途选「回复后第 ${n} 次跟进」${reuse ? `或「第 ${n + 1} 轮跟进」` : ''}），或把次数改小。` };
+    }
+    waits.push({ value: value > 0 ? value : 72, unit });
+  }
+  return { values: { replyFollowUpRounds: rounds, replyFollowUpWaits: waits, replyFollowUpReuse: reuse } };
+}
+
+$('replyFollowUpRounds').addEventListener('change', updateReplyFollowRows);
+$('replyFollowUpReuse').addEventListener('change', updateReplyFollowRows);
+
 const NUMBER_FIELDS = ['intervalMinSec', 'intervalMaxSec', 'batchSize', 'batchRestMinMin', 'batchRestMaxMin', 'dailyLimit', 'sessionLimit'];
 const TIME_FIELDS = ['windowStart', 'windowEnd'];
 
@@ -408,7 +487,11 @@ function renderCoopChoices(selected) {
   // 停留提醒：每个阶段一行（保留已填的值）
   const nudges = keep.nudges || readNudges();
   const nudgeBox = $('coopNudges');
+  const head = document.createElement('div');
+  head.className = 'nudge-row nudge-head';
+  head.append(...['合作阶段', '停留超过', '单位', '最多提醒'].map((t) => Object.assign(document.createElement('span'), { textContent: t })));
   nudgeBox.replaceChildren(
+    head,
     ...all.map((stage) => {
       const cfg = nudges[stage] || { value: 0, unit: 'day', max: 2 };
       const row = document.createElement('div');
@@ -420,7 +503,10 @@ function renderCoopChoices(selected) {
       for (const [k, l] of Object.entries(UNIT_LABEL)) unit.append(new Option(k === 'minute' ? `${l}（测试用）` : l, k));
       unit.value = cfg.unit in UNIT_LABEL ? cfg.unit : 'day';
       const max = Object.assign(document.createElement('input'), { type: 'number', min: '1', step: '1', className: 'nudge-max', value: cfg.max || 2 });
-      row.append(Object.assign(document.createElement('span'), { className: 'stage', textContent: stage }), '停留超过', value, unit, '，最多', max, '次');
+      const maxCell = document.createElement('span');
+      maxCell.className = 'nudge-max-cell';
+      maxCell.append(max, ' 次');
+      row.append(Object.assign(document.createElement('span'), { className: 'stage', textContent: stage }), value, unit, maxCell);
       return row;
     }),
   );
@@ -451,7 +537,7 @@ const ROLE_FIELDS = [
 /** 停留提醒的设置：{ 阶段: { value, unit, max } }（时间为 0 的不保存）。 */
 function readNudges() {
   const out = {};
-  for (const row of document.querySelectorAll('#coopNudges .nudge-row')) {
+  for (const row of document.querySelectorAll('#coopNudges .nudge-row:not(.nudge-head)')) {
     const value = Math.max(0, Math.floor(Number(row.querySelector('.nudge-value').value) || 0));
     if (!value) continue;
     out[row.dataset.stage] = { value, unit: row.querySelector('.nudge-unit').value, max: Math.max(1, Math.floor(Number(row.querySelector('.nudge-max').value) || 2)) };
@@ -549,6 +635,7 @@ async function init() {
   fillCoopSettings(settings);
   $('followUpRounds').value = String(totalRounds(settings));
   buildRoundRows(settings);
+  buildReplyFollowRows(settings);
   for (const r of document.querySelectorAll('input[name="followUpPriority"]')) r.checked = r.value === (settings.followUpPriority || 'followup');
   $('refusalKeywords').value = settings.refusalKeywords || '';
   const black = Object.keys(await getBlacklist());
@@ -587,6 +674,7 @@ $('btnSave').addEventListener('click', async () => {
   const autoNums = readAutoNumbers();
   const fallbackOn = $('fallbackReplyEnabled').checked;
   const followUp = readFollowUp();
+  const replyFollow = readReplyFollow();
   const usingFeishu = checked?.value === 'feishu-sheet';
   let feishuError = '';
   if (usingFeishu) {
@@ -607,6 +695,7 @@ $('btnSave').addEventListener('click', async () => {
   const error =
     brands.error ||
     followUp.error ||
+    replyFollow.error ||
     tagSettings.error ||
     coopSettings.error ||
     (!(retention >= 7 && retention <= 3650) ? '日志保留天数要在 7~3650 之间。' : '') ||
@@ -631,6 +720,7 @@ $('btnSave').addEventListener('click', async () => {
     ...feishuForm(),
     defaultCountryCode: $('defaultCountryCode').value.replace(/\D/g, ''),
     ...followUp.values,
+    ...replyFollow.values,
     fallbackReplyEnabled: fallbackOn,
     fallbackReplyText: $('fallbackReplyText').value.trim(),
     autoReplyHourlyLimit: hourly,
@@ -642,6 +732,7 @@ $('btnSave').addEventListener('click', async () => {
     receivedKeywords: $('receivedKeywords').value.trim(),
   });
   buildRoundRows(saved);
+  buildReplyFollowRows(saved);
   // 删掉的品牌或示意图：不再被任何话术、品牌用到的图片一并删除
   await deleteUnusedImages(usedImageIds(scriptLib, saved)).catch((err) => log.warn('清理图片失败', err.message));
   log.step('保存设置', { result: `数据源 ${checked?.value || '-'}，驱动 ${driver?.value || '-'}，品牌 ${brands.brands.length} 个` });

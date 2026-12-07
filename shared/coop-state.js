@@ -5,10 +5,14 @@
 //   pluginSends:{ 号码: [{ text, kind: 'text' | 'image', at }] }  —— 插件刚发出（或正要发出）的消息，用来区分「我手动发的」
 //   stageSince: { 号码: { stage, since, nudges, lastNudgeAt, nextTryAt, notified } }  —— 进入当前合作阶段的时间、停留提醒次数
 //   notified:   { 通知 key: 时间 }  —— 桌面通知去重
+//   lastOut:    { 号码: 时间 }  —— 我（或插件）最后一次发给这位达人消息的时间（回复后跟进用）
+//   replyFollow:{ 号码: { anchor, count, lastAt, nextTryAt, notified, seenIncomingAt } }  —— 回复后跟进：
+//               anchor = 达人最后一条消息的时间（变了次数就清零），count 已发次数，lastAt 上次发的时间，
+//               nextTryAt 推迟到的时间，seenIncomingAt 跟进前读聊天记录发现的达人消息时间
 // }
 import { KEYS, get, update } from './storage.js';
 
-const DEFAULT = Object.freeze({ takeover: {}, actions: [], pluginSends: {}, stageSince: {}, notified: {} });
+const DEFAULT = Object.freeze({ takeover: {}, actions: [], pluginSends: {}, stageSince: {}, notified: {}, lastOut: {}, replyFollow: {} });
 export const ACTIONS_LIMIT = 40;
 const PLUGIN_SEND_TTL_MS = 40 * 60_000; // 人工确认模式下最多等 30 分钟按回车
 
@@ -61,6 +65,18 @@ export function consumePluginEcho(phone, text, type) {
     list.splice(i, 1);
     return { pluginSends: { ...s.pluginSends, [phone]: list }, result: true };
   });
+}
+
+/** 记下我（或插件）发给这位达人消息的时间（回复后跟进用）。 */
+export function noteOutgoing(phone, at = Date.now()) {
+  if (!phone) return Promise.resolve();
+  return patchCoopState((s) => ((s.lastOut[phone] || 0) >= at ? {} : { lastOut: { ...s.lastOut, [phone]: at } }));
+}
+
+/** 改回复后跟进的状态：fn(旧值或 {}) 返回新值。 */
+export function patchReplyFollow(phone, fn) {
+  if (!phone) return Promise.resolve();
+  return patchCoopState((s) => ({ replyFollow: { ...s.replyFollow, [phone]: { ...(s.replyFollow[phone] || {}), ...fn(s.replyFollow[phone] || {}) } } }));
 }
 
 /** 合作阶段变了：从现在开始算停留时间，停留提醒次数清零。 */

@@ -7,6 +7,9 @@
 // 自动跟进：「待跟进」且「下次跟进时间」已到的记录，先进入 followup_check 阶段实时读取聊天记录：
 //   对方已回复 → 改为已回复（含拒绝词则已拒绝 + 黑名单），不发送；没回复 → 发下一轮话术（轮次 +1）；
 //   读取失败 → 不发送，推迟 1 小时。宁可少发，绝不在客户已回复的情况下误发。
+// 回复后跟进（设置 replyFollowUpRounds，默认关闭）：达人回复过、我也回了，之后达人一直没动静，到时间后同样先实时读聊天记录，
+//   我最后一条消息之后达人没发过任何消息才发（话术用「回复后第 N 次跟进」，没有就用「第 N+1 轮跟进」）；发送期间记录临时改
+//   「发送中」，发完恢复原状态。达人再发消息次数就清零。
 // 发送模式（设置 sendMode）：
 //   manual 人工确认：填好内容后等用户按回车；
 //   batch  批次半自动：自动点击发送，每发完一批暂停，等用户点「继续」；
@@ -30,7 +33,7 @@ import { STATUS, isContacted, FOLLOW_UP_COLUMNS, isFollowUpStopped, coopOptions 
 import { logEvent, EVENT } from '../shared/events.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { getLibrary, chooseOpener, allOpenerTexts, followUpCandidates, findScriptId, scriptsFor, renderScript, PURPOSE } from '../shared/scripts.js';
-import { getCoopState, patchCoopState, noteStageChange, notePluginSend, addAction } from '../shared/coop-state.js';
+import { getCoopState, patchCoopState, noteStageChange, notePluginSend, addAction, noteOutgoing, patchReplyFollow } from '../shared/coop-state.js';
 import * as coop from './coop.js';
 import { normalizePhone } from '../shared/phone.js';
 import {
@@ -43,6 +46,8 @@ import {
   chooseFollowUp,
   matchRefusal,
   lastMessageText,
+  replyFollowDue,
+  chooseReplyFollow,
 } from '../shared/followup.js';
 import { blacklistSet, addToBlacklist } from '../shared/blacklist.js';
 import { buildSendUrl, REASON, DRIVER, withTimeout } from '../content/drivers/common.js';
@@ -243,7 +248,7 @@ function makeTask(record, stage, { text = '', templateId = '', checkTexts = [], 
   return {
     templateId, // 这次发的话术 ID（发送日志、话术统计用）
     round, // 这次发的是第几轮（1 = 初次打招呼）
-    kind, // new 新建联 / followup 跟进
+    kind, // new 新建联 / followup 跟进 / nudge 停留提醒 / replyfollow 回复后跟进
     prevStatus, // 还没发出就停止时恢复成这个状态
     since, // 跟进确认：上次发送时间（毫秒）
     driver: DRIVER.DOM, // beginTask 时按设置填写
@@ -266,7 +271,17 @@ async function beginTask(task) {
   const now = Date.now();
   const { sendDriver } = await getSettings();
   const t = { ...task, driver: sendDriver === DRIVER.WAJS ? DRIVER.WAJS : DRIVER.DOM, navigatedAt: now, stageSince: now };
-  const what = t.stage === STAGE.CHECKING ? '核对是否已发过' : t.stage === STAGE.FU_CHECK ? `跟进前确认是否已回复（准备发第 ${t.round} 轮）` : t.round > 1 ? `打开对话（第 ${t.round} 轮跟进）` : '打开对话';
+  const fuWhat = t.kind === 'replyfollow' ? `回复后第 ${t.round} 次跟进` : `第 ${t.round} 轮`;
+  const what =
+    t.stage === STAGE.CHECKING
+      ? '核对是否已发过'
+      : t.stage === STAGE.FU_CHECK
+        ? `跟进前确认是否已回复（准备发${fuWhat}）`
+        : t.kind === 'replyfollow'
+          ? `打开对话（回复后第 ${t.round} 次跟进）`
+          : t.round > 1
+            ? `打开对话（第 ${t.round} 轮跟进）`
+            : '打开对话';
   log.step(what, {
     phone: t.phone,
     result: `驱动 ${t.driver}，号码共 ${String(t.phone).length} 位（前 ${String(t.phone).slice(0, 2)}）${t.attempts > 1 ? `，第 ${t.attempts} 次打开` : ''}${t.retries ? `，重试 ${t.retries}` : ''}`,
@@ -282,7 +297,7 @@ async function beginTask(task) {
       t.stage === STAGE.CHECKING
         ? `正在核对 ${label(t)} 是否已经发过……`
         : t.stage === STAGE.FU_CHECK
-          ? `正在读取 ${label(t)} 的聊天记录，确认是否已回复（准备第 ${t.round} 轮跟进）……`
+          ? `正在读取 ${label(t)} 的聊天记录，确认是否已回复（准备${t.kind === 'replyfollow' ? `回复后第 ${t.round} 次跟进` : `第 ${t.round} 轮跟进`}）……`
           : `正在打开 ${label(t)} 的对话${t.round > 1 ? `（第 ${t.round} 轮跟进）` : ''}……`,
   });
   await scheduler.setWatchdog(WATCHDOG.open);
@@ -320,7 +335,7 @@ const WAIT_LABEL = {
 
 /** 中断时记下的核对信息（下次开始先核对，没发过就用同一轮、同一条话术重发）。 */
 function checkInfo(task) {
-  return { text: task.text, templateId: task.templateId || '', round: task.round || 1, kind: task.kind || 'new', prevStatus: task.prevStatus || STATUS.PENDING };
+  return { text: task.text, templateId: task.templateId || '', round: task.round || 1, kind: task.kind || 'new', prevStatus: task.prevStatus || STATUS.PENDING, ...(task.anchor != null ? { anchor: task.anchor } : {}) };
 }
 
 function readCheckInfo(value) {
@@ -499,15 +514,20 @@ async function pickNext(state, settings) {
   const nudges = await dueNudges(records, settings, now);
   const nudge = nudges.due[0] || null;
   nextFollowUp = Math.min(nextFollowUp, nudges.next);
+  // 回复后跟进：排在停留提醒后面
+  const rfs = await dueReplyFollows(records, settings, now);
+  const replyFollow = rfs.due[0] || null;
+  nextFollowUp = Math.min(nextFollowUp, rfs.next);
   const followFirst = settings.followUpPriority !== 'new';
-  const order = followFirst ? ['followup', 'nudge', 'new'] : ['new', 'followup', 'nudge'];
-  const available = { followup: followUp, nudge: nudge?.r || null, new: fresh };
+  const order = followFirst ? ['followup', 'nudge', 'replyfollow', 'new'] : ['new', 'followup', 'nudge', 'replyfollow'];
+  const available = { followup: followUp, nudge: nudge?.r || null, replyfollow: replyFollow?.r || null, new: fresh };
   const pick = order.find((k) => available[k]) || null;
   const hasFreshLeft = records.some((r) => r.状态 === STATUS.PENDING && !black.has(r.手机号));
   return {
     record: pick ? available[pick] : null,
     kind: pick,
     nudge: pick === 'nudge' ? nudge : null,
+    replyFollow: pick === 'replyfollow' ? replyFollow : null,
     skipped,
     nextFollowUp,
     sessionFull: sessionFull && hasFreshLeft,
@@ -569,6 +589,65 @@ function postponeNudge(phone, ms = NUDGE_RETRY_MS) {
   return patchCoopState((s) => (s.stageSince[phone] ? { stageSince: { ...s.stageSince, [phone]: { ...s.stageSince[phone], nextTryAt: Date.now() + ms } } } : {}));
 }
 
+// ---------- 回复后跟进 ----------
+// 达人回复过、我最后一条消息比达人的新、之后达人一直没动静 → 按设置的次数和等待时间自动跟进（shared/followup.js 的 replyFollowDue）。
+// 这个阶段设置了停留提醒的不发（交给停留提醒，免得一天收到两条）；人工跟进中、黑名单、停止跟进的阶段不发。
+
+const RF_SKIP_STATUS = [STATUS.PENDING, STATUS.SENDING, STATUS.FOLLOW_UP, STATUS.REFUSED, STATUS.NOT_REGISTERED, STATUS.FAILED, STATUS.SKIPPED];
+const msOf = (text) => {
+  const t = parseDateTime(text);
+  return Number.isNaN(t) ? 0 : t;
+};
+
+/** 达人最后一条消息的时间：实时收到的、数据表「最后回复时间」、跟进前读到的，取最新的。 */
+function lastIncomingFor(r, ar, cs) {
+  return Math.max(Number(ar?.contacts?.[r.手机号]?.lastIncomingAt) || 0, msOf(r.最后回复时间), Number(cs.replyFollow[r.手机号]?.seenIncomingAt) || 0);
+}
+
+/** 我最后一条消息的时间：页面报告的（插件和手动发的都算）、数据表里插件的发送时间，取最新的。 */
+function lastOutFor(r, cs) {
+  return Math.max(Number(cs.lastOut[r.手机号]) || 0, msOf(r.上次发送时间), msOf(r.发送时间));
+}
+
+/** 到期的回复后跟进：{ due: [{ r, dueAt, count, anchor, lastOutAt }], next }。顺便发「次数用完」的通知。 */
+async function dueReplyFollows(records, settings, now = Date.now()) {
+  const out = { due: [], next: Infinity };
+  if (settings.followUpPaused || !(Number(settings.replyFollowUpRounds) > 0)) return out;
+  const cs = await getCoopState();
+  const ar = await get(KEYS.AUTOREPLY_STATE, null);
+  const black = await blacklistSet();
+  const nudgeCfg = settings.coopNudges || {};
+  const seen = new Set();
+  for (const r of records) {
+    const phone = r.手机号;
+    if (!phone || seen.has(phone)) continue;
+    seen.add(phone);
+    if (black.has(phone) || RF_SKIP_STATUS.includes(r.状态) || isFollowUpStopped(r, settings)) continue;
+    const stage = String(r.合作阶段 ?? '').trim();
+    if (stage && Number(nudgeCfg[stage]?.value) > 0) continue; // 这个阶段由停留提醒负责
+    const t = cs.takeover[phone];
+    if (t && (!t.until || t.until > now)) continue; // 人工跟进中
+    const lastOutAt = lastOutFor(r, cs);
+    const d = replyFollowDue(settings, { lastIncomingAt: lastIncomingFor(r, ar, cs), lastOutAt, rf: cs.replyFollow[phone] }, now);
+    if (d.state === 'max') {
+      if (!d.notified && d.dueAt <= now) {
+        await coop.notify(`rf-max:${phone}`, `${r.客户名 || phone} 需要你跟进`, `对方回复过，之后已经自动跟进 ${d.count} 次还没有动静，插件不再自动跟进。`);
+        await patchReplyFollow(phone, () => ({ anchor: d.anchor, count: d.count, notified: true }));
+      }
+      continue;
+    }
+    if (d.state === 'due') out.due.push({ r, dueAt: d.dueAt, count: d.count, anchor: d.anchor, lastOutAt });
+    else if (d.state === 'wait') out.next = Math.min(out.next, d.dueAt);
+  }
+  out.due.sort((a, b) => a.dueAt - b.dueAt);
+  return out;
+}
+
+/** 推迟这位达人的回复后跟进（读聊天记录失败、没话术、发送失败时）。 */
+function postponeReplyFollow(phone, anchor, ms = FOLLOWUP_RETRY_MS) {
+  return patchReplyFollow(phone, (rf) => (rf.anchor === anchor ? { nextTryAt: Date.now() + ms } : { anchor, count: 0, lastAt: 0, notified: false, nextTryAt: Date.now() + ms }));
+}
+
 /** 处理下一条。调用方必须持有队列锁。 */
 async function advance() {
   const state = await getRunState();
@@ -614,12 +693,12 @@ async function advance() {
   }
 
   if (next.kind === 'check') {
-    const info = readCheckInfo(state.pendingChecks[record.id]) || (next.retry ? { text: next.retry.text, round: next.retry.round, kind: next.retry.kind, prevStatus: next.retry.prevStatus } : null);
+    const info = readCheckInfo(state.pendingChecks[record.id]) || (next.retry ? { text: next.retry.text, round: next.retry.round, kind: next.retry.kind, prevStatus: next.retry.prevStatus, anchor: next.retry.anchor } : null);
     const remembered = info?.text || '';
     const checkTexts = unique([remembered, record.已发内容, ...allOpenerTexts(record, settings, await getLibrary(settings)), ...(await usedTexts(record.手机号))]);
     await patchRunState({ retry: null });
-    await beginTask(
-      makeTask(record, STAGE.CHECKING, {
+    await beginTask({
+      ...makeTask(record, STAGE.CHECKING, {
         text: remembered,
         templateId: info?.templateId || '',
         checkTexts,
@@ -628,7 +707,8 @@ async function advance() {
         kind: info?.kind || 'new',
         prevStatus: info?.prevStatus || STATUS.PENDING,
       }),
-    );
+      ...(info?.anchor != null ? { anchor: info.anchor } : {}),
+    });
     return;
   }
 
@@ -665,6 +745,17 @@ async function advance() {
     return;
   }
 
+  if (next.kind === 'replyfollow') {
+    // 回复后跟进：先实时读聊天记录，确认我最后一条消息之后对方没发过消息（不改状态，确认后才改「发送中」）
+    const rf = next.replyFollow;
+    await patchRunState({ retry: null });
+    await beginTask({
+      ...makeTask(record, STAGE.FU_CHECK, { round: rf.count + 1, kind: 'replyfollow', prevStatus: record.状态, since: rf.lastOutAt, checkTexts: unique(await usedTexts(record.手机号)) }),
+      anchor: rf.anchor,
+    });
+    return;
+  }
+
   if (next.kind === 'followup') {
     // 跟进：先实时读聊天记录确认对方没回复，再发（不改状态，确认后才改「发送中」）
     const since = [record.上次发送时间, record.发送时间].map(parseDateTime).find((t) => !Number.isNaN(t)) ?? 0;
@@ -694,8 +785,8 @@ async function advance() {
   const text = choice.text;
   if (record.状态 !== STATUS.SENDING) await ds.updateRecord(record.id, { 状态: STATUS.SENDING });
   await patchRunState({ retry: null });
-  await beginTask(
-    makeTask(record, STAGE.OPENING, {
+  await beginTask({
+    ...makeTask(record, STAGE.OPENING, {
       text,
       templateId: choice.id || '',
       retries: retry?.retries ?? 0,
@@ -703,7 +794,8 @@ async function advance() {
       kind: retry?.kind || 'new',
       prevStatus: retry?.prevStatus || STATUS.PENDING,
     }),
-  );
+    ...(retry?.anchor != null ? { anchor: retry.anchor } : {}),
+  });
 }
 
 // ---------- 结果处理 ----------
@@ -723,6 +815,7 @@ async function markNudgeSent(task, text, how) {
     return { stageSince: { ...s.stageSince, [task.phone]: { ...st, nudges: (st.nudges || 0) + 1, lastNudgeAt: now, nextTryAt: 0 } } };
   });
   await rememberText(task.phone, sentText);
+  await noteOutgoing(task.phone, now);
   await logEvent({ type: EVENT.NUDGE, phone: task.phone, at: now, round: task.round, templateId: task.templateId || '', stage, driver: task.driver || DRIVER.DOM });
   await addAction({ kind: 'nudge', phone: task.phone, name: task.name || task.phone, label: `「${stage}」停留提醒第 ${task.round} 次（${task.templateId || '话术'}）` });
   await patchRunState((s) => ({
@@ -755,8 +848,60 @@ async function nudgeFailed(task, reason, { countAsSent = false } = {}) {
   }));
 }
 
+/** 回复后跟进次数 +1（anchor 不同说明达人后来又发过消息，从 1 开始；任务里没有 anchor 时沿用原来的）。 */
+function countReplyFollow(rf, anchor, now) {
+  const a = anchor ?? rf.anchor ?? 0;
+  return { anchor: a, count: (rf.anchor === a ? Number(rf.count) || 0 : 0) + 1, lastAt: now, nextTryAt: 0, notified: false };
+}
+
+/** 回复后跟进发出：恢复原来的状态，次数 +1，写日志。 */
+async function markReplyFollowSent(task, text, how) {
+  const sentText = text || task.text;
+  const now = Date.now();
+  log.step(how === 'checked' ? '核对确认回复后跟进已发送' : '已发送回复后跟进', { phone: task.phone, result: `第 ${task.round} 次，驱动 ${task.driver || 'dom'}` });
+  await scheduler.clearWatchdog();
+  await safeUpdateRecord(task.recordId, { 状态: task.prevStatus || STATUS.REPLIED, 失败原因: '', 上次发送时间: fmt(now) });
+  await patchReplyFollow(task.phone, (rf) => countReplyFollow(rf, task.anchor, now));
+  await rememberText(task.phone, sentText);
+  await noteOutgoing(task.phone, now);
+  await logEvent({ type: EVENT.REPLY_FOLLOW, phone: task.phone, at: now, round: task.round, templateId: task.templateId || '', driver: task.driver || DRIVER.DOM });
+  await addAction({ kind: 'replyfollow', phone: task.phone, name: task.name || task.phone, label: `回复后第 ${task.round} 次跟进（${task.templateId || '话术'}）` });
+  await patchRunState((s) => ({
+    current: null,
+    pendingChecks: withoutKey(s.pendingChecks, task.recordId),
+    today: { date: todayKey(), count: s.today.count + 1 },
+    batchCount: s.batchCount + 1,
+    consecutiveFailures: 0,
+    recent: withRecent(s.recent, task, `已发送回复后跟进（第 ${task.round} 次）`),
+    message: `已给 ${label(task)} 发送回复后第 ${task.round} 次跟进。`,
+  }));
+}
+
+/** 回复后跟进没发出：恢复原来的状态，1 小时后再试。countAsSent：可能已经发出，算作发过（宁可少发）。 */
+async function replyFollowFailed(task, reason, { countAsSent = false } = {}) {
+  log.step('回复后跟进没发出', { phone: task.phone, level: 'warn', result: reason });
+  await scheduler.clearWatchdog();
+  if (task.stage !== STAGE.FU_CHECK) await safeUpdateRecord(task.recordId, { 状态: task.prevStatus || STATUS.REPLIED });
+  if (countAsSent) {
+    const now = Date.now();
+    await patchReplyFollow(task.phone, (rf) => countReplyFollow(rf, task.anchor, now));
+    await noteOutgoing(task.phone, now);
+  } else {
+    await postponeReplyFollow(task.phone, task.anchor);
+  }
+  await notifyCancel(task.tabId);
+  await patchRunState((s) => ({
+    current: null,
+    pendingChecks: withoutKey(s.pendingChecks, task.recordId),
+    consecutiveFailures: s.consecutiveFailures + (task.stage === STAGE.FU_CHECK ? 0 : 1),
+    recent: withRecent(s.recent, task, '回复后跟进没发出', reason),
+    message: `${label(task)}：回复后跟进没发出（${reason}）${countAsSent ? '，可能已经发出，算作发过，不会重发。' : '，1 小时后再试。'}`,
+  }));
+}
+
 async function markSent(task, text, how) {
   if (task.kind === 'nudge') return markNudgeSent(task, text, how);
+  if (task.kind === 'replyfollow') return markReplyFollowSent(task, text, how);
   const round = task.round || 1;
   log.step(how === 'checked' ? '核对确认已发送' : '已发送', { phone: task.phone, result: `第 ${round} 轮，驱动 ${task.driver || 'dom'}` });
   await scheduler.clearWatchdog();
@@ -793,6 +938,7 @@ async function markSent(task, text, how) {
     log.step('表格缺少跟进所需的列（跟进轮次、上次发送时间、下次跟进时间），这位客户不会被自动跟进', { phone: task.phone, level: 'warn' });
   }
   await rememberText(task.phone, sentText);
+  await noteOutgoing(task.phone, now);
   // 发送日志：新建联 / 跟进、轮次、话术 ID、驱动
   const rec = updated || (await findRecord(task.recordId)) || { 手机号: task.phone, 客户名: task.name };
   await logEvent({
@@ -842,6 +988,11 @@ async function markFailed(task, reason) {
 async function handleFailure(task, reason, { possiblySent = false } = {}) {
   log.step('出现问题', { phone: task.phone, level: 'warn', result: `${reason}${possiblySent ? '（可能已发出，先核对）' : ''}` });
   await scheduler.clearWatchdog();
+  if (task.stage === STAGE.FU_CHECK && task.kind === 'replyfollow') {
+    await replyFollowFailed(task, reason);
+    await scheduleAfter('short');
+    return;
+  }
   if (task.stage === STAGE.FU_CHECK) {
     if (reason === REASON.NOT_REGISTERED) {
       await markFailed(task, reason);
@@ -854,6 +1005,11 @@ async function handleFailure(task, reason, { possiblySent = false } = {}) {
   if (possiblySent) {
     if (task.retries >= MAX_RETRIES && task.kind === 'nudge') {
       await nudgeFailed(task, reason, { countAsSent: true });
+      await scheduleAfter('failed');
+      return;
+    }
+    if (task.retries >= MAX_RETRIES && task.kind === 'replyfollow') {
+      await replyFollowFailed(task, reason, { countAsSent: true });
       await scheduleAfter('failed');
       return;
     }
@@ -877,6 +1033,7 @@ async function handleFailure(task, reason, { possiblySent = false } = {}) {
         round: task.round || 1,
         kind: task.kind || 'new',
         prevStatus: task.prevStatus || STATUS.PENDING,
+        ...(task.anchor != null ? { anchor: task.anchor } : {}),
       },
       recent: withRecent(s.recent, task, '重试', reason),
       message: `${label(task)}：${reason}，稍后自动重试 1 次。`,
@@ -886,6 +1043,11 @@ async function handleFailure(task, reason, { possiblySent = false } = {}) {
   }
   if (task.kind === 'nudge') {
     await nudgeFailed(task, reason, { countAsSent: possiblySent });
+    await scheduleAfter('failed');
+    return;
+  }
+  if (task.kind === 'replyfollow') {
+    await replyFollowFailed(task, reason, { countAsSent: possiblySent });
     await scheduleAfter('failed');
     return;
   }
@@ -1178,6 +1340,10 @@ export function onContentFollowupChecked(tabId, { recordId, ok, replied, replies
     }
     const settings = await getSettings();
     const record = await findRecord(recordId);
+    if (task.kind === 'replyfollow') {
+      await replyFollowChecked(task, record, { replied, replies, settings, tabId });
+      return {};
+    }
     if (!record || record.状态 !== STATUS.FOLLOW_UP || isFollowUpStopped(record, settings)) {
       // 期间被手动改了状态、阶段（停止跟进的阶段，默认已成交 / 已流失）或删除：不处理
       await patchRunState({ current: null });
@@ -1211,6 +1377,48 @@ export function onContentFollowupChecked(tabId, { recordId, ok, replied, replies
   });
 }
 
+/** 回复后跟进前读完聊天记录：对方又发过消息 → 不发（记下消息时间，轮到我回复）；没有 → 选话术发送。调用方持有队列锁。 */
+async function replyFollowChecked(task, record, { replied, replies, settings, tabId }) {
+  if (!record || RF_SKIP_STATUS.includes(record.状态) || isFollowUpStopped(record, settings) || (await blacklistSet()).has(task.phone)) {
+    await patchRunState({ current: null });
+    await scheduleAfter('skipped');
+    return;
+  }
+  if (replied) {
+    const last = replies[replies.length - 1];
+    const at = Number.isFinite(last?.at) && last.at > 0 ? last.at : Date.now();
+    const refusal = replies.map((m) => matchRefusal(m.text, settings.refusalKeywords)).find(Boolean) || '';
+    const fields = { 最后客户消息: lastMessageText(last), 最后回复时间: fmt(at) };
+    if (refusal) Object.assign(fields, { 状态: STATUS.REFUSED, 下次跟进时间: '', 失败原因: `对方回复了拒绝词「${refusal}」，已加入黑名单` });
+    await safeUpdateRecord(task.recordId, fields);
+    if (refusal) await addToBlacklist(task.phone, `回复了拒绝词「${refusal}」`);
+    await patchReplyFollow(task.phone, () => ({ seenIncomingAt: Math.max(at, task.since + 1) }));
+    log.step('回复后跟进前发现对方发过消息，不发送', { phone: task.phone, result: refusal ? `拒绝词「${refusal}」` : `${replies.length} 条` });
+    if (!refusal) await coop.notify(`rf-replied:${task.phone}`, `${task.name || task.phone} 发来过消息，等你回复`, `准备回复后跟进时发现对方发过消息：${lastMessageText(last)}`, { throttleMs: 3_600_000 });
+    await patchRunState((s) => ({
+      current: null,
+      recent: withRecent(s.recent, task, refusal ? '已拒绝' : '已回复', refusal ? `拒绝词「${refusal}」` : '对方发过消息，等你回复，不发送回复后跟进'),
+      message: refusal ? `${label(task)} 回复了拒绝词，已标为「已拒绝」并加入黑名单。` : `${label(task)} 发过消息了，不发送回复后跟进（等你回复）。`,
+    }));
+    await scheduleAfter('checked');
+    return;
+  }
+  const lib = await getLibrary(settings);
+  const own = scriptsFor(lib, PURPOSE.REPLY_FOLLOW, record).map((s) => ({ id: s.id, round: s.round, ...renderScript(s, record, settings) }));
+  const choice = chooseReplyFollow(task.round, own, followUpCandidates(lib, record, settings), await usedTexts(task.phone), { reuse: settings.replyFollowUpReuse !== false });
+  if (choice.error) {
+    // 没有能用的话术（或都发过了、品牌没配置）：不发，一天后再看，并通知我
+    await postponeReplyFollow(task.phone, task.anchor, 86_400_000);
+    await coop.notify(`rf-none:${task.phone}`, `${task.name || task.phone}：回复后跟进没有可用的话术`, choice.error, { throttleMs: 86_400_000 });
+    log.step('回复后跟进没有可用的话术', { phone: task.phone, level: 'warn', result: choice.error });
+    await patchRunState((s) => ({ current: null, recent: withRecent(s.recent, task, '跳过', choice.error) }));
+    await scheduleAfter('skipped');
+    return;
+  }
+  await ds.updateRecord(task.recordId, { 状态: STATUS.SENDING });
+  await beginTask({ ...task, stage: STAGE.OPENING, text: choice.text, templateId: choice.id || '', prevStatus: record.状态, attempts: 1, tabId });
+}
+
 /** 每 10 分钟检查一次：等待中有跟进到期（或比原计划更早到期，例如手动改回「待跟进」）时提前处理。 */
 export function followUpCheck() {
   return serial(async () => {
@@ -1229,6 +1437,8 @@ export function followUpCheck() {
     // 停留提醒也算（到期的、或比原计划更早到期的）
     const nudges = await dueNudges(records, settings, now);
     earliest = Math.min(earliest, nudges.due.length ? now : nudges.next);
+    const rfs = await dueReplyFollows(records, settings, now);
+    earliest = Math.min(earliest, rfs.due.length ? now : rfs.next);
     if (earliest <= now) {
       await patchRunState({ phase: PHASE.RUNNING, nextAt: 0, waitReason: '' });
       await advance();

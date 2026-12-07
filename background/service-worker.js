@@ -108,7 +108,7 @@ const handlers = {
   'coop:resume': (msg) => coop.resumeTakeover(msg.phone),
   // AI 助手（所有 AI 请求只在后台发出）：设置页测试连接、话术页整理文档、侧边栏确认 / 忽略 AI 建议
   'ai:test': () => ai.testConnection(),
-  'ai:organize': (msg) => ai.organizeDocument({ text: String(msg.text || ''), stages: msg.stages || [], brands: msg.brands || [] }),
+  'ai:organize': (msg) => ai.organizeDocument({ text: String(msg.text || ''), stages: msg.stages || [], brands: msg.brands || [], customs: (msg.customs || []).map(String).slice(0, 50) }),
   'ai:accept': (msg) => aiIntent.acceptSuggestion({ id: msg.id, use: msg.use, text: msg.text }),
   'ai:acceptStage': (msg) => aiIntent.acceptStage({ id: msg.id }),
   'ai:dismiss': (msg) => aiIntent.dismissSuggestion({ id: msg.id }),

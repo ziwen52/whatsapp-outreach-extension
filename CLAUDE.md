@@ -86,7 +86,7 @@
 18. **话术库、品牌、达人合作**（v0.10.0）：
     - 话术库在 `script_library` 键，读写只用 `shared/scripts.js`（`getLibrary` / `updateLibrary`，ID 用 `nextScriptId`，只增不减）。设置里的 `templates` / `followUpTemplates` / `replyRules` / `openers` 等**只用于迁移**，不要再读；第一次运行由后台 `ensureScriptLibrary` 迁移（保留原 ID，`greetingIndex` 换成 `greetingId`）。
     - 选话术一律用 `chooseOpener` / `followUpCandidates` + `chooseFollowUp` / `autoReplyRules`：按记录的「合作品牌」「合作阶段」筛选，用 `renderScript` 替换变量；用了品牌变量却没有品牌配置时返回 error，**不得发送缺字的消息**。任务带 `templateId`。
-    - 图片在 IndexedDB（`shared/idb.js` / `shared/images.js`），话术和品牌只存图片 id；超过 1MB 压成 JPG、长边 ≤ 1600；删除后用 `deleteUnusedImages(usedImageIds(...))` 清理。自动回复会在文字之后发图片（只有 wa-js 驱动，见第 19 条）；开场白、跟进、停留提醒目前只发文字。
+    - 图片在 IndexedDB（`shared/idb.js` / `shared/images.js`），话术和品牌只存图片 id；超过 1MB 压成 JPG、长边 ≤ 1600；删除后用 `deleteUnusedImages(usedImageIds(...))` 清理。自动回复会在文字之后发图片（只有 wa-js 驱动，见第 19 条）；开场白、跟进、回复后跟进、停留提醒目前只发文字。
     - 合作阶段可自定义（设置 `coopStages` / `coopEndStages` / `coopStopStages` / `coopRefusedStage` / `coopFirstStage`），一律通过 `coopOptions(settings)` 读取，**不要写死阶段名**。规则在 `datasource/index.js` 的 `updateRecord`：停止跟进的阶段清空下次跟进时间、「待跟进」改「已建联·等待回复」；等同已拒绝的阶段 = 已拒绝 + 黑名单；`isFollowUpStopped(record, settings)` 也认这些。第一次发出后空的合作阶段记为 `first`。
     - 示例话术在 `scripts/samples/creator-gifting.md`，AI 整理提示词在 `scripts/ai-prompt.js`。插件面向的是合规的达人寄样合作：不写要求评价、按评价付款、先买后退款、规避平台检测的功能或话术。
     - 收件地址只用 `shared/address.js`：AES-GCM 加密存在 IndexedDB（密钥不可导出），按手机号存；数据表只写「城市, 国家」。**完整地址不得写进数据表、飞书、CSV、日志**。
@@ -104,6 +104,10 @@
     - 每次请求先 `reserveCall`（每日上限 `aiDailyLimit`），有超时；Anthropic 新模型用结构化输出（`output_config.format`）限定话术编号和阶段只能从列表里选，返回后再用 `validateIntent` 校验一次。
     - 意图识别在 `background/ai-intent.js`（`autoreply.js` 在锁外调用 `aiFallback`）：只在关键词没命中时调用；只发最近几条消息、当前阶段、可选阶段、话术的编号 / 名称 / 意图描述 / 关键词，**不发手机号、地址和数据表其他列**；AI **只能选话术，不能写回复**；置信度 ≥ 门槛才走正常自动回复流程（`queueReply`，同样的等待、上限、人工接管检查）；否则只存建议（`ai_state.suggestions`）并通知。**建议阶段、草稿都必须由我在侧边栏确认**（`manual: true` 的待发回复），绝不自动改阶段、绝不自动发草稿。AI 失败 / 超时 = 没匹配。每次判断都 `addAiLog`（号码后四位、消息摘要 60 字），运行日志只记话术编号和置信度。
     - 文档整理在 `scripts/ai-import.js`（纯函数，有自测）：正文必须能在原文里原样找到，导入的正文取原文；对不上的默认跳过；图片按位置分给最近的话术；结果只进导入预览。
+21. **回复后跟进、自定义用途**（v0.13.0）：
+    - 回复后跟进：设置 `replyFollowUpRounds`（0 = 关闭，最多 4）/ `replyFollowUpWaits` / `replyFollowUpReuse`。到期计算是 `shared/followup.js` 的 `replyFollowDue`（纯函数，有自测）：达人回复过、我最后一条消息比达人的新才算；达人最后一条消息的时间（anchor）变了次数清零。状态在 `coop_state.lastOut`（`noteOutgoing`：页面报告的所有自己发出的消息 + 队列 / 自动回复发出时）和 `coop_state.replyFollow`。
+    - 调度在 `queue.js` 的 `dueReplyFollows`：任务 kind 'replyfollow'，**同样先进 `followup_check` 实时读聊天记录**（wa-js 按 `since` = 我最后一条消息的时间；DOM 用 `anyMine`：我发的最后一条消息之后有没有对方消息），对方发过消息 → 不发、记 `seenIncomingAt`、通知我；读取失败 → 推迟 1 小时。发送期间状态临时「发送中」、发完恢复 `prevStatus`，写 `EVENT.REPLY_FOLLOW`。人工跟进中、黑名单、停止跟进的阶段、设置了停留提醒的阶段、「暂停所有跟进」时不发。话术用 `chooseReplyFollow`：「回复后第 N 次跟进」优先，没有就沿用「第 N+1 轮跟进」，同一达人不重复。
+    - 自定义用途：设置 `customPurposes`（名称列表），话术的 purpose 是 `custom:名称`（`isCustomPurpose` / `customPurposeKey`），**插件不会自动发送**；用途下拉框一律用 `purposeOptions(settings, items)`，`purposeKey` / `fromPurposeKey` 在 `shared/scripts.js`。文档导入、AI 整理把自定义用途名称传进去（`parsePurpose(text, customs)`、`docSchema(stages, customs)`）。
 
 ## 数据表列名与状态
 

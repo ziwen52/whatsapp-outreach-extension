@@ -20,6 +20,7 @@ export const EVENT = Object.freeze({
   INTENT: '意向变化',
   AUTO_REPLY: '自动回复', // 带话术 ID 和当时的合作阶段（stage）
   NUDGE: '阶段提醒发送', // 合作阶段停留提醒，带话术 ID、阶段和第几次（round）
+  REPLY_FOLLOW: '回复后跟进发送', // 达人回复过、后来又没动静时的跟进，带话术 ID 和第几次（round）
 });
 
 const DAY_PREFIX = 'events:';

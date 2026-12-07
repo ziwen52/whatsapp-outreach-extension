@@ -227,7 +227,8 @@
         const opened = await dom.openChatForReading({ signal });
         if (!opened.ok) return report(opened);
         dom.setCurrentChat(task.phone);
-        result = await dom.hasReplySince(task.phone, task.since, { lastSentTexts: task.checkTexts || [] });
+        // 回复后跟进：我最后一条消息之后（不管是不是插件发的）对方有没有发过消息
+        result = await dom.hasReplySince(task.phone, task.since, { lastSentTexts: task.checkTexts || [], anyMine: task.kind === 'replyfollow' });
       }
       if (signal.aborted) return;
       const replies = result.replies.slice(-10).map((m) => ({ fromMe: false, at: m.at, type: m.type, text: String(m.text || '').slice(0, 500) }));

@@ -135,10 +135,19 @@ const ATTRS = [
 
 const splitList = (s) => String(s ?? '').split(/[,，、/;；]/).map((x) => x.trim()).filter(Boolean);
 
-/** 「用途」文字 → { purpose, round }；认不出返回 null。 */
-export function parsePurpose(text) {
-  const t = String(text ?? '').trim().toLowerCase();
+/** 「用途」文字 → { purpose, round }；认不出返回 null。customs：自定义用途名称（完全一样才算）。 */
+export function parsePurpose(text, customs = []) {
+  const raw = String(text ?? '').trim();
+  const t = raw.toLowerCase();
   if (!t) return null;
+  const own = raw.startsWith('custom:') ? raw.slice(7).trim() : raw;
+  const hit = customs.find((c) => c.toLowerCase() === own.toLowerCase());
+  if (hit) return { purpose: `custom:${hit}` };
+  if (/回复后|after\s*repl/.test(t)) {
+    const r = /第\s*([1-4一二三四])\s*次/.exec(t) || /(?:round|#)\s*([1-4])/.exec(t);
+    const map = { 一: 1, 二: 2, 三: 3, 四: 4 };
+    return { purpose: PURPOSE.REPLY_FOLLOW, round: r ? Number(map[r[1]] || r[1]) : 1 };
+  }
   const n = /第\s*([2-5二三四五])\s*轮/.exec(t) || /round\s*([2-5])/.exec(t);
   if (n || /跟进|follow/.test(t)) {
     const map = { 二: 2, 三: 3, 四: 4, 五: 5 };
@@ -152,8 +161,8 @@ export function parsePurpose(text) {
 }
 
 /** 分类名推测用途（兼容格式没有「用途」时）；推测不出 → 阶段提醒（不会被自动发送，导入预览里再改）。 */
-function purposeFromCategory(category) {
-  return parsePurpose(category) || { purpose: PURPOSE.REMINDER };
+function purposeFromCategory(category, customs = []) {
+  return parsePurpose(category, customs) || { purpose: PURPOSE.REMINDER };
 }
 
 const HEADER_WORDS = /^(english|英文|中文|中文翻译|翻译|内容|话术|备注|原文|译文|chinese|translation|script|note)$/i;
@@ -163,7 +172,7 @@ function newItem(fields) {
 }
 
 /** 把属性行写进话术；不是属性行返回 false。 */
-function applyAttr(item, line, stages) {
+function applyAttr(item, line, stages, customs = []) {
   for (const [key, re] of ATTRS) {
     const m = re.exec(line.trim());
     if (!m) continue;
@@ -177,7 +186,7 @@ function applyAttr(item, line, stages) {
         item.warnings.push(`不认识的阶段：${unknown.join('、')}`);
       }
     } else if (key === 'purpose') {
-      const p = parsePurpose(value);
+      const p = parsePurpose(value, customs);
       if (p) Object.assign(item, { purpose: p.purpose, round: p.round });
       else item.warnings.push(`不认识的用途：${value}`);
     } else if (key === 'brands') item.brands = splitList(value);
@@ -191,7 +200,7 @@ function applyAttr(item, line, stages) {
  * 块 → 话术预览列表。返回 { items, ignored }：ignored 是没归到任何话术的段落数。
  * stages：可以用的合作阶段（设置里自定义的）；不在里面的阶段名会提示。
  */
-export function parseBlocks(blocks, { stages = coopOptions(null).all } = {}) {
+export function parseBlocks(blocks, { stages = coopOptions(null).all, customs = [] } = {}) {
   const items = [];
   let category = '';
   let current = null; // 推荐格式里正在写的话术
@@ -203,7 +212,7 @@ export function parseBlocks(blocks, { stages = coopOptions(null).all } = {}) {
     const lines = [];
     for (const b of body) {
       const rest = [];
-      for (const line of b.text.split('\n')) if (!applyAttr(current, line, stages)) rest.push(line);
+      for (const line of b.text.split('\n')) if (!applyAttr(current, line, stages, customs)) rest.push(line);
       if (rest.join('').trim() || !b.images.length) lines.push(rest.join('\n'));
       current.images.push(...b.images);
     }
@@ -221,7 +230,7 @@ export function parseBlocks(blocks, { stages = coopOptions(null).all } = {}) {
     }
     if (b.type === 'h2') {
       finish();
-      current = newItem({ category, name: b.text, ...purposeFromCategory(category) });
+      current = newItem({ category, name: b.text, ...purposeFromCategory(category, customs) });
       return;
     }
     if (b.type === 'table') {
@@ -241,7 +250,7 @@ export function parseBlocks(blocks, { stages = coopOptions(null).all } = {}) {
             note: texts.slice(1).filter(Boolean).join('\n'),
             images,
             fromTable: true,
-            ...purposeFromCategory(category),
+            ...purposeFromCategory(category, customs),
           }),
         );
       });
@@ -256,7 +265,7 @@ export function parseBlocks(blocks, { stages = coopOptions(null).all } = {}) {
     // 没有标题也没有表格：每段文字当一条话术
     loose.forEach((b, i) => {
       if (!b.text) return;
-      items.push(newItem({ category: b.category, name: `${b.category || '导入'}-${i + 1}`, text: b.text, images: b.images, ...purposeFromCategory(b.category) }));
+      items.push(newItem({ category: b.category, name: `${b.category || '导入'}-${i + 1}`, text: b.text, images: b.images, ...purposeFromCategory(b.category, customs) }));
     });
   } else {
     ignored = loose.filter((b) => b.text).length;

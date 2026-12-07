@@ -17,6 +17,7 @@
   <section class="toolbar">
     <label>分组 <select id="groupBy"><option value="purpose">按用途</option><option value="stage">按阶段</option></select></label>
     <label>用途 <select id="filterPurpose"></select></label>
+    <button id="btnPurposes" type="button" class="small" title="新增、改名、删除自定义用途">管理用途</button>
     <label>阶段 <select id="filterStage"></select></label>
     <label>品牌 <select id="filterBrand"></select></label>
     <input id="search" type="search" placeholder="搜索名称、文字、关键词" autocomplete="off">
@@ -36,7 +37,7 @@
     <input id="fileZip" type="file" accept=".zip" hidden>
   </section>
 
-  <p class="notice">发送时按达人的「合作品牌」「合作阶段」筛选适用的话术，并替换 {客户名}、{品牌名}、{品牌账号}、{品牌标签}、{视频要求} 等变量。<strong>图片目前只保存，发送时只发文字</strong>（发送图片下一版加入）。</p>
+  <p class="notice">发送时按达人的「合作品牌」「合作阶段」筛选适用的话术，并替换 {客户名}、{品牌名}、{品牌账号}、{品牌标签}、{视频要求} 等变量。<strong>只有自动回复会发图片</strong>（文字之后按顺序发，需要 wa-js 驱动）；开场白、跟进、回复后跟进、停留提醒只发文字。</p>
 
   <!-- 导入预览 -->
   <section id="importPanel" class="panel" hidden>
@@ -81,16 +82,7 @@
       <div class="form-grid">
         <label>名称 <input id="fName" type="text" maxlength="60" placeholder="例如：开场白 - 寄样邀请"></label>
         <label>用途
-          <select id="fPurpose">
-            <option value="opener">开场白</option>
-            <option value="followup:2">第 2 轮跟进</option>
-            <option value="followup:3">第 3 轮跟进</option>
-            <option value="followup:4">第 4 轮跟进</option>
-            <option value="followup:5">第 5 轮跟进</option>
-            <option value="autoreply">自动回复</option>
-            <option value="reminder">阶段提醒（手动发）</option>
-            <option value="nudge">停留提醒（停留太久时自动发）</option>
-          </select>
+          <select id="fPurpose"></select>
         </label>
         <label>语言 <input id="fLang" type="text" maxlength="20" placeholder="例如：英文"></label>
         <label class="check"><input id="fEnabled" type="checkbox" checked> 启用</label>
@@ -144,6 +136,20 @@
     <div class="actions">
       <button id="btnAiCopy" type="button" class="primary">复制提示词</button>
       <button id="btnAiClose" type="button">关闭</button>
+    </div>
+  </dialog>
+
+  <!-- 自定义用途 -->
+  <dialog id="purposeDialog">
+    <h2>管理用途</h2>
+    <p class="muted">内置用途（开场白、跟进、回复后跟进、自动回复、阶段提醒、停留提醒）不能修改。自定义用途用来给话术分类，插件不会自动发送，和「阶段提醒」一样在话术卡片上点「复制文字」，粘贴到 WhatsApp 手动发。</p>
+    <div id="purposeList" class="purpose-list"></div>
+    <div class="purpose-add">
+      <input id="newPurpose" type="text" maxlength="20" placeholder="新用途名称，例如：催发视频、节日问候">
+      <button id="btnAddPurpose" type="button">添加</button>
+    </div>
+    <div class="actions">
+      <button id="btnPurposeClose" type="button" class="primary">完成</button>
     </div>
   </dialog>
 

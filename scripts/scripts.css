@@ -123,3 +123,9 @@ dialog .radio { display: block; margin: 6px 0; }
 /* 用 AI 整理 */
 .ai-box { background: #eef6ff; border: 1px solid #c9defc; border-radius: 6px; padding: 8px 10px; margin: 8px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .ai-box.suggest { background: #fff6e5; border-color: #f2d49b; }
+
+/* 管理用途 */
+.purpose-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; min-width: 360px; }
+.purpose-row { display: grid; grid-template-columns: 1fr auto auto auto; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid #f1f3f5; }
+.purpose-add { display: flex; gap: 8px; margin-top: 8px; }
+.purpose-add input { flex: 1; }

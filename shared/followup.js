@@ -80,6 +80,58 @@ export function chooseFollowUp(round, candidates = [], usedTexts = [], random = 
   return { error: '这位客户已经收到过所有跟进话术，为避免重复不再发送' };
 }
 
+// ---------- 回复后跟进 ----------
+// 达人回复过、我（或插件）也回了消息，之后达人一直没动静：按设置 replyFollowUpRounds / replyFollowUpWaits 自动再发，最多 4 次。
+// 达人再发来任何消息，次数从 0 重新算（anchor = 达人最后一条消息的时间）；轮到我回复（达人的消息比我新）时不发。
+
+export const MAX_REPLY_FOLLOW = 4;
+
+/** 回复后跟进的次数（0 = 关闭，最多 4）。 */
+export function replyFollowRounds(settings) {
+  const n = Math.floor(Number(settings?.replyFollowUpRounds));
+  return Number.isFinite(n) ? Math.min(MAX_REPLY_FOLLOW, Math.max(0, n)) : 0;
+}
+
+/** 第 n 次回复后跟进之前的等待时间（毫秒）：第 1 次从我最后一条消息算起，之后从上一次跟进算起。 */
+export function replyFollowWait(settings, n) {
+  return waitAfterRound({ followUpWaits: settings?.replyFollowUpWaits }, Math.min(MAX_REPLY_FOLLOW, Math.max(1, n)));
+}
+
+/**
+ * 这位达人的回复后跟进到没到时间。
+ * info：{ lastIncomingAt 达人最后一条消息的时间, lastOutAt 我最后一条消息的时间, rf: coop_state.replyFollow[号码] }
+ * 返回 { state: 'off' | 'none' | 'max' | 'due' | 'wait', dueAt, count, anchor, notified }
+ *   none：达人没回复过，或者最后一条是达人发的（轮到我回复，不催）。
+ */
+export function replyFollowDue(settings, { lastIncomingAt = 0, lastOutAt = 0, rf = null } = {}, now = Date.now()) {
+  const rounds = replyFollowRounds(settings);
+  if (!rounds) return { state: 'off' };
+  if (!(lastIncomingAt > 0) || !(lastOutAt > lastIncomingAt)) return { state: 'none' };
+  const same = Boolean(rf) && rf.anchor === lastIncomingAt;
+  const count = same ? Number(rf.count) || 0 : 0;
+  const base = Math.max(lastOutAt, same ? Number(rf.lastAt) || 0 : 0);
+  const dueAt = Math.max(base + replyFollowWait(settings, count + 1), same ? Number(rf.nextTryAt) || 0 : 0);
+  const out = { dueAt, count, anchor: lastIncomingAt, notified: same && Boolean(rf.notified) };
+  if (count >= rounds) return { ...out, state: 'max' };
+  return { ...out, state: dueAt <= now ? 'due' : 'wait' };
+}
+
+/**
+ * 选第 n 次回复后跟进的话术。own：用途「回复后第 N 次跟进」的候选 [{ id, round, text | error }]；
+ * follow：没回复的跟进话术候选（round 2~5）；reuse：没有专门的话术时用「第 n+1 轮跟进」的话术。
+ * 和跟进一样跳过这位达人收到过的文字（usedTexts）。返回 { text, id } 或 { error }。
+ */
+export function chooseReplyFollow(n, own = [], follow = [], usedTexts = [], { reuse = true, random = Math.random } = {}) {
+  if (own.some((c) => c.round === n)) {
+    const res = chooseFollowUp(n, own, usedTexts, random);
+    if (!res.error || !reuse) return res.error ? { error: res.error.replace(/第 (\d) 轮跟进/g, '回复后第 $1 次跟进') } : res;
+  }
+  if (!reuse) return { error: `回复后第 ${n} 次跟进还没有话术（话术管理 → 新建，用途选「回复后第 ${n} 次跟进」）` };
+  const res = chooseFollowUp(n + 1, follow, usedTexts, random);
+  if (res.error && !follow.some((c) => c.round === n + 1)) return { error: `回复后第 ${n} 次跟进没有话术：请新建用途「回复后第 ${n} 次跟进」或「第 ${n + 1} 轮跟进」的话术` };
+  return res;
+}
+
 /** 拒绝词列表（逗号、顿号或换行分隔）。 */
 export function splitKeywords(text) {
   return String(text ?? '')
@@ -177,7 +229,23 @@ export function runSelfTests() {
   ];
   check('since 之后的回复（系统消息不算，表情算）', repliesSince(msgs, 100).length === 1 && repliesSince(msgs, 400).length === 0);
   check('按位置判断回复', repliesSince(msgs, NaN, 0).length === 2 && repliesSince(msgs, NaN, 3).length === 0);
-  const total = 15;
+  // 回复后跟进
+  const H = 3_600_000;
+  const rs = { replyFollowUpRounds: 2, replyFollowUpWaits: [{ value: 48, unit: 'hour' }, { value: 72, unit: 'hour' }] };
+  check('回复后跟进：关闭 / 没回复过 / 轮到我回复', replyFollowDue({}, { lastIncomingAt: 1, lastOutAt: 2 }).state === 'off' && replyFollowDue(rs, { lastIncomingAt: 0, lastOutAt: 5 }).state === 'none' && replyFollowDue(rs, { lastIncomingAt: 10, lastOutAt: 5 }).state === 'none');
+  const d1 = replyFollowDue(rs, { lastIncomingAt: 100, lastOutAt: 200 }, 200 + 47 * H);
+  const d2 = replyFollowDue(rs, { lastIncomingAt: 100, lastOutAt: 200 }, 200 + 48 * H);
+  check('回复后第 1 次：我最后一条消息 + 48 小时', d1.state === 'wait' && d1.dueAt === 200 + 48 * H && d2.state === 'due' && d2.count === 0 && d2.anchor === 100);
+  const after1 = { anchor: 100, count: 1, lastAt: 1000, nextTryAt: 0 };
+  check('第 2 次从上一次跟进算 72 小时；次数用完 → max', replyFollowDue(rs, { lastIncomingAt: 100, lastOutAt: 1000, rf: after1 }, 1000 + 72 * H).state === 'due' && replyFollowDue(rs, { lastIncomingAt: 100, lastOutAt: 1000, rf: { ...after1, count: 2 } }, 1e15).state === 'max');
+  check('达人又回复 → 次数清零；推迟时间生效', replyFollowDue(rs, { lastIncomingAt: 5000, lastOutAt: 6000, rf: { ...after1, count: 2 } }, 1e15).count === 0 && replyFollowDue(rs, { lastIncomingAt: 100, lastOutAt: 200, rf: { anchor: 100, count: 0, nextTryAt: 1e14 } }, 1e13).state === 'wait');
+  const follow = [
+    { id: 'F2', round: 2, text: '跟进二' },
+    { id: 'F3', round: 3, text: '跟进三' },
+  ];
+  check('回复后跟进的话术：专门的优先；没有就沿用第 n+1 轮；关掉沿用要提示', chooseReplyFollow(1, [{ id: 'R1', round: 1, text: '专门' }], follow).id === 'R1' && chooseReplyFollow(1, [], follow).id === 'F2' && chooseReplyFollow(2, [], follow).id === 'F3' && chooseReplyFollow(1, [], follow, [], { reuse: false }).error.includes('回复后第 1 次'));
+  check('回复后跟进：都发过了 → 不发', Boolean(chooseReplyFollow(1, [], follow, ['跟进二', '跟进三']).error) && chooseReplyFollow(3, [], follow).error.includes('第 4 轮'));
+  const total = 21;
   console.log(`followup.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

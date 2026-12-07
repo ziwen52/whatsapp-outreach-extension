@@ -12,6 +12,12 @@ import {
   normalizeScript,
   purposeName,
   usedImageIds,
+  purposeOptions,
+  purposeKey,
+  fromPurposeKey,
+  customPurposeNames,
+  customPurposeKey,
+  isCustomPurpose,
 } from '../shared/scripts.js';
 import { saveImage, getImage, deleteUnusedImages, extOf, typeOfExt } from '../shared/images.js';
 import { listEvents, templateStats, describeStat, dayKey } from '../shared/events.js';
@@ -42,24 +48,15 @@ const urlCache = new Map(); // 图片 id → object URL
 /** 合作阶段（设置里可以自定义）。 */
 const stageList = () => coopStageList(state.settings);
 
-const PURPOSE_OPTIONS = [
-  ['opener', '开场白'],
-  ['followup:2', '第 2 轮跟进'],
-  ['followup:3', '第 3 轮跟进'],
-  ['followup:4', '第 4 轮跟进'],
-  ['followup:5', '第 5 轮跟进'],
-  ['autoreply', '自动回复'],
-  ['reminder', '阶段提醒'],
-  ['nudge', '停留提醒'],
-];
-const purposeKey = (s) => (s.purpose === PURPOSE.FOLLOWUP ? `followup:${s.round || 2}` : s.purpose);
-const fromPurposeKey = (key) => {
-  const [purpose, round] = String(key).split(':');
-  return purpose === PURPOSE.FOLLOWUP ? { purpose, round: Number(round) || 2 } : { purpose, round: undefined };
-};
+/** 用途选项：内置 + 自定义（设置 customPurposes）+ 话术库里出现过的自定义用途。 */
+const purposeOpts = () => purposeOptions(state.settings, state.lib.items);
+// 编辑框里内置用途的说明更详细一些
+const EDIT_LABEL = { reminder: '阶段提醒（手动发）', nudge: '停留提醒（停留太久时自动发）', autoreply: '自动回复（达人发消息时自动发）' };
+const NEW_PURPOSE = '__new__';
+/** 自定义用途名称（导入时用来认用途）。 */
+const customNames = () => purposeOpts().filter(([v]) => isCustomPurpose(v)).map(([, l]) => l);
 
 async function init() {
-  fillFilters();
   bindEvents();
   await reload();
   onKeyChanged(KEYS.SCRIPTS, () => reload().catch((err) => log.error(err)));
@@ -69,6 +66,7 @@ async function init() {
 async function reload() {
   state.settings = await getSettings();
   state.lib = await getLibrary(state.settings);
+  fillFilters();
   fillBrandFilter();
   fillStageFilter();
   await loadStats();
@@ -88,7 +86,33 @@ async function loadStats() {
 // ---------- 筛选与分组 ----------
 
 function fillFilters() {
-  $('filterPurpose').replaceChildren(new Option('全部', ''), ...PURPOSE_OPTIONS.map(([v, l]) => new Option(l, v)));
+  const sel = $('filterPurpose');
+  const cur = sel.value;
+  sel.replaceChildren(new Option('全部', ''), ...purposeOpts().map(([v, l]) => new Option(isCustomPurpose(v) ? `${l}（自定义）` : l, v)));
+  sel.value = [...sel.options].some((o) => o.value === cur) ? cur : '';
+}
+
+/** 编辑框的用途下拉框（最后一项「＋ 新增用途…」）。 */
+function fillEditPurpose(value) {
+  const sel = $('fPurpose');
+  sel.replaceChildren(...purposeOpts().map(([v, l]) => new Option(EDIT_LABEL[v] || (isCustomPurpose(v) ? `${l}（自定义，手动发）` : l), v)), new Option('＋ 新增用途…', NEW_PURPOSE));
+  sel.value = value;
+  sel.dataset.prev = value;
+}
+
+/** 新增一个自定义用途，返回它的值（custom:名称）；取消或重名返回空。 */
+async function addCustomPurpose(raw) {
+  const name = String(raw ?? '').trim().slice(0, 20);
+  if (!name) return '';
+  if (name.includes(':')) throw new Error('用途名称不能包含冒号');
+  if (purposeOpts().some(([, l]) => l === name) || ['跟进', '回复后跟进'].includes(name)) {
+    if (customPurposeNames(state.settings).includes(name)) return customPurposeKey(name);
+    throw new Error(`「${name}」和已有的用途重名了`);
+  }
+  state.settings = await saveSettings({ customPurposes: [...customPurposeNames(state.settings), name] });
+  log.step('新增自定义用途', { result: name });
+  fillFilters();
+  return customPurposeKey(name);
 }
 
 function brandNames() {
@@ -143,7 +167,7 @@ function groups(items) {
       if (list.length) out.push([extra.includes(st) ? `${st}（已不在设置里）` : st, list]);
     }
   } else {
-    for (const [key, label] of PURPOSE_OPTIONS) {
+    for (const [key, label] of purposeOpts()) {
       const list = items.filter((s) => purposeKey(s) === key);
       if (list.length) out.push([label, list]);
     }
@@ -184,7 +208,14 @@ function statsLines(s) {
   const home = s.purpose === PURPOSE.OPENER ? 1 : s.purpose === PURPOSE.FOLLOWUP ? s.round : 0;
   if (home && !rounds.includes(home)) rounds.unshift(home);
   if (!rounds.length) {
-    box.textContent = s.purpose === PURPOSE.AUTOREPLY ? '自动回复不计入发送统计（发送记录在发送日志里）' : s.purpose === PURPOSE.NUDGE ? '停留提醒不计入发送统计（发送记录在发送日志里）' : '阶段提醒是手动发的，不计入发送统计';
+    box.textContent =
+      s.purpose === PURPOSE.AUTOREPLY
+        ? '自动回复不计入发送统计（发送记录在发送日志里）'
+        : s.purpose === PURPOSE.NUDGE
+          ? '停留提醒不计入发送统计（发送记录在发送日志里）'
+          : s.purpose === PURPOSE.REPLY_FOLLOW
+            ? '回复后跟进不计入发送统计（发送记录在发送日志里）'
+            : `${purposeName(s)}是手动发的，不计入发送统计`;
     box.classList.add('meta');
     return box;
   }
@@ -276,7 +307,7 @@ function card(s) {
   cb.checked = s.enabled;
   cb.dataset.action = 'toggle';
   sw.append(cb, '启用');
-  actions.append(btn('编辑', 'edit'), btn('复制', 'copy'), btn('删除', 'delete', 'danger'), sw);
+  actions.append(btn('编辑', 'edit'), btn('复制', 'copy'), btn('复制文字', 'copyText'), btn('删除', 'delete', 'danger'), sw);
   el.append(actions);
   return el;
 }
@@ -386,7 +417,7 @@ function openEditor(script, { copy = false } = {}) {
   state.editImages = s.images.map((id) => ({ id }));
   $('editTitle').textContent = state.editing.id ? `编辑话术 ${state.editing.id}` : copy ? '复制话术' : '新建话术';
   $('fName').value = state.editing.name;
-  $('fPurpose').value = purposeKey(s);
+  fillEditPurpose(purposeKey(s));
   $('fLang').value = s.lang;
   $('fEnabled').checked = s.enabled;
   // 话术里写的阶段不在设置里了也保留显示（取消勾选就去掉）
@@ -529,6 +560,10 @@ async function onCardAction(e) {
   }
   if (action === 'edit') openEditor(script);
   else if (action === 'copy') openEditor(script, { copy: true });
+  else if (action === 'copyText') {
+    await navigator.clipboard.writeText(script.text);
+    toast(`已复制 ${script.id} 的文字，可以粘贴到 WhatsApp 发送${script.images.length ? '（图片需要另外发送）' : ''}`);
+  }
   else if (action === 'delete') {
     if (!confirm(`删除话术 ${script.id}「${script.name}」？\n编号不会再使用；它的发送统计还保留在发送日志里。只想不再发送的话，可以改成停用。`)) return;
     await updateLibrary((lib) => {
@@ -632,7 +667,7 @@ async function importSamples() {
 }
 
 function openAiPrompt() {
-  $('aiPromptText').value = buildAiPrompt({ stages: stageList(), brands: brandNames() });
+  $('aiPromptText').value = buildAiPrompt({ stages: stageList(), brands: brandNames(), customs: customNames() });
   $('aiDialog').showModal();
 }
 
@@ -640,7 +675,7 @@ async function startDocImport(file) {
   toast('正在读取文档……');
   const { blocks, messages } = await readDocument(file);
   state.lastDoc = { blocks, messages, name: file.name };
-  const parsed = parseBlocks(blocks, { stages: stageList() });
+  const parsed = parseBlocks(blocks, { stages: stageList(), customs: customNames() });
   if (!parsed.items.length) {
     if (state.settings?.aiEnabled) {
       if (confirm('这份文档不是推荐的格式，没有识别出话术。\n要用 AI 整理吗？（会把文档文字发送给设置里选择的 AI 服务商）')) await runAiOrganize({ asked: true });
@@ -652,7 +687,7 @@ async function startDocImport(file) {
 }
 
 /** 把解析结果放进导入预览（加了合作阶段后会用同一份文档重新识别）。 */
-function showParsed(blocks, messages, fileName, parsed = parseBlocks(blocks, { stages: stageList() })) {
+function showParsed(blocks, messages, fileName, parsed = parseBlocks(blocks, { stages: stageList(), customs: customNames() })) {
   const { items, ignored } = parsed;
   if (!items.length) throw new Error('没有识别出话术：请按「下载话术模板」里的格式整理（二级标题，或加粗分类 + 两列表格）');
   state.importItems = items.map((it, i) => ({ ...it, key: i, removed: false }));
@@ -703,14 +738,14 @@ async function runAiOrganize({ asked = false } = {}) {
     for (let i = 0; i < chunks.length; i += 1) {
       toast(`AI 正在整理${chunks.length > 1 ? `第 ${i + 1} / ${chunks.length} 段` : ''}……（可能要 1~3 分钟）`);
       const res = await withTimeout(
-        chrome.runtime.sendMessage({ type: 'ai:organize', text: chunks[i], stages: stageList(), brands: brandNames() }),
+        chrome.runtime.sendMessage({ type: 'ai:organize', text: chunks[i], stages: stageList(), brands: brandNames(), customs: customNames() }),
         6 * 60_000,
         'AI 整理超时',
       );
       if (!res?.ok) throw new Error(res?.error || '后台没有响应');
       all.push(...res.items);
     }
-    const items = itemsFromAi(all, doc, { stages: stageList() });
+    const items = itemsFromAi(all, doc, { stages: stageList(), customs: customNames() });
     if (!items.length) throw new Error('AI 没有从文档里整理出话术');
     state.importItems = items.map((it, i) => ({ ...it, key: i, removed: false }));
     const bad = items.filter((it) => it.aiMismatch).length;
@@ -778,7 +813,7 @@ function importRow(it) {
   };
   const purpose = document.createElement('select');
   purpose.disabled = it.skip;
-  purpose.append(...PURPOSE_OPTIONS.map(([v, l]) => new Option(l, v)));
+  purpose.append(...purposeOpts().map(([v, l]) => new Option(l, v)));
   purpose.value = purposeKey(it);
   purpose.addEventListener('change', () => Object.assign(it, fromPurposeKey(purpose.value)));
   const stages = input(it.stages.join(', '), (v) => (it.stagesText = v), '全部阶段');
@@ -911,6 +946,60 @@ const guard = (label, fn) => (...args) =>
       toast(`${label}失败：${err.message}`, 'error');
     });
 
+// ---------- 自定义用途 ----------
+
+function renderPurposeList() {
+  const box = $('purposeList');
+  const names = purposeOpts().filter(([v]) => isCustomPurpose(v)).map(([, l]) => l);
+  box.replaceChildren(
+    ...names.map((name) => {
+      const row = document.createElement('div');
+      row.className = 'purpose-row';
+      row.dataset.name = name;
+      const count = state.lib.items.filter((s) => s.purpose === customPurposeKey(name)).length;
+      const mk = (label, action, cls = '') => {
+        const b = Object.assign(document.createElement('button'), { type: 'button', className: `small ${cls}`, textContent: label });
+        b.dataset.action = action;
+        return b;
+      };
+      const b1 = mk('改名', 'rename');
+      const b2 = mk('删除', 'remove', 'danger');
+      row.append(Object.assign(document.createElement('strong'), { textContent: name }), Object.assign(document.createElement('span'), { className: 'muted', textContent: `${count} 条话术` }), b1, b2);
+      return row;
+    }),
+  );
+  if (!names.length) box.textContent = '还没有自定义用途。';
+}
+
+async function onPurposeAction(e) {
+  const btn = e.target.closest('button[data-action]');
+  const name = btn?.closest('.purpose-row')?.dataset.name;
+  if (!name) return;
+  const key = customPurposeKey(name);
+  const names = customPurposeNames(state.settings);
+  if (btn.dataset.action === 'rename') {
+    const next = String(prompt(`把用途「${name}」改名为：`, name) ?? '').trim().slice(0, 20);
+    if (!next || next === name) return;
+    if (next.includes(':')) throw new Error('用途名称不能包含冒号');
+    if (purposeOpts().some(([, l]) => l === next) || ['跟进', '回复后跟进'].includes(next)) throw new Error(`「${next}」和已有的用途重名了`);
+    await updateLibrary((lib) => {
+      for (const s of lib.items) if (s.purpose === key) s.purpose = customPurposeKey(next);
+    });
+    state.settings = await saveSettings({ customPurposes: [...names.filter((n) => n !== name), next] });
+    log.step('自定义用途改名', { result: `${name} → ${next}` });
+  } else {
+    const count = state.lib.items.filter((s) => s.purpose === key).length;
+    if (!confirm(`删除用途「${name}」？${count ? `\n用这个用途的 ${count} 条话术会改成「阶段提醒」，话术本身不删除。` : ''}`)) return;
+    await updateLibrary((lib) => {
+      for (const s of lib.items) if (s.purpose === key) s.purpose = PURPOSE.REMINDER;
+    });
+    state.settings = await saveSettings({ customPurposes: names.filter((n) => n !== name) });
+    log.step('删除自定义用途', { result: `${name}，${count} 条话术改为阶段提醒` });
+  }
+  await reload();
+  renderPurposeList();
+}
+
 function bindEvents() {
   for (const id of ['groupBy', 'filterPurpose', 'filterStage', 'filterBrand', 'sortBy']) $(id).addEventListener('change', render);
   $('search').addEventListener('input', render);
@@ -919,6 +1008,26 @@ function bindEvents() {
     render();
   }));
   $('btnNew').addEventListener('click', () => openEditor(null));
+  $('fPurpose').addEventListener('change', guard('新增用途', async () => {
+    const sel = $('fPurpose');
+    if (sel.value !== NEW_PURPOSE) return (sel.dataset.prev = sel.value);
+    const key = await addCustomPurpose(prompt('新用途的名称（最多 20 个字），例如：催发视频、节日问候') || '').catch((err) => {
+      sel.value = sel.dataset.prev;
+      throw err;
+    });
+    fillEditPurpose(key || sel.dataset.prev);
+  }));
+  $('btnPurposes').addEventListener('click', () => {
+    renderPurposeList();
+    $('purposeDialog').showModal();
+  });
+  $('btnPurposeClose').addEventListener('click', () => $('purposeDialog').close());
+  $('btnAddPurpose').addEventListener('click', guard('新增用途', async () => {
+    if (!(await addCustomPurpose($('newPurpose').value))) return;
+    $('newPurpose').value = '';
+    renderPurposeList();
+  }));
+  $('purposeList').addEventListener('click', guard('修改用途', onPurposeAction));
   $('selectAll').addEventListener('change', (e) => {
     // 全选 / 取消全选只针对当前筛选结果
     for (const s of visibleItems()) {

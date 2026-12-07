@@ -132,7 +132,7 @@ const toList = (v) => (Array.isArray(v) ? v : String(v ?? '').split(/[,，、;�
  * AI 的结果 → 导入预览的话术。
  * aiItems：AI 返回的数组（各份合在一起，按顺序）；fullText / images：blocksToAiText 的结果；stages：可以用的合作阶段。
  */
-export function itemsFromAi(aiItems, { text: fullText, images }, { stages = [] } = {}) {
+export function itemsFromAi(aiItems, { text: fullText, images }, { stages = [], customs = [] } = {}) {
   const source = normalizeWithMap(fullText);
   let cursor = 0;
   const items = [];
@@ -143,12 +143,12 @@ export function itemsFromAi(aiItems, { text: fullText, images }, { stages = [] }
     const body = String(raw.text ?? raw.正文 ?? '').replace(MARK, '').trim();
     if (!body) continue;
     const purposeText = String(raw.purpose ?? raw.用途 ?? '');
-    const p = parsePurpose(purposeText) || { purpose: PURPOSE.REMINDER };
+    const p = parsePurpose(purposeText, customs) || { purpose: PURPOSE.REMINDER };
     const stageList = toList(raw.stages ?? raw.适用阶段);
     const unknown = stageList.filter((s) => !stages.includes(s));
     const warnings = [];
     if (unknown.length) warnings.push(`不认识的阶段：${unknown.join('、')}（已去掉）`);
-    if (!parsePurpose(purposeText)) warnings.push(`不认识的用途：${purposeText || '空'}，先放进「阶段提醒」`);
+    if (!parsePurpose(purposeText, customs)) warnings.push(`不认识的用途：${purposeText || '空'}，先放进「阶段提醒」`);
     const found = locate(source, body, cursor);
     let finalText = body;
     if (found) {

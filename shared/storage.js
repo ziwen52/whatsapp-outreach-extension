@@ -90,6 +90,16 @@ export const DEFAULT_SETTINGS = Object.freeze({
   ],
   followUpTemplates: ['', '', '', ''], // 第 2~5 轮的话术组，每组多条用单独一行 --- 分隔
   followUpPaused: false, // 侧边栏「暂停所有跟进」
+  // 回复后跟进（v0.13.0）：达人回复过、我回了消息之后他又没动静，按这个节奏自动再发，0 = 关闭，最多 4 次
+  replyFollowUpRounds: 0,
+  replyFollowUpWaits: [
+    { value: 48, unit: 'hour' },
+    { value: 72, unit: 'hour' },
+    { value: 72, unit: 'hour' },
+    { value: 72, unit: 'hour' },
+  ],
+  replyFollowUpReuse: true, // 没有「回复后第 N 次跟进」话术时，用「第 N+1 轮跟进」的话术（和没回复的跟进一样）
+  customPurposes: [], // 话术管理里自定义的用途名称（话术 purpose 为 custom:名称，只供手动使用）
   followUpPriority: 'followup', // 跟进和新建联谁优先：followup / new
   refusalKeywords: 'stop, unsubscribe, no thanks, not interested, 不需要, 别发了', // 拒绝类关键词
   exportIncludeLastMessage: false, // 导出 CSV 时是否包含「最后客户消息」

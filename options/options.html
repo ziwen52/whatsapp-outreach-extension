@@ -87,10 +87,16 @@
     .brand-thumb button { position: absolute; top: 2px; right: 2px; padding: 0 5px; }
     .warn-text { color: #a36200; }
     .role-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: center; font-size: 13px; color: #6b7280; }
-    .nudge-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 4px 16px; font-size: 13px; }
-    .nudge-row { display: flex; gap: 6px; align-items: center; }
-    .nudge-row .stage { min-width: 6em; font-weight: 600; }
-    .nudge-row input[type=number] { width: 64px; }
+    details.tutorial { margin: 8px 0 12px; padding: 8px 12px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; font-size: 13px; }
+    details.tutorial summary { cursor: pointer; font-weight: 600; color: #128c7e; }
+    details.tutorial ol { margin: 8px 0 4px; padding-left: 20px; line-height: 1.7; }
+    .nudge-grid { display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin-top: 6px; max-width: 460px; }
+    .nudge-row { display: grid; grid-template-columns: 9em 80px 120px 1fr; gap: 8px; align-items: center; }
+    .nudge-row.nudge-head { color: #6b7280; font-weight: 600; border-bottom: 1px solid #eef0f3; padding-bottom: 4px; }
+    .nudge-row .stage { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .nudge-row input[type=number] { width: 64px; padding: 3px 6px; border: 1px solid #d9dde3; border-radius: 6px; font: inherit; }
+    .nudge-row select { width: 110px; padding: 3px 4px; font: inherit; }
+    .nudge-max-cell { white-space: nowrap; }
     .ai-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
     .ai-row select, .ai-row input { font: inherit; padding: 4px 6px; border: 1px solid #d9dde3; border-radius: 6px; }
     #aiFields.off { opacity: .55; }
@@ -188,6 +194,19 @@
       回复前随机等待一会儿，先发文字，再按顺序发图片（只有 wa-js 驱动能发图片，DOM 驱动只发文字）。
     </p>
     <p id="autoReplyScriptsInfo" class="hint"></p>
+    <details class="tutorial">
+      <summary>自动回复使用教程（一步一步）</summary>
+      <ol>
+        <li><strong>选 wa-js 驱动</strong>（上面「发送驱动」）：wa-js 能实时看到<strong>所有对话</strong>的新消息并回复、能发图片；DOM 驱动只能看到和回复<strong>当前打开的那个对话</strong>。WhatsApp Web 标签页要一直开着、已登录，电脑不要睡眠；浏览器关着时收到的消息不会补回。</li>
+        <li><strong>达人要在数据表里</strong>，号码带国家区号，「合作阶段」填对（话术按阶段匹配）。</li>
+        <li><strong>写话术</strong>：话术管理 → 新建，用途选「自动回复」。关键词是「消息里包含就算命中」，要写具体的词组（<code>shipping cost, how much, free</code>），中英文、常见说法都写上；<strong>不要用 hi、ok、yes 这种太泛的词</strong>（hi 连 this 都会命中）。选好「适用阶段」，可以加图片和变量。同一达人的同一条话术只回复一次。</li>
+        <li><strong>检查下面的设置</strong>：等待时间（默认 30~90 秒，回复不是秒回）、每人每天 / 每小时上限、没匹配时弹通知、兜底话术、人工接管时间。</li>
+        <li><strong>打开开关</strong>：侧边栏最上方「自动回复」。</li>
+        <li><strong>自己测一遍</strong>：把你自己的另一个号码加进数据表，发一条含关键词的消息，30~90 秒后应该收到回复；侧边栏「最近动作」出现 [自动回复]。测完删掉这个号码。</li>
+        <li><strong>没回复时</strong>看侧边栏「自动回复」下面的最近记录：会写「未回复」和原因（人工跟进中、不在数据表、超过上限、这条话术回复过了、没匹配……）。</li>
+      </ol>
+      <p class="hint">你在对话里手动发过消息（插件发的不算）就暂停对这位达人自动回复；等待期间你手动回复了，待发的自动回复会取消。更详细的说明见 README「自动回复使用教程」。</p>
+    </details>
 
     <h3>兜底话术（可选）</h3>
     <label><input id="fallbackReplyEnabled" type="checkbox"> 客户第一次回复、且没有命中任何规则时，自动回复下面这段话</label>
@@ -252,6 +271,26 @@
         <label class="inline"><input type="radio" name="followUpPriority" value="new"> 新建联优先</label>
       </span>
     </div>
+    <h3>回复后跟进</h3>
+    <p class="hint">
+      达人回复过、你（或自动回复）也回了消息，之后达人一直没动静：到时间后自动再发一条跟进，最多发设定的次数，之后只通知你。达人再发来任何消息，次数重新计算；最后一条是达人发的（轮到你回复）时不会发。<br>
+      发之前同样实时读取聊天记录：你最后一条消息之后达人发过任何消息就不发，并通知你回复。话术优先用「回复后第 N 次跟进」，没有的话沿用「第 N+1 轮跟进」的话术（同一位达人收到过的不重复）。
+      人工跟进中、黑名单、停止跟进的阶段不发；设置了「停留提醒」的阶段交给停留提醒，不发回复后跟进。
+    </p>
+    <div class="grid">
+      <span>最多跟进</span>
+      <span>
+        <select id="replyFollowUpRounds">
+          <option value="0">关闭</option>
+          <option value="1">1 次</option>
+          <option value="2">2 次</option>
+          <option value="3">3 次</option>
+          <option value="4">4 次</option>
+        </select>
+      </span>
+    </div>
+    <div id="replyFollowRows"></div>
+    <label><input id="replyFollowUpReuse" type="checkbox"> 没有「回复后第 N 次跟进」的话术时，沿用「第 N+1 轮跟进」的话术</label>
     <h3>拒绝词</h3>
     <textarea id="refusalKeywords" rows="2" spellcheck="false"></textarea>
     <p class="hint">用逗号或换行分隔，不区分大小写（英文按整词匹配，stop 不会匹配 stopped）。客户消息里出现任何一个，状态改为「已拒绝」，号码加入黑名单，永不再联系。</p>
@@ -308,7 +347,7 @@
     </div>
     <p class="hint">改名或删除阶段不会改动表格里已有的值，也不会改话术的「适用阶段」：旧阶段名照样显示，需要的话在数据表和话术管理里改成新的。</p>
     <h3>停留提醒</h3>
-    <p class="hint">达人在某个阶段停留超过设定时间、期间没发过消息，就自动发一条用途是「停留提醒」、适用于这个阶段的话术（同一达人不重复）；到了次数上限后只通知你，不再自动发。和跟进一样只在发送队列运行时发，受时间段、每日上限和间隔限制；「暂停所有跟进」也会暂停停留提醒。时间填 0 表示这个阶段不提醒。</p>
+    <p class="hint">达人在某个阶段停留超过设定时间、期间没发过消息，就自动发一条用途是「停留提醒」、适用于这个阶段的话术（同一达人不重复）；到了次数上限后只通知你，不再自动发。和跟进一样只在发送队列运行时发，受时间段、每日上限和间隔限制；「暂停所有跟进」也会暂停停留提醒。「停留超过」填 0 表示这个阶段不提醒。</p>
     <div id="coopNudges" class="nudge-grid"></div>
   </fieldset>
 
