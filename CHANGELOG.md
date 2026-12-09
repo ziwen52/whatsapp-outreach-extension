@@ -6,6 +6,13 @@
 
 ## [未发布]
 
+## [0.13.1] - 2026-12-09
+
+本插件已停止开发，这是最后一次更新。请使用桌面端 Creator Desk。
+
+### 新增
+- 设置页最上方「导出到桌面端」：先显示每类数据各有多少条，确认后导出一个 .zip，迁移到桌面端 Creator Desk。包括 creators.json（数据表全部记录和人工接管，不含收件地址）、templates.json + images/（话术库，保留原编号）、brands.json + brand-images/（品牌和示意图）、blacklist.json（黑名单和拒绝词）、settings.json（节奏、跟进、停留提醒等设置，不含 API Key、飞书凭证和旧版迁移字段）、events.json（发送日志全部事件）、manifest.json（插件版本、导出时间、每个文件的记录数），以及说明各文件字段的 FORMAT.md。导出只读数据，不改动其他功能。
+
 ## [0.13.0] - 2026-12-07
 
 ### 新增

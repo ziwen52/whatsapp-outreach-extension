@@ -109,6 +109,8 @@
     - 调度在 `queue.js` 的 `dueReplyFollows`：任务 kind 'replyfollow'，**同样先进 `followup_check` 实时读聊天记录**（wa-js 按 `since` = 我最后一条消息的时间；DOM 用 `anyMine`：我发的最后一条消息之后有没有对方消息），对方发过消息 → 不发、记 `seenIncomingAt`、通知我；读取失败 → 推迟 1 小时。发送期间状态临时「发送中」、发完恢复 `prevStatus`，写 `EVENT.REPLY_FOLLOW`。人工跟进中、黑名单、停止跟进的阶段、设置了停留提醒的阶段、「暂停所有跟进」时不发。话术用 `chooseReplyFollow`：「回复后第 N 次跟进」优先，没有就沿用「第 N+1 轮跟进」，同一达人不重复。
     - 自定义用途：设置 `customPurposes`（名称列表），话术的 purpose 是 `custom:名称`（`isCustomPurpose` / `customPurposeKey`），**插件不会自动发送**；用途下拉框一律用 `purposeOptions(settings, items)`，`purposeKey` / `fromPurposeKey` 在 `shared/scripts.js`。文档导入、AI 整理把自定义用途名称传进去（`parsePurpose(text, customs)`、`docSchema(stages, customs)`）。
 
+22. **导出到桌面端**（v0.13.1，插件已停止开发，这是最后一次更新）：格式和 FORMAT.md 在 `shared/desktop-export.js`（`buildExport` 纯函数，有自测），设置页按钮在 `options/desktop-export.js`。只读不改；**不导出收件地址、API Key、飞书凭证**；改了导出字段要同步 FORMAT.md 并把 `EXPORT_FORMAT_VERSION` 加 1。
+
 ## 数据表列名与状态
 
 列名固定（不得更改、不得改用英文键名对外展示）。表头**只必须有「手机号」「状态」**，其他列可选，没有的列不读不写（`REQUIRED_COLUMNS`）：
@@ -175,8 +177,8 @@ content/      selectors.js, content.js
 content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
 sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css, report.js（报表页）, contact.js（当前对话卡片）, actions.js（待审核视频、最近动作）, ai.js（AI 建议）
 scripts/      scripts.html, scripts.js, scripts.css（话术管理页）, docimport.js（文档导入）, docx-template.js（生成话术模板）, ai-prompt.js（AI 整理提示词）, ai-import.js（用 AI 整理文档：核对正文、分配图片）, samples/（示例话术）
-options/      options.html, options.js, ai-settings.js（AI 助手设置）
-shared/       ai.js（AI 配置、用量、提示词、结果校验）, coop-detect.js（识别视频链接、TK 账号、关键词）, coop-state.js（人工接管、最近动作、停留时间）, phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）
+options/      options.html, options.js, ai-settings.js（AI 助手设置）, desktop-export.js（导出到桌面端）
+shared/       ai.js（AI 配置、用量、提示词、结果校验）, coop-detect.js（识别视频链接、TK 账号、关键词）, coop-state.js（人工接管、最近动作、停留时间）, phone.js, template.js, csv.js, storage.js, logger.js, replies.js（话术匹配）, followup.js（跟进规则）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）, desktop-export.js（导出到桌面端的格式）
 vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS、Mammoth）
 ```
 
@@ -204,6 +206,7 @@ vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PA
   - `node -e "import('./datasource/feishu-sheet.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/ai.js').then(m => m.runSelfTests())"`
   - `node -e "import('./scripts/ai-import.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/desktop-export.js').then(m => m.runSelfTests())"`
 - 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）；同时更新 `vendor/README.md`（版本、来源、校验值）和 `THIRD_PARTY_NOTICES.md`（许可证）。
 
 ## Git 与发布

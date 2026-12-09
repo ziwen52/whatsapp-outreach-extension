@@ -106,10 +106,31 @@
     table.ai-log th { color: #6b7280; font-weight: 600; }
     dialog.consent { max-width: 520px; border: 1px solid #d9dde3; border-radius: 10px; padding: 16px 20px; }
     dialog.consent .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+    .desktop-export { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 10px 14px; margin: 0 0 16px; }
+    .desktop-export p { margin: 0; flex: 1; min-width: 260px; font-size: 13px; color: #065f46; }
+    table.export-counts { border-collapse: collapse; margin: 8px 0; font-size: 13px; min-width: 320px; }
+    table.export-counts td { padding: 4px 10px; border-bottom: 1px solid #eef0f3; }
+    table.export-counts td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
   </style>
 </head>
 <body>
   <h1>设置</h1>
+
+  <section class="desktop-export">
+    <button id="btnDesktopExport" type="button">导出到桌面端</button>
+    <p>本插件已停止开发。把数据表、话术库（含图片）、品牌、黑名单、设置和发送日志导出成一个 .zip，在桌面端 Creator Desk 里导入。不导出收件地址、API Key 和飞书凭证。</p>
+  </section>
+
+  <dialog id="exportDialog" class="consent">
+    <h3>导出到桌面端</h3>
+    <p id="exportStatus">正在统计……</p>
+    <table class="export-counts"><tbody id="exportCounts"></tbody></table>
+    <p class="hint">文件里有达人的手机号、聊天摘要和合作信息，请妥善保管，只在自己的电脑上导入桌面端，不要发到群里或上传到网上。导出不会改动插件里的任何数据。</p>
+    <div class="actions">
+      <button id="btnExportCancel" type="button" class="secondary">取消</button>
+      <button id="btnExportConfirm" type="button" disabled>确认导出</button>
+    </div>
+  </dialog>
 
   <fieldset>
     <legend>数据源</legend>
@@ -444,5 +465,6 @@
   <p id="pacingError" class="error" hidden></p>
   <button id="btnSave" type="button">保存</button><span id="savedMsg" hidden>已保存</span>
   <script type="module" src="options.js"></script>
+  <script type="module" src="desktop-export.js"></script>
 </body>
 </html>
