@@ -7,7 +7,7 @@ import { injectWajs } from './injector.js';
 import * as autoreply from './autoreply.js';
 import * as coop from './coop.js';
 import * as ai from './ai.js';
-import * as aiIntent from './ai-intent.js';
+import { migrateV014 } from './migrate.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
 import { KEYS, update, getSettings, saveSettings, DEFAULT_SETTINGS } from '../shared/storage.js';
 import { ensureScriptLibrary } from '../shared/scripts.js';
@@ -49,6 +49,8 @@ async function ensureTemplateIds() {
 ensureTemplateIds()
   .then(() => ensureScriptLibrary(getSettings, saveSettings))
   .then((migrated) => migrated && log.info('已把开场白、跟进话术和自动回复规则迁移到话术库（ID 不变）'))
+  // v0.14.0：清掉删除的设置和状态，删掉的用途的话术改为「参考素材」
+  .then(() => migrateV014())
   .catch((err) => log.error('迁移话术库失败', err));
 
 chrome.runtime.onInstalled.addListener((details) => {
@@ -86,7 +88,6 @@ const handlers = {
   'autoreply:getState': () => autoreply.getAutoReplyState(),
   // 飞书数据源：扩展页面的调用转到后台执行（所有飞书请求都在后台发出）
   'ds:feishu': async (msg) => ({ result: await feishuRpc(msg.method, msg.args) }),
-  'autoreply:setEnabled': (msg) => autoreply.setEnabled(msg.enabled),
   // WhatsApp 页面的内容脚本
   'content:ready': async (msg, sender) => {
     const res = await queue.onContentReady(sender.tab?.id, msg.url);
@@ -106,21 +107,16 @@ const handlers = {
   'coop:undo': (msg) => coop.undoAction(msg.id),
   'coop:review': (msg) => coop.reviewVideo({ phone: msg.phone, pass: Boolean(msg.pass) }),
   'coop:resume': (msg) => coop.resumeTakeover(msg.phone),
-  // AI 助手（所有 AI 请求只在后台发出）：设置页测试连接、话术页整理文档、侧边栏确认 / 忽略 AI 建议
+  // AI（所有 AI 请求只在后台发出）：设置页测试连接
   'ai:test': () => ai.testConnection(),
-  'ai:organize': (msg) => ai.organizeDocument({ text: String(msg.text || ''), stages: msg.stages || [], brands: msg.brands || [], customs: (msg.customs || []).map(String).slice(0, 50) }),
-  'ai:accept': (msg) => aiIntent.acceptSuggestion({ id: msg.id, use: msg.use, text: msg.text }),
-  'ai:acceptStage': (msg) => aiIntent.acceptStage({ id: msg.id }),
-  'ai:dismiss': (msg) => aiIntent.dismissSuggestion({ id: msg.id }),
   // WhatsApp 页面的日志（内容脚本不能直接写存储，交给后台写入）
   'log:add': (msg) => {
     appendEntries((msg.entries || []).slice(0, 50).map((e) => ({ ...e, scope: `页面:${e.scope || ''}` })));
     return {};
   },
-  'content:domUnread': (msg, sender) => autoreply.onDomUnread(sender.tab?.id, msg),
   'content:checked': (msg, sender) => queue.onContentChecked(sender.tab?.id, msg),
   'content:followupChecked': (msg, sender) => queue.onContentFollowupChecked(sender.tab?.id, msg),
-  // 侧边栏：当前打开的 WhatsApp 对话是哪个号码（显示这位客户的意向和阶段）
+  // 侧边栏：当前打开的 WhatsApp 对话是哪个号码（显示这位客户的阶段）
   'chat:current': async () => {
     const [tab] = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
     if (!tab) return { open: false, phone: '', name: '' };

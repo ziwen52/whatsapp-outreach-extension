@@ -47,7 +47,6 @@
     button.remove { background: #fff; color: #c0392b; border-color: #e8b4ae; padding: 4px 8px; margin: 0; }
     details.import { margin: 12px 0; }
     details.import textarea { min-height: 100px; }
-    #fallbackReplyText { min-height: 60px; }
     label.inline { display: inline-block; margin-right: 16px; }
     .round { border: 1px solid #eef0f3; border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
     .round h4 { margin: 0 0 6px; font-size: 14px; }
@@ -66,12 +65,6 @@
     .tpl-item.disabled textarea { color: #9ca3af; background: #f6f8fa; text-decoration: line-through; }
     .tpl-item.disabled .tpl-id::after { content: " 停用"; display: block; font-size: 11px; color: #a36200; }
     .tpl-other { font-size: 12px; line-height: 1.6; margin-top: 6px; }
-    .tag-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-    .tag-cols h3 { margin: 4px 0; }
-    .tag-cols textarea { min-height: 110px; }
-    .tag-cols select { font: inherit; padding: 2px 4px; }
-    .stop-stages { margin-top: 8px; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
-    .stop-stages label { display: inline-block; margin-right: 12px; }
     .tpl-item .tpl-id { font-family: ui-monospace, Consolas, monospace; color: #6b7280; padding-top: 8px; font-size: 13px; }
     .tpl-item textarea { min-height: 56px; max-width: none; width: 100%; }
     .tpl-empty { color: #6b7280; font-size: 13px; }
@@ -86,24 +79,13 @@
     .brand-thumb img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; border: 1px solid #d9dde3; }
     .brand-thumb button { position: absolute; top: 2px; right: 2px; padding: 0 5px; }
     .warn-text { color: #a36200; }
-    .role-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: center; font-size: 13px; color: #6b7280; }
     details.tutorial { margin: 8px 0 12px; padding: 8px 12px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; font-size: 13px; }
     details.tutorial summary { cursor: pointer; font-weight: 600; color: #128c7e; }
     details.tutorial ol { margin: 8px 0 4px; padding-left: 20px; line-height: 1.7; }
-    .nudge-grid { display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin-top: 6px; max-width: 460px; }
-    .nudge-row { display: grid; grid-template-columns: 9em 80px 120px 1fr; gap: 8px; align-items: center; }
-    .nudge-row.nudge-head { color: #6b7280; font-weight: 600; border-bottom: 1px solid #eef0f3; padding-bottom: 4px; }
-    .nudge-row .stage { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .nudge-row input[type=number] { width: 64px; padding: 3px 6px; border: 1px solid #d9dde3; border-radius: 6px; font: inherit; }
-    .nudge-row select { width: 110px; padding: 3px 4px; font: inherit; }
-    .nudge-max-cell { white-space: nowrap; }
     .ai-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
     .ai-row select, .ai-row input { font: inherit; padding: 4px 6px; border: 1px solid #d9dde3; border-radius: 6px; }
     #aiFields.off { opacity: .55; }
     .ai-usage { background: #f6f8fa; border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
-    table.ai-log { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
-    table.ai-log th, table.ai-log td { text-align: left; padding: 3px 4px; border-bottom: 1px solid #eef0f3; vertical-align: top; }
-    table.ai-log th { color: #6b7280; font-weight: 600; }
     dialog.consent { max-width: 520px; border: 1px solid #d9dde3; border-radius: 10px; padding: 16px 20px; }
     dialog.consent .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
     .desktop-export { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 10px 14px; margin: 0 0 16px; }
@@ -181,8 +163,8 @@
 
   <fieldset>
     <legend>发送驱动</legend>
-    <label><input type="radio" name="sendDriver" value="dom"> DOM（默认）：模拟在页面上操作，打开对话会刷新页面</label>
-    <label><input type="radio" name="sendDriver" value="wajs"> wa-js（试验）：用 WPPConnect/WA-JS 直接调用 WhatsApp Web 内部函数，不刷新页面</label>
+    <label><input type="radio" name="sendDriver" value="wajs"> wa-js（<strong>推荐</strong>）：用 WPPConnect/WA-JS 直接调用 WhatsApp Web 内部函数，不刷新页面；能收到所有对话的新消息（回复识别、拒绝词、阶段推进、人工接管都靠它）</label>
+    <label><input type="radio" name="sendDriver" value="dom"> DOM（备用）：模拟在页面上操作，打开对话会刷新页面；只能发开场白和跟进，收不到达人的新消息</label>
     <p class="hint">
       wa-js 依赖 WhatsApp Web 的内部实现，WhatsApp 更新后可能失效；初始化失败或连续出错 3 次会自动切回 DOM。<br>
       选用 wa-js 时会监听账号连接状态，一旦出现 TOS_BLOCK / SMB_TOS_BLOCK 等封禁状态，立即停止所有发送。<br>
@@ -192,7 +174,7 @@
 
   <fieldset>
     <legend>话术</legend>
-    <p class="hint">开场白、每轮跟进话术、自动回复话术和阶段提醒都在「话术管理」页：可以按阶段和用途分组、上传图片、看效果统计、导入 Word 文档。</p>
+    <p class="hint">开场白、每轮跟进话术和参考素材都在「话术管理」页：可以按阶段和用途分组、上传图片、导出 / 导入 .zip。</p>
     <button id="btnOpenScripts" type="button" class="secondary">打开话术管理</button>
     <label>默认称呼
       <input id="defaultName" type="text" placeholder="例如：朋友 / there">
@@ -208,61 +190,29 @@
   </fieldset>
 
   <fieldset>
-    <legend>自动回复</legend>
+    <legend>收到达人消息</legend>
     <p class="hint">
-      自动回复的总开关在侧边栏最上方（默认关闭）。话术在「话术管理」里：用途选「自动回复」，填关键词（多个用逗号分隔，不区分大小写，消息里包含任意一个即命中），还可以限定适用的品牌和合作阶段。<br>
-      会合并对方最近 2 分钟内的消息，只在适用于这位达人（品牌、当前合作阶段）的话术里匹配；命中多条时用关键词最长、最具体的那条；同一达人的同一条话术只回复一次。没命中时不回复，弹桌面通知提醒你处理。<br>
-      回复前随机等待一会儿，先发文字，再按顺序发图片（只有 wa-js 驱动能发图片，DOM 驱动只发文字）。
+      插件不会自动回复。达人发来消息时只做这些：数据表里标「已回复」并写「最后回复时间」；命中拒绝词 → 已拒绝 + 黑名单；按消息自动推进合作阶段；你手动回复过就标「人工跟进中」；弹桌面通知提醒你去回复。<br>
+      需要 wa-js 驱动（DOM 驱动收不到新消息）。WhatsApp Web 标签页要一直开着、已登录。
     </p>
-    <p id="autoReplyScriptsInfo" class="hint"></p>
-    <details class="tutorial">
-      <summary>自动回复使用教程（一步一步）</summary>
-      <ol>
-        <li><strong>选 wa-js 驱动</strong>（上面「发送驱动」）：wa-js 能实时看到<strong>所有对话</strong>的新消息并回复、能发图片；DOM 驱动只能看到和回复<strong>当前打开的那个对话</strong>。WhatsApp Web 标签页要一直开着、已登录，电脑不要睡眠；浏览器关着时收到的消息不会补回。</li>
-        <li><strong>达人要在数据表里</strong>，号码带国家区号，「合作阶段」填对（话术按阶段匹配）。</li>
-        <li><strong>写话术</strong>：话术管理 → 新建，用途选「自动回复」。关键词是「消息里包含就算命中」，要写具体的词组（<code>shipping cost, how much, free</code>），中英文、常见说法都写上；<strong>不要用 hi、ok、yes 这种太泛的词</strong>（hi 连 this 都会命中）。选好「适用阶段」，可以加图片和变量。同一达人的同一条话术只回复一次。</li>
-        <li><strong>检查下面的设置</strong>：等待时间（默认 30~90 秒，回复不是秒回）、每人每天 / 每小时上限、没匹配时弹通知、兜底话术、人工接管时间。</li>
-        <li><strong>打开开关</strong>：侧边栏最上方「自动回复」。</li>
-        <li><strong>自己测一遍</strong>：把你自己的另一个号码加进数据表，发一条含关键词的消息，30~90 秒后应该收到回复；侧边栏「最近动作」出现 [自动回复]。测完删掉这个号码。</li>
-        <li><strong>没回复时</strong>看侧边栏「自动回复」下面的最近记录：会写「未回复」和原因（人工跟进中、不在数据表、超过上限、这条话术回复过了、没匹配……）。</li>
-      </ol>
-      <p class="hint">你在对话里手动发过消息（插件发的不算）就暂停对这位达人自动回复；等待期间你手动回复了，待发的自动回复会取消。更详细的说明见 README「自动回复使用教程」。</p>
-    </details>
-
-    <h3>兜底话术（可选）</h3>
-    <label><input id="fallbackReplyEnabled" type="checkbox"> 客户第一次回复、且没有命中任何规则时，自动回复下面这段话</label>
-    <textarea id="fallbackReplyText" rows="3" placeholder="例如：Thanks for your reply! I'll get back to you shortly."></textarea>
-
-    <h3>节奏与限制</h3>
-    <div class="grid">
-      <span>回复前等待</span>
-      <span><input id="autoReplyDelayMinSec" type="number" min="5" step="1"> ~ <input id="autoReplyDelayMaxSec" type="number" min="5" step="1"> 秒（随机）</span>
-      <span>图片间隔</span>
-      <span><input id="autoReplyImageGapMinSec" type="number" min="1" step="1"> ~ <input id="autoReplyImageGapMaxSec" type="number" min="1" step="1"> 秒（文字发出后，每张图片之间）</span>
-      <span>每个达人每天</span>
-      <span>最多 <input id="autoReplyPerContactDaily" type="number" min="1" step="1"> 次自动回复</span>
-      <span>全局每小时</span>
-      <span>最多 <input id="autoReplyHourlyLimit" type="number" min="1" step="1"> 次自动回复</span>
-    </div>
-    <label><input id="autoReplyOnlyKnown" type="checkbox"> 只对数据表里有记录的号码自动回复（推荐）</label>
-    <label><input id="autoReplyNotifyNoMatch" type="checkbox"> 没匹配到自动回复话术时弹桌面通知</label>
+    <label><input id="autoReplyOnlyKnown" type="checkbox"> 只处理数据表里有记录的号码（推荐）</label>
 
     <h3>人工接管</h3>
-    <p class="hint">你在某个对话里手动发过一条消息（插件发的不算），就暂停对这位达人的自动回复，数据表「人工跟进」列写「人工跟进中」。在侧边栏「当前对话」或数据表里点「恢复」、或清空这一列即可恢复。</p>
+    <p class="hint">你在某个对话里手动发过一条消息（插件发的不算），数据表「人工跟进」列写「人工跟进中」，这段时间收到这位达人的消息不再弹通知。在侧边栏「当前对话」或数据表里点「结束」、或清空这一列即可结束。</p>
     <div class="grid">
-      <span>暂停多久</span>
-      <span><input id="takeoverHours" type="number" min="1" step="1"> 小时 <label class="inline"><input id="takeoverForever" type="checkbox"> 永久（直到手动恢复）</label></span>
+      <span>持续多久</span>
+      <span><input id="takeoverHours" type="number" min="1" step="1"> 小时 <label class="inline"><input id="takeoverForever" type="checkbox"> 永久（直到手动结束）</label></span>
     </div>
 
     <h3>按消息自动推进合作阶段</h3>
-    <label><input id="autoAdvanceEnabled" type="checkbox"> 开启（不受自动回复开关影响，每次都可以在侧边栏「最近动作」里撤销）</label>
+    <label><input id="autoAdvanceEnabled" type="checkbox"> 开启（每次都可以在侧边栏「最近动作」里撤销）</label>
     <p class="hint">
-      只做有把握的情况：发来 TikTok 视频链接 → 写「视频链接」、阶段改为「视频已发布」并通知你审核；在「已建联」时发来 TikTok 主页链接或 @用户名 → 写「TK 账号」、阶段改为「有意向」；在「已寄样」时消息里有下面的收货关键词 → 阶段改为「已收货」。阶段名对应「达人合作阶段」里的设置。
+      只做有把握的情况：发来 TikTok 视频链接 → 写「视频链接」、阶段改为「视频已发布」并通知你审核；在「已建联」时发来 TikTok 主页链接或 @用户名 → 写「TK 账号」、阶段改为「有意向」；在「已寄样」时消息里有下面的收货关键词 → 阶段改为「已收货」。
     </p>
     <label>收货关键词（逗号分隔，英文按整词匹配）
       <textarea id="receivedKeywords" rows="2" spellcheck="false"></textarea>
     </label>
-    <p class="hint">不论是否开启自动回复，收到客户消息后都会把数据表里这个号码的状态改为「主动联系·等待Amazon主页」，并写入「最后回复时间」（你手动填的自定义状态不会被改）。</p>
+    <p class="hint">收到客户消息后都会把数据表里这个号码的状态改为「主动联系·等待Amazon主页」，并写入「最后回复时间」（你手动填的自定义状态不会被改）。</p>
   </fieldset>
 
   <fieldset>
@@ -292,118 +242,34 @@
         <label class="inline"><input type="radio" name="followUpPriority" value="new"> 新建联优先</label>
       </span>
     </div>
-    <h3>回复后跟进</h3>
-    <p class="hint">
-      达人回复过、你（或自动回复）也回了消息，之后达人一直没动静：到时间后自动再发一条跟进，最多发设定的次数，之后只通知你。达人再发来任何消息，次数重新计算；最后一条是达人发的（轮到你回复）时不会发。<br>
-      发之前同样实时读取聊天记录：你最后一条消息之后达人发过任何消息就不发，并通知你回复。话术优先用「回复后第 N 次跟进」，没有的话沿用「第 N+1 轮跟进」的话术（同一位达人收到过的不重复）。
-      人工跟进中、黑名单、停止跟进的阶段不发；设置了「停留提醒」的阶段交给停留提醒，不发回复后跟进。
-    </p>
-    <div class="grid">
-      <span>最多跟进</span>
-      <span>
-        <select id="replyFollowUpRounds">
-          <option value="0">关闭</option>
-          <option value="1">1 次</option>
-          <option value="2">2 次</option>
-          <option value="3">3 次</option>
-          <option value="4">4 次</option>
-        </select>
-      </span>
-    </div>
-    <div id="replyFollowRows"></div>
-    <label><input id="replyFollowUpReuse" type="checkbox"> 没有「回复后第 N 次跟进」的话术时，沿用「第 N+1 轮跟进」的话术</label>
     <h3>拒绝词</h3>
     <textarea id="refusalKeywords" rows="2" spellcheck="false"></textarea>
     <p class="hint">用逗号或换行分隔，不区分大小写（英文按整词匹配，stop 不会匹配 stopped）。客户消息里出现任何一个，状态改为「已拒绝」，号码加入黑名单，永不再联系。</p>
     <h3>黑名单 <span id="blacklistCount" class="hint"></span></h3>
     <textarea id="blacklistText" rows="4" spellcheck="false" placeholder="每行一个号码"></textarea>
-    <p class="hint">黑名单里的号码不会被发送、跟进或自动回复，导入时也会自动跳过。每行一个号码，可以手动增删。</p>
-  </fieldset>
-
-  <fieldset>
-    <legend>意向与阶段</legend>
-    <p class="hint">数据表的「意向」「阶段」两列和侧边栏「当前对话」卡片里的下拉选项。每行一个，可以增加、删除、改名、调整顺序。</p>
-    <div class="tag-cols">
-      <div>
-        <h3>意向选项</h3>
-        <textarea id="intentOptions" rows="5" spellcheck="false" placeholder="高&#10;中&#10;低"></textarea>
-        <p class="hint">从高到低排列（数据表按这个顺序排序）。「未判断」固定在最后，不用写。</p>
-        <label>报表「新增高意向」统计 <select id="highIntent"></select></label>
-      </div>
-      <div>
-        <h3>阶段选项</h3>
-        <textarea id="stageOptions" rows="5" spellcheck="false" placeholder="已回复&#10;已报价&#10;已寄样&#10;已成交&#10;已流失"></textarea>
-        <p class="hint">按推进的先后排列。阶段可以为空。</p>
-        <label>报表「新增成交」统计 <select id="dealStage"></select></label>
-        <div class="stop-stages"><span>改成这些阶段时<strong>停止自动跟进</strong>：</span><span id="stopStages"></span></div>
-      </div>
-    </div>
-    <p class="hint">改名或删除选项不会改动表格里已有的值：旧值照样显示和保留，需要的话在数据表里批量改成新值。</p>
-  </fieldset>
-
-  <fieldset>
-    <legend>达人合作阶段</legend>
-    <p class="hint">数据表「合作阶段」列、侧边栏「当前对话」卡片和话术「适用阶段」的选项。每行一个，可以增加、删除、改名、调整顺序。</p>
-    <div class="tag-cols">
-      <div>
-        <h3>推进中的阶段</h3>
-        <textarea id="coopStages" rows="8" spellcheck="false" placeholder="已建联&#10;有意向&#10;已确认&#10;待寄样&#10;已寄样&#10;已收货&#10;视频已发布&#10;已完成"></textarea>
-        <p class="hint">按先后顺序排列。</p>
-        <label>第一次发出开场白后自动填 <select id="coopFirstStage"></select></label>
-      </div>
-      <div>
-        <h3>结束状态</h3>
-        <textarea id="coopEndStages" rows="3" spellcheck="false" placeholder="不感兴趣&#10;不符合要求"></textarea>
-        <label>等同已拒绝（状态「已拒绝」+ 黑名单） <select id="coopRefusedStage"></select></label>
-        <h3>自动推进用到的阶段</h3>
-        <div class="role-grid">
-          <span>发来 TK 账号后改为</span><select id="coopInterestedStage"></select>
-          <span>寄出样品的阶段</span><select id="coopShippedStage"></select>
-          <span>收到货后改为</span><select id="coopReceivedStage"></select>
-          <span>发来视频链接后改为</span><select id="coopVideoStage"></select>
-          <span>视频审核通过后改为</span><select id="coopDoneStage"></select>
-        </div>
-        <div class="stop-stages"><span>改成这些阶段时<strong>停止自动跟进</strong>：</span><span id="coopStopStages"></span></div>
-      </div>
-    </div>
-    <p class="hint">改名或删除阶段不会改动表格里已有的值，也不会改话术的「适用阶段」：旧阶段名照样显示，需要的话在数据表和话术管理里改成新的。</p>
-    <h3>停留提醒</h3>
-    <p class="hint">达人在某个阶段停留超过设定时间、期间没发过消息，就自动发一条用途是「停留提醒」、适用于这个阶段的话术（同一达人不重复）；到了次数上限后只通知你，不再自动发。和跟进一样只在发送队列运行时发，受时间段、每日上限和间隔限制；「暂停所有跟进」也会暂停停留提醒。「停留超过」填 0 表示这个阶段不提醒。</p>
-    <div id="coopNudges" class="nudge-grid"></div>
+    <p class="hint">黑名单里的号码不会被发送或跟进，导入时也会自动跳过。每行一个号码，可以手动增删。</p>
   </fieldset>
 
   <fieldset id="aiSection">
     <legend>AI 助手</legend>
-    <p class="hint">用 AI 整理话术文档（话术管理页「用 AI 整理」），以及自动回复的关键词没命中时识别达人的意图。AI 只能从话术库里选话术，不会自己编回复；没把握时只给建议，由你在侧边栏确认。</p>
+    <p class="hint">目前只保存接口配置、测试连接（为以后接入 AI 回复做准备），不会调用 AI 处理达人消息。支持 OpenAI 兼容接口（OpenAI、DeepSeek、通义千问、Kimi、本机模型等），接口地址和模型名称必须填写。</p>
     <label><input id="aiEnabled" type="checkbox"> 开启 AI 助手</label>
     <div id="aiFields">
       <div class="grid wide">
-        <span>服务商</span>
-        <span><select id="aiProvider"><option value="anthropic">Anthropic Claude</option><option value="openai">OpenAI 兼容接口（OpenAI、DeepSeek、通义千问、Kimi、本机模型等）</option></select></span>
         <span>接口地址</span>
-        <span><input id="aiEndpoint" type="text" spellcheck="false" placeholder=""></span>
+        <span><input id="aiEndpoint" type="text" spellcheck="false" placeholder="例如：https://api.example.com/v1/chat/completions"></span>
         <span>模型名称</span>
-        <span><input id="aiModel" type="text" spellcheck="false" list="aiModelList"></span>
+        <span><input id="aiModel" type="text" spellcheck="false"></span>
         <span>API Key</span>
         <span class="secret"><input id="aiApiKey" type="password" autocomplete="off" spellcheck="false"><button id="btnShowAiKey" type="button" class="small secondary">显示</button><button id="btnClearAiKey" type="button" class="small remove">清除</button></span>
       </div>
-      <datalist id="aiModelList">
-        <option value="claude-opus-5-5"></option>
-        <option value="claude-sonnet-5-5"></option>
-        <option value="claude-haiku-5-5"></option>
-      </datalist>
       <p class="hint">API Key 只保存在本机浏览器里（chrome.storage.local），不会写进日志、不会导出。保存时浏览器会请你允许插件访问接口地址（只申请这一个网站）。</p>
       <div class="grid">
         <span>每天最多调用</span>
         <span><input id="aiDailyLimit" type="number" min="1" max="5000" step="1"> 次</span>
-        <span>识别超时</span>
-        <span><input id="aiTimeoutSec" type="number" min="5" max="120" step="1"> 秒（超时按没匹配处理）</span>
+        <span>请求超时</span>
+        <span><input id="aiTimeoutSec" type="number" min="5" max="120" step="1"> 秒</span>
       </div>
-      <h3>识别达人意图</h3>
-      <label><input id="aiIntentEnabled" type="checkbox"> 自动回复的关键词没命中时，用 AI 从当前阶段的自动回复话术里选一条</label>
-      <div class="ai-row">置信度达到 <input id="aiConfidence" type="number" min="0.5" max="1" step="0.05" style="width:72px"> 才自动发送；低于它只通知你，侧边栏「AI 建议」里一键确认。</div>
-      <label><input id="aiDraftEnabled" type="checkbox"> AI 草稿：没有可以自动发的话术时，AI 按话术库的语气起草一条回复（只显示在侧边栏，必须由你确认后发送，永远不会自动发送）</label>
-      <p class="hint">AI 建议的合作阶段只显示在侧边栏，由你确认后才修改。AI 失败或超时时按「没有匹配的话术」处理。</p>
       <div class="ai-row">
         <button id="btnAiSave" type="button">保存 AI 设置</button>
         <button id="btnAiTest" type="button" class="secondary">测试连接</button>
@@ -411,19 +277,13 @@
       </div>
       <div id="aiResult" class="result" hidden></div>
       <div id="aiUsage" class="ai-usage"></div>
-      <details>
-        <summary>最近的 AI 判断记录</summary>
-        <p class="hint">每次 AI 判断都记在这里（号码只显示后四位，消息只保存开头 60 个字）。运行日志里只记话术编号和置信度。</p>
-        <table class="ai-log"><thead><tr><th>时间</th><th>达人</th><th>消息摘要</th><th>选中的话术</th><th>置信度</th><th>结果</th></tr></thead><tbody id="aiLogBody"></tbody></table>
-        <button id="btnAiLogClear" type="button" class="small secondary">清空记录</button>
-      </details>
     </div>
   </fieldset>
 
   <dialog id="aiConsentDialog" class="consent">
     <h3>开启 AI 助手</h3>
-    <p>开启后，达人发来的消息内容会发送给你选择的 AI 服务商处理（识别意图、起草回复），用「用 AI 整理」时话术文档的文字也会发给它。</p>
-    <p class="hint">发送的内容：达人最近几条消息、当前合作阶段、当前阶段自动回复话术的名称 / 意图描述 / 关键词 / 正文示例。不发送手机号、收件地址和数据表的其他列。请确认你选择的服务商的数据政策符合你和达人的要求。</p>
+    <p>这一版开启后只保存接口配置，「测试连接」会向你填写的接口地址发一条测试请求（不含任何达人数据）。以后接入 AI 回复时会另外说明要发送哪些内容。</p>
+    <p class="hint">请确认你选择的服务商的数据政策符合你和达人的要求。</p>
     <div class="actions">
       <button id="btnAiConsentCancel" type="button" class="secondary">取消</button>
       <button id="btnAiConsentOk" type="button">我知道了，开启</button>
@@ -436,7 +296,7 @@
       <span>日志保留</span>
       <span><input id="eventRetentionDays" type="number" min="7" max="3650" step="1"> 天</span>
     </div>
-    <p class="hint">每次发送、收到回复、状态和意向变化都会记一条日志（不含消息正文），侧边栏「报表」页据此统计。超过保留天数的日志每天自动清理。</p>
+    <p class="hint">每次发送、收到回复、状态和阶段变化都会记一条日志（不含消息正文），侧边栏「报表」页据此统计。超过保留天数的日志每天自动清理。</p>
   </fieldset>
 
   <fieldset>

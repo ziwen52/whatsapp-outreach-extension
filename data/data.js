@@ -1,7 +1,7 @@
 // 数据表页面：导入（粘贴 / CSV）、导出、筛选、搜索、单元格编辑、批量删除和改回未建联。
 // 所有数据读写都通过 datasource/index.js。
 import * as ds from '../datasource/index.js';
-import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted, normalizeIntent, normalizeStage, tagOptions, coopOptions, VIDEO_REVIEW_OPTIONS } from '../datasource/index.js';
+import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted, normalizeStage, STAGE_LIST, STOP_STAGES, DEAL_STAGE, COOP, VIDEO_REVIEW_OPTIONS } from '../datasource/index.js';
 import { ADDRESS_FIELDS, saveAddress, getAddress, deleteAddress, formatAddress } from '../shared/address.js';
 import { normalizePhone } from '../shared/phone.js';
 import { parseCSV, toCSV } from '../shared/csv.js';
@@ -15,13 +15,12 @@ installGlobalErrorHandlers('数据表');
 const $ = (id) => document.getElementById(id);
 
 const NO_STAGE = '__none__'; // 阶段筛选 / 批量修改里的「空」
-let tags = tagOptions(null); // 意向 / 阶段的选项（设置里可以自定义）
+const tags = { stages: STAGE_LIST, stopStages: STOP_STAGES, dealStage: DEAL_STAGE }; // 阶段的选项（固定）
 let brandNames = []; // 设置里配置的品牌（「合作品牌」下拉框）
-let coop = coopOptions(null); // 合作阶段（设置里可以自定义）
+const coop = COOP; // 合作阶段（固定）
 /** 用下拉框修改的列。 */
-const SELECT_COLUMNS = ['意向', '阶段', '合作阶段', '合作品牌', '视频审核结果'];
+const SELECT_COLUMNS = ['阶段', '合作阶段', '合作品牌', '视频审核结果'];
 function selectOptions(col) {
-  if (col === '意向') return [...tags.intents];
   if (col === '阶段') return ['', ...tags.stages];
   if (col === '合作阶段') return ['', ...coop.all];
   if (col === '合作品牌') return ['', ...brandNames];
@@ -32,7 +31,6 @@ const state = {
   records: [],
   selected: new Set(),
   filterStatus: '',
-  filterIntent: '',
   filterStage: '', // '' 全部 / NO_STAGE 空 / 阶段名
   filterCoop: '', // 合作阶段：'' 全部 / NO_STAGE 空 / 阶段名
   sortBy: '',
@@ -49,16 +47,12 @@ async function init() {
   buildHeader();
   buildStatusFilter();
   const settings0 = await getSettings();
-  tags = tagOptions(settings0);
-  coop = coopOptions(settings0);
   brandNames = (settings0.brands || []).map((b) => b.name).filter(Boolean);
   bindEvents();
   ds.onChange(scheduleReload);
-  // 设置里改了意向 / 阶段的选项：重新生成下拉框
+  // 设置里改了品牌：重新生成下拉框
   onKeyChanged(KEYS.SETTINGS, async () => {
     const s = await getSettings();
-    tags = tagOptions(s);
-    coop = coopOptions(s);
     brandNames = (s.brands || []).map((b) => b.name).filter(Boolean);
     if (!isEditing()) render();
   });
@@ -129,26 +123,20 @@ function buildStatusFilter() {
 }
 
 /** 设置里的选项 + 表格里出现过的其他写法（例如改选项之前的旧值、飞书里手填的）。 */
-function intentChoices() {
-  const extra = state.records.map((r) => normalizeIntent(r.意向)).filter((v) => !tags.intents.includes(v));
-  return [...tags.intents, ...new Set(extra)];
-}
 function stageChoices() {
   const extra = state.records.map((r) => normalizeStage(r.阶段)).filter((v) => v && !tags.stages.includes(v));
   return [...tags.stages, ...new Set(extra)];
 }
 
 /** 筛选和批量修改的下拉框（每次渲染时重建，保留当前选择）。 */
-function buildIntentStageControls() {
+function buildStageControls() {
   const refill = (sel, options) => {
     const current = sel.value;
     sel.replaceChildren(...options.map(([label, value]) => new Option(label, value)));
     sel.value = options.some(([, v]) => v === current) ? current : options[0][1];
     return sel.value;
   };
-  state.filterIntent = refill($('filterIntent'), [['全部', ''], ...intentChoices().map((v) => [v, v])]);
   state.filterStage = refill($('filterStage'), [['全部', ''], ['（空）', NO_STAGE], ...stageChoices().map((v) => [v, v])]);
-  refill($('bulkIntent'), [['批量改意向…', ''], ...tags.intents.map((v) => [v, v])]);
   refill($('bulkStage'), [['批量改阶段…', ''], ...tags.stages.map((v) => [v, v]), ['（清空）', NO_STAGE]]);
   const coopExtra = [...new Set(state.records.map((r) => normalizeStage(r.合作阶段)).filter((v) => v && !coop.all.includes(v)))];
   state.filterCoop = refill($('filterCoop'), [['全部', ''], ['（空）', NO_STAGE], ...[...coop.all, ...coopExtra].map((v) => [v, v])]);
@@ -157,10 +145,6 @@ function buildIntentStageControls() {
 
 const isStopStage = (value) => tags.stopStages.includes(normalizeStage(value));
 
-const intentRank = (r) => {
-  const i = tags.intents.indexOf(normalizeIntent(r.意向));
-  return i < 0 ? tags.intents.length : i; // 按设置里的顺序（从高到低），其他写法排最后
-};
 const stageRank = (r) => {
   const s = normalizeStage(r.阶段);
   const i = tags.stages.indexOf(s);
@@ -172,7 +156,6 @@ function visibleRecords() {
   const digits = query.replace(/\D/g, '');
   const list = state.records.filter((r) => {
     if (state.filterStatus && r.状态 !== state.filterStatus) return false;
-    if (state.filterIntent && normalizeIntent(r.意向) !== state.filterIntent) return false;
     if (state.filterStage === NO_STAGE ? normalizeStage(r.阶段) !== '' : state.filterStage && normalizeStage(r.阶段) !== state.filterStage) return false;
     if (state.filterCoop === NO_STAGE ? normalizeStage(r.合作阶段) !== '' : state.filterCoop && normalizeStage(r.合作阶段) !== state.filterCoop) return false;
     if (query && !(digits && String(r.手机号).includes(digits))) return false;
@@ -180,7 +163,7 @@ function visibleRecords() {
   });
   const [key, dir] = state.sortBy.split('-');
   if (key) {
-    const rank = key === 'intent' ? intentRank : stageRank;
+    const rank = stageRank;
     const sign = dir === 'desc' ? -1 : 1;
     // 稳定排序：同一档保持原顺序
     return list.map((r, i) => ({ r, i })).sort((a, b) => sign * (rank(a.r) - rank(b.r)) || a.i - b.i).map((x) => x.r);
@@ -190,7 +173,7 @@ function visibleRecords() {
 
 function render() {
   buildStatusFilter();
-  buildIntentStageControls();
+  buildStageControls();
   renderStats();
   const rows = visibleRecords();
   const tbody = $('tbody');
@@ -211,11 +194,9 @@ function render() {
   renderSelection();
 }
 
-/** 高意向 / 成交 / 停止跟进的行加颜色（按设置里选的值）。 */
+/** 成交 / 停止跟进的行加颜色。 */
 function markTags(tr, record) {
-  const intent = normalizeIntent(record.意向);
   const stage = normalizeStage(record.阶段);
-  tr.classList.toggle('tag-high', Boolean(tags.highIntent) && intent === tags.highIntent);
   tr.classList.toggle('tag-deal', Boolean(tags.dealStage) && stage === tags.dealStage);
   tr.classList.toggle('tag-stopped', isStopStage(stage) && stage !== tags.dealStage);
 }
@@ -259,7 +240,7 @@ function renderRow(record, index) {
       sel.value = record.状态;
       td.append(sel);
     } else if (col === '人工跟进') {
-      // 人工跟进中：暂停对他的自动回复，点「恢复」或清空这一格即恢复
+      // 人工跟进中：这段时间他再发消息不弹通知，点「结束」或清空这一格即结束
       td.className = 'col-人工跟进 takeover';
       const text = document.createElement('span');
       text.textContent = record.人工跟进 || '';
@@ -268,8 +249,8 @@ function renderRow(record, index) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'takeover-btn';
-        btn.textContent = '恢复';
-        btn.title = '恢复对这位达人的自动回复';
+        btn.textContent = '结束';
+        btn.title = '结束人工跟进：他再发消息时重新通知你';
         td.append(btn);
       }
     } else if (col === '收件地址') {
@@ -285,7 +266,7 @@ function renderRow(record, index) {
       td.append(text, btn);
     } else if (SELECT_COLUMNS.includes(col)) {
       // 下拉修改；表格里手填的其他写法也保留显示
-      const value = col === '意向' ? normalizeIntent(record.意向) : normalizeStage(record[col]);
+      const value = normalizeStage(record[col]);
       const options = selectOptions(col);
       if (!options.includes(value)) options.push(value);
       const sel = document.createElement('select');
@@ -319,7 +300,6 @@ function renderSelection() {
   $('selectedInfo').textContent = n ? `已选 ${n} 条` : '';
   $('btnDelete').disabled = n === 0;
   $('btnResetPending').disabled = n === 0;
-  $('bulkIntent').disabled = n === 0;
   $('bulkStage').disabled = n === 0;
   $('bulkCoop').disabled = n === 0;
   const visible = visibleRecords();
@@ -340,7 +320,6 @@ function bindEvents() {
 
   let searchTimer = null;
   for (const [id, key] of [
-    ['filterIntent', 'filterIntent'],
     ['filterStage', 'filterStage'],
     ['filterCoop', 'filterCoop'],
     ['sortBy', 'sortBy'],
@@ -350,7 +329,6 @@ function bindEvents() {
       render();
     });
   }
-  $('bulkIntent').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('意向', e.target)));
   $('bulkStage').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('阶段', e.target)));
   $('bulkCoop').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('合作阶段', e.target)));
   $('addrSave').addEventListener('click', () => saveAddressDialog().catch((err) => toast(`保存地址失败：${err.message}`, 'error')));
@@ -386,7 +364,7 @@ function bindEvents() {
           .sendMessage({ type: 'coop:resume', phone: rec.手机号 })
           .then((res) => {
             if (!res?.ok) throw new Error(res?.error || '后台没有响应');
-            toast(`已恢复对 ${rec.客户名 || rec.手机号} 的自动回复`);
+            toast(`已结束对 ${rec.客户名 || rec.手机号} 的人工跟进`);
             scheduleReload();
           })
           .catch((err) => {
@@ -920,13 +898,13 @@ async function copyAddress() {
   toast('完整地址已复制（不会写进日志）');
 }
 
-/** 选中的记录批量改意向 / 阶段 / 合作阶段。 */
+/** 选中的记录批量改阶段 / 合作阶段。 */
 async function bulkSet(col, select) {
   const raw = select.value;
   select.value = '';
   if (!raw) return;
   const value = raw === NO_STAGE ? '' : raw;
-  const norm = col === '意向' ? normalizeIntent : normalizeStage;
+  const norm = normalizeStage;
   const targets = state.records.filter((r) => state.selected.has(r.id) && norm(r[col]) !== norm(value));
   if (!targets.length) {
     toast(`选中的记录${col}已经是「${value || '空'}」`);

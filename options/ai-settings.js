@@ -1,7 +1,7 @@
-// 设置页「AI 助手」：服务商、接口地址、模型、API Key（只存本机）、每日上限、意图识别和草稿开关、测试连接、用量、AI 判断记录。
+// 设置页「AI 助手」：OpenAI 兼容接口的地址、模型、API Key（只存本机）、每日上限、测试连接、用量。v0.14.0 起只保留配置，为接入 MiniMax 做准备。
 // 保存时向浏览器申请接口地址的访问权限（optional_host_permissions），必须在点击事件里同步发起，所以 saveAi() 一开始就申请。
 import { KEYS, getSettings, saveSettings, onKeyChanged } from '../shared/storage.js';
-import { PROVIDER, DEFAULT_ENDPOINT, DEFAULT_MODEL, aiConfig, endpointOrigin, getApiKey, saveApiKey, maskKey, getAiState, patchAiState, currentUsage } from '../shared/ai.js';
+import { aiConfig, endpointOrigin, getApiKey, saveApiKey, maskKey, getAiState, currentUsage } from '../shared/ai.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -16,59 +16,47 @@ function updateEnabledLook() {
 }
 
 function updatePlaceholders() {
-  const p = $('aiProvider').value;
-  $('aiEndpoint').placeholder = DEFAULT_ENDPOINT[p];
-  $('aiModel').placeholder = p === PROVIDER.ANTHROPIC ? DEFAULT_MODEL.anthropic : '例如 gpt-4o-mini、deepseek-chat、qwen-plus';
-  $('aiApiKey').placeholder = savedKey ? `已保存 ${maskKey(savedKey)}，留空不修改` : p === PROVIDER.ANTHROPIC ? 'sk-ant-…' : 'sk-…';
+  $('aiModel').placeholder = '例如 gpt-4o-mini、deepseek-chat、qwen-plus';
+  $('aiApiKey').placeholder = savedKey ? `已保存 ${maskKey(savedKey)}，留空不修改` : 'sk-…';
 }
 
 export async function initAiSettings() {
   saved = await getSettings();
   savedKey = await getApiKey();
   $('aiEnabled').checked = Boolean(saved.aiEnabled);
-  $('aiProvider').value = saved.aiProvider === PROVIDER.OPENAI ? PROVIDER.OPENAI : PROVIDER.ANTHROPIC;
   $('aiEndpoint').value = saved.aiEndpoint || '';
   $('aiModel').value = saved.aiModel || '';
   $('aiApiKey').value = '';
   $('aiDailyLimit').value = saved.aiDailyLimit;
   $('aiTimeoutSec').value = saved.aiTimeoutSec;
-  $('aiIntentEnabled').checked = saved.aiIntentEnabled !== false;
-  $('aiConfidence').value = saved.aiConfidence;
-  $('aiDraftEnabled').checked = Boolean(saved.aiDraftEnabled);
   updatePlaceholders();
   updateEnabledLook();
   await renderUsage();
 }
 
 function readForm() {
-  const provider = $('aiProvider').value === PROVIDER.OPENAI ? PROVIDER.OPENAI : PROVIDER.ANTHROPIC;
   const endpoint = $('aiEndpoint').value.trim();
   const model = $('aiModel').value.trim();
   const daily = Math.floor(Number($('aiDailyLimit').value));
   const timeout = Math.floor(Number($('aiTimeoutSec').value));
-  const conf = Number($('aiConfidence').value);
   const enabled = $('aiEnabled').checked;
-  const origin = endpointOrigin(endpoint || DEFAULT_ENDPOINT[provider]);
+  // 没开 AI、也没填地址时不校验地址（什么都不保存也行）
+  const origin = endpoint ? endpointOrigin(endpoint) : { origin: '', error: enabled ? '开启 AI 助手前请填写接口地址。' : '' };
   const error =
     origin.error ||
     (!(daily >= 1 && daily <= 5000) ? '每天最多调用次数要在 1~5000 之间。' : '') ||
-    (!(timeout >= 5 && timeout <= 120) ? '识别超时要在 5~120 秒之间。' : '') ||
-    (!(conf >= 0.5 && conf <= 1) ? '置信度门槛要在 0.5~1 之间。' : '') ||
-    (enabled && !model && provider === PROVIDER.OPENAI ? '使用 OpenAI 兼容接口时请填写模型名称。' : '') ||
+    (!(timeout >= 5 && timeout <= 120) ? '请求超时要在 5~120 秒之间。' : '') ||
+    (enabled && !model ? '开启 AI 助手前请填写模型名称。' : '') ||
     (enabled && !savedKey && !$('aiApiKey').value.trim() ? '开启 AI 助手前请填写 API Key。' : '');
   return {
     error,
     origin: origin.origin,
     values: {
       aiEnabled: enabled,
-      aiProvider: provider,
       aiEndpoint: endpoint,
-      aiModel: model || DEFAULT_MODEL[provider],
+      aiModel: model,
       aiDailyLimit: daily,
       aiTimeoutSec: timeout,
-      aiConfidence: Math.round(conf * 100) / 100,
-      aiIntentEnabled: $('aiIntentEnabled').checked,
-      aiDraftEnabled: $('aiDraftEnabled').checked,
     },
   };
 }
@@ -88,11 +76,12 @@ export function saveAi() {
   const form = readForm();
   if (form.error) return Promise.resolve({ error: form.error });
   const typedKey = $('aiApiKey').value.trim();
-  const needPermission = form.values.aiEnabled || savedKey || typedKey;
+  const needPermission = form.origin && (form.values.aiEnabled || savedKey || typedKey);
   const permission = needPermission && chrome.permissions?.request ? chrome.permissions.request({ origins: [form.origin] }).catch(() => false) : Promise.resolve(true);
   return (async () => {
     const granted = await permission;
-    const prevOrigin = saved ? endpointOrigin(aiConfig(saved).endpoint).origin : '';
+    const prevEndpoint = saved ? aiConfig(saved).endpoint : '';
+    const prevOrigin = prevEndpoint ? endpointOrigin(prevEndpoint).origin : '';
     const values = { ...form.values };
     if (values.aiEnabled && !saved?.aiConsentAt) values.aiConsentAt = Date.now();
     saved = await saveSettings(values);
@@ -104,8 +93,8 @@ export function saveAi() {
     // 换了接口地址：收回旧地址的访问权限
     if (prevOrigin && prevOrigin !== form.origin && chrome.permissions?.remove) await chrome.permissions.remove({ origins: [prevOrigin] }).catch(() => {});
     updatePlaceholders();
-    log.step('保存 AI 设置', { result: `${values.aiEnabled ? '开启' : '关闭'}，${values.aiProvider}，${values.aiModel}${typedKey ? '，更新了 API Key' : ''}` });
-    if (!granted) return { error: `没有允许访问 ${form.origin.replace('/*', '')}：AI 请求会失败。再点一次保存，在弹窗里选「允许」。` };
+    log.step('保存 AI 设置', { result: `${values.aiEnabled ? '开启' : '关闭'}，${values.aiModel || '未填模型'}${typedKey ? '，更新了 API Key' : ''}` });
+    if (!granted && form.origin) return { error: `没有允许访问 ${form.origin.replace('/*', '')}：AI 请求会失败。再点一次保存，在弹窗里选「允许」。` };
     return {};
   })();
 }
@@ -127,12 +116,6 @@ $('btnAiConsentOk').addEventListener('click', () => {
   showResult('已开启，点「保存 AI 设置」后生效。', true);
 });
 $('btnAiConsentCancel').addEventListener('click', () => $('aiConsentDialog').close());
-$('aiProvider').addEventListener('change', () => {
-  // 换服务商时，模型名还是另一家的默认值就清掉
-  const m = $('aiModel').value.trim();
-  if (!m || Object.values(DEFAULT_MODEL).includes(m)) $('aiModel').value = DEFAULT_MODEL[$('aiProvider').value] || '';
-  updatePlaceholders();
-});
 $('btnShowAiKey').addEventListener('click', () => {
   const el = $('aiApiKey');
   el.type = el.type === 'password' ? 'text' : 'password';
@@ -173,16 +156,6 @@ $('btnAiTest').addEventListener('click', async () => {
     btn.disabled = false;
   }
 });
-$('btnAiLogClear').addEventListener('click', async () => {
-  if (!confirm('清空 AI 判断记录？')) return;
-  await patchAiState(() => ({ log: [] }));
-});
-
-const pad = (n) => String(n).padStart(2, '0');
-const fmt = (t) => {
-  const d = new Date(t);
-  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
 
 async function renderUsage() {
   const settings = saved || (await getSettings());
@@ -190,19 +163,6 @@ async function renderUsage() {
   const u = currentUsage(st.usage);
   const per = u.monthCount ? Math.round((u.monthInput + u.monthOutput) / u.monthCount) : 0;
   $('aiUsage').textContent = `本月调用 ${u.monthCount} 次（输入 ${u.monthInput.toLocaleString()} / 输出 ${u.monthOutput.toLocaleString()} tokens${per ? `，平均每次约 ${per.toLocaleString()}` : ''}）；今天 ${u.dayCount} / ${settings.aiDailyLimit} 次。`;
-  const body = $('aiLogBody');
-  body.replaceChildren();
-  for (const e of st.log.slice(0, 50)) {
-    const tr = document.createElement('tr');
-    const cells = [fmt(e.at), `${e.name || ''} …${e.phone || ''}`, e.summary || '', e.scriptId ? `${e.scriptId}「${e.scriptName || ''}」` : e.scriptName || '—', e.confidence == null ? '—' : Number(e.confidence).toFixed(2), `${e.result || ''}${e.reason ? `（${e.reason}）` : ''}${e.suggestedStage ? `；建议阶段：${e.suggestedStage}` : ''}`];
-    for (const c of cells) tr.append(Object.assign(document.createElement('td'), { textContent: c }));
-    body.append(tr);
-  }
-  if (!st.log.length) {
-    const tr = document.createElement('tr');
-    tr.append(Object.assign(document.createElement('td'), { colSpan: 6, textContent: '还没有记录', className: 'hint' }));
-    body.append(tr);
-  }
 }
 
 onKeyChanged(KEYS.AI_STATE, () => renderUsage().catch((err) => log.error(err)));

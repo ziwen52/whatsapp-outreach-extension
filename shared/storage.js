@@ -16,10 +16,10 @@ export const KEYS = Object.freeze({
   FEISHU_WIKI: 'feishu_wiki', // 知识库节点 token → 表格真实 token 的缓存
   BLACKLIST: 'blacklist', // 黑名单：号码 → { at, reason }，永不再联系
   FOLLOWUP_HISTORY: 'followup_history', // 每个号码收到过的话术（防止同一客户收到重复话术）
-  COOP_STATE: 'coop_state', // 人工接管、最近动作（可撤销）、插件刚发出的消息、合作阶段停留时间（background/coop.js）
+  COOP_STATE: 'coop_state', // 人工接管、最近动作（可撤销）、插件刚发出的消息（background/coop.js）
   SCRIPTS: 'script_library', // 话术库（shared/scripts.js），v0.10.0 起替代设置里的开场白、跟进话术和自动回复规则
   AI_KEY: 'ai_api_key', // AI 服务商的 API Key（只存在本机，和设置分开存，绝不写日志）
-  AI_STATE: 'ai_state', // AI 调用次数、等我确认的 AI 建议、AI 判断记录（shared/ai.js）
+  AI_STATE: 'ai_state', // AI 调用次数和 token 用量（shared/ai.js）
   // 发送日志在 events:YYYY-MM-DD、events_days、contacted_phones 键，由 shared/events.js 独占维护
 });
 
@@ -35,7 +35,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   greetingIndex: -1, // 侧边栏选定用第几条打招呼语（从 0 开始），-1 表示每次随机
   defaultName: '', // {客户名} 为空时使用的默认称呼
   sendMode: 'manual', // manual 人工确认 / batch 批次半自动 / auto 全自动
-  sendDriver: 'dom', // 发送驱动：dom（默认，页面元素）/ wajs（试验，WPPConnect/WA-JS）
+  sendDriver: 'wajs', // 发送驱动：wajs（默认，推荐，WPPConnect/WA-JS）/ dom（备用，页面元素）。v0.14.0 起默认 wa-js，已经存过设置的不改
   intervalMinSec: 45, // 每条间隔（秒），实际会再加 ±20% 随机抖动
   intervalMaxSec: 90,
   batchSize: 8, // 每批数量
@@ -43,7 +43,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   batchRestMaxMin: 20,
   dailyLimit: 40, // 每日上限
   sessionLimit: 20, // 单次会话上限（每次点「开始」算一次会话）
-  autoReplyEnabled: false, // 自动回复总开关（侧边栏），默认关闭
+  // 自动回复的发送队列（background/autoreply.js）v0.14.0 起暂时没有调用方，v0.15 的 AI 回复会复用下面这些上限和等待
+  autoReplyEnabled: false, // 自动回复总开关（v0.14.0 起界面上没有开关，留给 v0.15）
   autoReplyOnlyKnown: true, // 只对数据表里有记录的号码自动回复
   autoReplyHourlyLimit: 20, // 全局每小时自动回复次数上限
   autoReplyPerContactDaily: 3, // 每个达人每天最多自动回复次数
@@ -51,34 +52,20 @@ export const DEFAULT_SETTINGS = Object.freeze({
   autoReplyDelayMaxSec: 90,
   autoReplyImageGapMinSec: 3, // 文字发出后，每张图片之间的间隔（秒）
   autoReplyImageGapMaxSec: 8,
-  autoReplyNotifyNoMatch: true, // 没匹配到自动回复话术时弹桌面通知
   takeoverHours: 24, // 我手动发过消息后，暂停对这个达人自动回复的小时数
   takeoverForever: false, // 改成永久暂停（直到在数据表里手动恢复）
   // AI 助手（v0.12.0，shared/ai.js、background/ai.js）。API Key 不在设置里，存在 ai_api_key 键
   aiEnabled: false, // 总开关；第一次开启要同意「达人消息会发给 AI 服务商」
   aiConsentAt: 0, // 同意的时间
-  aiProvider: 'anthropic', // anthropic / openai（任意 OpenAI 兼容接口）
-  aiEndpoint: '', // 接口地址，空 = 服务商默认地址
-  aiModel: 'claude-opus-5-5', // 模型名称
+  aiEndpoint: '', // OpenAI 兼容接口地址（必填，例如 https://api.example.com/v1）
+  aiModel: '', // 模型名称（必填）
   aiDailyLimit: 200, // 每天最多调用次数
-  aiTimeoutSec: 30, // 意图识别超时（秒），超时按没匹配处理
-  aiIntentEnabled: true, // 关键词没命中时用 AI 识别达人意图
-  aiConfidence: 0.8, // 置信度达到这个值才自动发送
-  aiDraftEnabled: false, // AI 草稿：没有合适的话术时起草一条回复，只显示在侧边栏，绝不自动发送
+  aiTimeoutSec: 30, // 每次请求的超时（秒）
   autoAdvanceEnabled: true, // 按消息自动推进合作阶段（视频链接、TK 账号、收货）
   receivedKeywords: 'received, got it, got the, arrived, came today, delivered, 收到了, 到了, 收到货', // 「已收货」类关键词
-  // 合作阶段停留提醒：{ 阶段: { value, unit: minute|hour|day, max } }，停留超过这么久（期间对方没发消息）就发「停留提醒」话术，最多 max 次
-  coopNudges: { 已收货: { value: 5, unit: 'day', max: 2 } },
-  coopInterestedStage: '有意向',
-  coopShippedStage: '已寄样',
-  coopReceivedStage: '已收货',
-  coopVideoStage: '视频已发布',
-  coopDoneStage: '已完成',
   replyRules: [], // 旧版自动回复规则（v0.10.0 起迁移到话术库，只用于迁移）
   greetingId: '', // 侧边栏选定的打招呼语（话术 ID），空 = 每次随机
   brands: [], // 品牌配置（shared/scripts.js 的 normalizeBrand）
-  fallbackReplyEnabled: false, // 客户首次回复、没命中规则时的兜底话术
-  fallbackReplyText: '',
   // 自动跟进（多轮建联）
   followUpRounds: 3, // 总轮数（含第 1 轮初次打招呼），1~5；1 表示不跟进
   followUpWaits: [
@@ -90,35 +77,48 @@ export const DEFAULT_SETTINGS = Object.freeze({
   ],
   followUpTemplates: ['', '', '', ''], // 第 2~5 轮的话术组，每组多条用单独一行 --- 分隔
   followUpPaused: false, // 侧边栏「暂停所有跟进」
-  // 回复后跟进（v0.13.0）：达人回复过、我回了消息之后他又没动静，按这个节奏自动再发，0 = 关闭，最多 4 次
-  replyFollowUpRounds: 0,
-  replyFollowUpWaits: [
-    { value: 48, unit: 'hour' },
-    { value: 72, unit: 'hour' },
-    { value: 72, unit: 'hour' },
-    { value: 72, unit: 'hour' },
-  ],
-  replyFollowUpReuse: true, // 没有「回复后第 N 次跟进」话术时，用「第 N+1 轮跟进」的话术（和没回复的跟进一样）
-  customPurposes: [], // 话术管理里自定义的用途名称（话术 purpose 为 custom:名称，只供手动使用）
   followUpPriority: 'followup', // 跟进和新建联谁优先：followup / new
   refusalKeywords: 'stop, unsubscribe, no thanks, not interested, 不需要, 别发了', // 拒绝类关键词
   exportIncludeLastMessage: false, // 导出 CSV 时是否包含「最后客户消息」
   eventRetentionDays: 180, // 发送日志保留天数
-  // 意向和阶段的选项（设置页可自定义）：意向从高到低排列，「未判断」固定在最后，不用写
-  intentOptions: ['高', '中', '低'],
-  stageOptions: ['已回复', '已报价', '已寄样', '已成交', '已流失'],
-  stopStages: ['已成交', '已流失'], // 改成这些阶段时停止自动跟进
-  highIntent: '高', // 报表「新增高意向」统计的意向值（空 = 不统计）
-  dealStage: '已成交', // 报表「新增成交」统计的阶段值（空 = 不统计）
-  // 达人合作阶段（设置页可自定义，见 datasource/schema.js 的 coopOptions）
-  coopStages: ['已建联', '有意向', '已确认', '待寄样', '已寄样', '已收货', '视频已发布', '已完成'],
-  coopEndStages: ['不感兴趣', '不符合要求'],
-  coopStopStages: ['已完成', '不感兴趣', '不符合要求'], // 改成这些时停止自动跟进
-  coopRefusedStage: '不感兴趣', // 改成它等同已拒绝（状态「已拒绝」+ 黑名单），空 = 没有
-  coopFirstStage: '已建联', // 第一次发出开场白后自动填的阶段，空 = 不自动填
   windowStart: '09:00', // 允许发送的时间段
   windowEnd: '20:00',
 });
+
+/**
+ * v0.14.0 删掉的设置：升级时从 storage 里清掉（background/migrate.js），避免残留。
+ * 合作阶段、意向、阶段的选项改成固定的（datasource/schema.js），关键词自动回复、兜底话术、AI 意图识别、
+ * 回复后跟进、停留提醒、自定义用途都删除了。
+ */
+export const REMOVED_SETTINGS = Object.freeze([
+  'fallbackReplyEnabled',
+  'fallbackReplyText',
+  'replyFollowUpRounds',
+  'replyFollowUpWaits',
+  'replyFollowUpReuse',
+  'coopNudges',
+  'customPurposes',
+  'intentOptions',
+  'stageOptions',
+  'stopStages',
+  'highIntent',
+  'dealStage',
+  'coopStages',
+  'coopEndStages',
+  'coopStopStages',
+  'coopRefusedStage',
+  'coopFirstStage',
+  'coopInterestedStage',
+  'coopShippedStage',
+  'coopReceivedStage',
+  'coopVideoStage',
+  'coopDoneStage',
+  'autoReplyNotifyNoMatch',
+  'aiProvider',
+  'aiIntentEnabled',
+  'aiConfidence',
+  'aiDraftEnabled',
+]);
 
 const LOCK_NAME = 'wa-outreach:storage-write';
 

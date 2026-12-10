@@ -1,4 +1,4 @@
-// wa-js 驱动（试验性）：通过注入页面的 WPPConnect/WA-JS（全局对象 WPP）直接调用 WhatsApp Web 内部函数，
+// wa-js 驱动（推荐，v0.14.0 起默认）：通过注入页面的 WPPConnect/WA-JS（全局对象 WPP）直接调用 WhatsApp Web 内部函数，
 // 不刷新页面、不依赖页面元素定位。
 //
 // 本文件运行在内容脚本（隔离环境）里；WPP 运行在页面自己的环境（MAIN world）里，由后台注入

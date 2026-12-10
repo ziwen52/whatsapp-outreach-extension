@@ -9,7 +9,6 @@ export const COLUMNS = Object.freeze([
   '国家',
   '话术模板',
   '状态',
-  '意向', // 高 / 中 / 低 / 未判断（空也算未判断）
   '阶段', // 已回复 / 已报价 / 已寄样 / 已成交 / 已流失，可为空
   '发送时间',
   '已发内容',
@@ -29,7 +28,7 @@ export const COLUMNS = Object.freeze([
   '物流单号',
   '视频链接',
   '视频审核结果',
-  '人工跟进', // 「人工跟进中（至 …）」：我手动发过消息，暂停对他的自动回复；清空即恢复
+  '人工跟进', // 「人工跟进中（至 …）」：我手动发过消息，这段时间他再发消息不通知；清空即结束
   '备注',
 ]);
 
@@ -64,93 +63,45 @@ export const COOP_REFUSED = '不感兴趣';
 /** 视频审核结果的常用选项（也可以写别的）。 */
 export const VIDEO_REVIEW_OPTIONS = Object.freeze(['通过', '需修改', '不通过']);
 
-/** 客户意向（「意向」列）。空也算「未判断」。 */
-export const INTENT_UNKNOWN = '未判断';
-export const INTENT_LIST = Object.freeze(['高', '中', '低', INTENT_UNKNOWN]);
-
-/** 跟进阶段（「阶段」列），可为空。 */
+/** 跟进阶段（「阶段」列），可为空。固定选项（v0.14.0 起不能自定义）。 */
 export const STAGE_LIST = Object.freeze(['已回复', '已报价', '已寄样', '已成交', '已流失']);
 
 /** 这些阶段的客户自动停止跟进。 */
 export const STOP_STAGES = Object.freeze(['已成交', '已流失']);
-
-/** 意向：空 → 未判断；其他原样（去掉首尾空白）。 */
-export function normalizeIntent(value) {
-  return String(value ?? '').trim() || INTENT_UNKNOWN;
-}
+/** 报表「新增成交数」统计的阶段。 */
+export const DEAL_STAGE = '已成交';
 
 export function normalizeStage(value) {
   return String(value ?? '').trim();
 }
 
 /**
- * 意向和阶段的选项可以在设置里自定义（intentOptions / stageOptions / stopStages / highIntent / dealStage），
- * 没设置时用上面的默认值。返回：
- * - intents：意向选项（从高到低，排序用），最后固定加「未判断」；
- * - stages：阶段选项（按推进顺序）；
- * - stopStages：改成这些阶段时停止跟进；
- * - highIntent / dealStage：报表里「新增高意向」「新增成交」统计哪个值（空 = 不统计）。
- * 改了选项不会改动表格里已有的值；不在选项里的值照样显示和保留。
- */
-export function tagOptions(settings) {
-  const clean = (list, fallback) =>
-    Array.isArray(list) ? [...new Set(list.map((s) => String(s ?? '').trim()).filter(Boolean))] : [...fallback];
-  const intents = clean(settings?.intentOptions, INTENT_LIST).filter((v) => v !== INTENT_UNKNOWN);
-  const stages = clean(settings?.stageOptions, STAGE_LIST);
-  const stopStages = clean(settings?.stopStages, STOP_STAGES);
-  const pick = (value, fallback) => (value === undefined ? fallback : String(value ?? '').trim());
-  return {
-    intents: [...intents, INTENT_UNKNOWN],
-    stages,
-    stopStages,
-    highIntent: pick(settings?.highIntent, '高'),
-    dealStage: pick(settings?.dealStage, '已成交'),
-  };
-}
-
-/**
- * 合作阶段可以在设置里自定义（coopStages / coopEndStages / coopStopStages / coopRefusedStage / coopFirstStage），
- * 没设置时用上面的默认值。返回：
+ * 合作阶段（固定一套，v0.14.0 起不能自定义）：
  * - stages：推进中的阶段（按顺序），endStages：结束状态，all：两者合起来（下拉框、话术的「适用阶段」用）；
- * - stop：改成这些时停止自动跟进；refused：改成它等同已拒绝（状态「已拒绝」+ 黑名单），空 = 没有；
- * - first：第一次发出开场白后自动填的阶段，空 = 不自动填。
- * 改了阶段名不会改动表格里已有的值；不在选项里的值照样显示和保留。
+ * - stop：改成这些时停止自动跟进；refused：改成它等同已拒绝（状态「已拒绝」+ 黑名单）；
+ * - first：第一次发出开场白后自动填的阶段；
+ * - interested / shipped / received / video / done：自动推进用到的阶段。
+ * 表格里已有的、不在选项里的值照样显示和保留。
  */
-export function coopOptions(settings) {
-  const clean = (list, fallback) =>
-    Array.isArray(list) ? [...new Set(list.map((s) => String(s ?? '').trim()).filter(Boolean))] : [...fallback];
-  const stages = clean(settings?.coopStages, COOP_STAGES);
-  const endStages = clean(settings?.coopEndStages, COOP_END_STAGES).filter((s) => !stages.includes(s));
-  const all = [...stages, ...endStages];
-  const pick = (value, fallback) => (value === undefined ? fallback : String(value ?? '').trim());
-  const refused = pick(settings?.coopRefusedStage, COOP_REFUSED);
-  const first = pick(settings?.coopFirstStage, COOP_STAGES[0]);
-  const role = (key, fallback) => {
-    const v = pick(settings?.[key], fallback);
-    return all.includes(v) ? v : '';
-  };
-  return {
-    stages,
-    endStages,
-    all,
-    stop: clean(settings?.coopStopStages, COOP_STOP).filter((s) => all.includes(s)),
-    refused: all.includes(refused) ? refused : '',
-    first: all.includes(first) ? first : '',
-    // 自动推进用到的几个阶段（空 = 不做这项自动推进）
-    interested: role('coopInterestedStage', '有意向'), // 发来 TikTok 主页 / @用户名 → 写 TK 账号，从 first 推进到这里
-    shipped: role('coopShippedStage', '已寄样'), // 处在这个阶段时收到「收货」关键词 → received
-    received: role('coopReceivedStage', '已收货'),
-    video: role('coopVideoStage', '视频已发布'), // 发来 TikTok 视频链接 → 写视频链接，推进到这里，等我审核
-    done: role('coopDoneStage', '已完成'), // 视频审核通过 → 推进到这里
-  };
-}
+export const COOP = Object.freeze({
+  stages: COOP_STAGES,
+  endStages: COOP_END_STAGES,
+  all: Object.freeze([...COOP_STAGES, ...COOP_END_STAGES]),
+  stop: COOP_STOP,
+  refused: COOP_REFUSED,
+  first: COOP_STAGES[0],
+  interested: '有意向', // 发来 TikTok 主页 / @用户名 → 写 TK 账号，从 first 推进到这里
+  shipped: '已寄样', // 处在这个阶段时收到「收货」关键词 → received
+  received: '已收货',
+  video: '视频已发布', // 发来 TikTok 视频链接 → 写视频链接，推进到这里，等我审核
+  done: '已完成', // 视频审核通过 → 推进到这里
+});
 
-/** 阶段是「停止跟进」的阶段（默认已成交 / 已流失），或合作阶段是停止跟进的阶段：不再跟进。settings 省略时用默认值。 */
-export function isFollowUpStopped(record, settings) {
-  const coop = coopOptions(settings);
+/** 阶段是停止跟进的阶段（已成交 / 已流失），或合作阶段是停止跟进的阶段（已完成 / 不感兴趣 / 不符合要求）：不再跟进。 */
+export function isFollowUpStopped(record) {
   const c = String(record?.合作阶段 ?? '').trim();
-  if (c && (coop.stop.includes(c) || c === coop.refused)) return true; // 默认：已完成 / 不感兴趣 / 不符合要求
-  return tagOptions(settings).stopStages.includes(normalizeStage(record?.阶段));
+  if (c && (COOP.stop.includes(c) || c === COOP.refused)) return true;
+  return STOP_STAGES.includes(normalizeStage(record?.阶段));
 }
 
 /** 内置状态（下拉框里的选项）。 */

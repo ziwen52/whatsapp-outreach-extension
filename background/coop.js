@@ -2,18 +2,18 @@
 // 状态在 shared/coop-state.js（coop_state 键）；数据表只通过 datasource/index.js 读写。
 //
 // 自动推进只做有把握的情况，其余由人工修改：
-//   1. 消息里有 TikTok 视频链接 → 写「视频链接」，阶段改为「视频已发布」（coopOptions.video），通知我审核；
+//   1. 消息里有 TikTok 视频链接 → 写「视频链接」，阶段改为「视频已发布」（COOP.video），通知我审核；
 //   2. 消息里有 TikTok 主页链接或 @用户名，且当前阶段是「已建联」（first）→ 写「TK 账号」，阶段改为「有意向」（interested）；
 //   3. 消息命中「收货」关键词，且当前阶段是「已寄样」（shipped）→ 阶段改为「已收货」（received）。
 // 每次自动推进都记进「最近动作」和日志，侧边栏可以一键撤销。
 //
 // 人工接管：插件之外、我自己在对话里发出的消息（插件发的会先记在 pluginSends 里，回报时对得上就不算）
-//   → 暂停对这个达人的自动回复 takeoverHours 小时（或永久），数据表「人工跟进」列写「人工跟进中（至 …）」；
-//   清空这一列、或在侧边栏 / 数据表点「恢复」即恢复。
+//   → 人工跟进 takeoverHours 小时（或永久）：这段时间他再发消息不通知我（以后的自动回复也不回），数据表「人工跟进」列写「人工跟进中（至 …）」；
+//   清空这一列、或在侧边栏 / 数据表点「结束」即结束。
 import * as ds from '../datasource/index.js';
-import { coopOptions } from '../datasource/index.js';
+import { COOP } from '../datasource/index.js';
 import { getSettings } from '../shared/storage.js';
-import { getCoopState, patchCoopState, addAction, consumePluginEcho, takeoverText, noteOutgoing } from '../shared/coop-state.js';
+import { getCoopState, patchCoopState, addAction, consumePluginEcho, takeoverText } from '../shared/coop-state.js';
 import { findTikTokVideo, findTikTokProfile, findKeyword } from '../shared/coop-detect.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -70,7 +70,7 @@ const who = (r) => r?.客户名 || r?.手机号 || '';
  */
 export async function autoAdvance(record, text, settings) {
   if (!record || !settings.autoAdvanceEnabled) return record;
-  const co = coopOptions(settings);
+  const co = COOP;
   const stage = String(record.合作阶段 ?? '').trim();
   let fields = null;
   let label = '';
@@ -137,8 +137,7 @@ export async function undoAction(id) {
 
 /** 视频审核：pass → 视频审核结果「通过」、阶段改为「已完成」；否则「需修改」。 */
 export async function reviewVideo({ phone, pass }) {
-  const settings = await getSettings();
-  const co = coopOptions(settings);
+  const co = COOP;
   const record = await recordByPhone(phone);
   if (!record) throw new Error('数据表里找不到这位达人');
   const fields = pass ? { 视频审核结果: '通过', ...(co.done ? { 合作阶段: co.done } : {}) } : { 视频审核结果: '需修改' };
@@ -162,7 +161,7 @@ export async function takeoverStatus(phone, record) {
   const cleared = t.column && record && !String(record.人工跟进 ?? '').trim();
   const expired = t.until && t.until <= Date.now();
   if (cleared || expired) {
-    await resumeTakeover(phone, { reason: cleared ? '数据表里清空了「人工跟进」' : '暂停时间到了' });
+    await resumeTakeover(phone, { reason: cleared ? '数据表里清空了「人工跟进」' : '时间到了' });
     return { active: false };
   }
   return { active: true, until: t.until };
@@ -181,12 +180,12 @@ export async function startTakeover(phone, record, settings) {
     }
   }
   await patchCoopState((s) => ({ takeover: { ...s.takeover, [phone]: { since: Date.now(), until, column } } }));
-  await addAction({ kind: 'takeover', phone, name: who(record) || phone, label: settings.takeoverForever ? '我手动回复了，暂停自动回复（永久）' : `我手动回复了，暂停自动回复 ${settings.takeoverHours} 小时` });
-  log.step('人工接管，暂停自动回复', { phone, result: until ? takeoverText(until) : '永久' });
+  await addAction({ kind: 'takeover', phone, name: who(record) || phone, label: settings.takeoverForever ? '我手动回复了，人工跟进（永久）' : `我手动回复了，人工跟进 ${settings.takeoverHours} 小时` });
+  log.step('人工接管', { phone, result: until ? takeoverText(until) : '永久' });
 }
 
-/** 恢复自动回复（侧边栏 / 数据表点「恢复」，或到期、或清空了列）。 */
-export async function resumeTakeover(phone, { reason = '手动恢复' } = {}) {
+/** 结束人工跟进（侧边栏 / 数据表点「结束」，或到期、或清空了列）。 */
+export async function resumeTakeover(phone, { reason = '手动结束' } = {}) {
   const had = await patchCoopState((s) => {
     if (!s.takeover[phone]) return { result: false };
     const takeover = { ...s.takeover };
@@ -198,8 +197,8 @@ export async function resumeTakeover(phone, { reason = '手动恢复' } = {}) {
     await ds.updateRecord(record.id, { 人工跟进: '' }).catch((err) => log.warn('清空「人工跟进」失败', err.message));
   }
   if (had || record?.人工跟进) {
-    await addAction({ kind: 'takeover', phone, name: who(record) || phone, label: `恢复自动回复（${reason}）` });
-    log.step('恢复自动回复', { phone, result: reason });
+    await addAction({ kind: 'takeover', phone, name: who(record) || phone, label: `结束人工跟进（${reason}）` });
+    log.step('结束人工跟进', { phone, result: reason });
   }
   return {};
 }
@@ -211,7 +210,6 @@ export async function resumeTakeover(phone, { reason = '手动恢复' } = {}) {
 export async function onOutgoing(msg) {
   const phone = String(msg.phone || '');
   if (!phone) return { takeover: false };
-  await noteOutgoing(phone, Number(msg.at) > 0 ? Math.min(Number(msg.at), Date.now()) : Date.now()); // 插件发的和我手动发的都算（回复后跟进从这里算起）
   if (await consumePluginEcho(phone, msg.text, msg.type)) return { takeover: false };
   const settings = await getSettings();
   const record = await recordByPhone(phone);

@@ -16,9 +16,6 @@
     <label>状态
       <select id="filterStatus"></select>
     </label>
-    <label>意向
-      <select id="filterIntent"></select>
-    </label>
     <label>阶段
       <select id="filterStage"></select>
     </label>
@@ -28,8 +25,6 @@
     <label>排序
       <select id="sortBy">
         <option value="">默认顺序</option>
-        <option value="intent">意向：从高到低</option>
-        <option value="intent-desc">意向：从低到高</option>
         <option value="stage">阶段：按推进顺序</option>
         <option value="stage-desc">阶段：倒序</option>
       </select>
@@ -43,7 +38,6 @@
     <label class="muted" title="「最后客户消息」是客户发来的内容，默认不导出"><input id="exportLastMessage" type="checkbox"> 含最后客户消息</label>
     <span class="sep"></span>
     <span id="selectedInfo" class="muted"></span>
-    <select id="bulkIntent" disabled title="把选中的记录改成这个意向"></select>
     <select id="bulkStage" disabled title="把选中的记录改成这个阶段"></select>
     <select id="bulkCoop" disabled title="把选中的达人改成这个合作阶段"></select>
     <button id="btnResetPending" type="button" disabled>选中改回未建联</button>

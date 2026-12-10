@@ -2,68 +2,41 @@
 //
 // 话术库存在 chrome.storage.local 的 script_library 键：{ version: 1, seq, items: [话术] }
 // 话术：{
-//   id（T1、T2……，只增不减，删除后不复用；从自动回复规则迁移来的保留原来的 r_ 开头 ID）,
-//   name 名称, purpose 用途（opener 开场白 / followup 跟进 / replyfollow 回复后跟进 / autoreply 自动回复 / reminder 阶段提醒（手动发）/
-//   nudge 停留提醒（自动发）/ custom:名称 自定义用途（设置 customPurposes，和阶段提醒一样只供手动使用，插件不会自动发）），
-//   round 第几轮（跟进 2~5；回复后跟进 1~4）, stages 适用的合作阶段（空 = 全部）, brands 适用品牌（空 = 全部）,
-//   keywords 关键词（自动回复匹配用，逗号分隔）, intent 意图描述（给 AI 用，可空）, lang 语言,
+//   id（T1、T2……，只增不减，删除后不复用；从旧版自动回复规则迁移来的保留原来的 r_ 开头 ID）,
+//   name 名称, purpose 用途（opener 开场白 / followup 跟进 / reference 参考素材：插件不会发送，留给以后 AI 生成回复时参考）,
+//   round 第几轮（跟进 2~5）, stages 适用的合作阶段（空 = 全部）, brands 适用品牌（空 = 全部）, lang 语言,
 //   text 文字（支持变量）, note 备注, images 图片 id（0~5 张，图片在 IndexedDB）, enabled 启用
 // }
+// v0.14.0 删除了自动回复、阶段提醒、停留提醒、回复后跟进和自定义用途：这些话术读取时一律变成「参考素材」（保留编号和图片），
+// 关键词、意图描述字段去掉。
 // 品牌在设置 brands：[{ id, name, account, tags, videoReq, images（0~3 张）, link }]。
 // 话术里的 {品牌名} {品牌账号} {品牌标签} {视频要求} {品牌链接} {合作标注} 按这位达人的「合作品牌」替换；
 // 用到了品牌变量却找不到品牌配置时不发送（返回 error），避免发出缺字的消息。
 //
-// 图片：自动回复会在文字之后发图片（wa-js 驱动）；开场白、跟进、停留提醒、回复后跟进只发文字。
+// 图片：开场白、跟进目前只发文字；图片留给以后的 AI 回复使用。
 import { KEYS, get, update } from './storage.js';
 import { renderTemplate, templateLibrary, enabledItems, splitTemplates } from './template.js';
-import { coopOptions } from '../datasource/schema.js';
+import { COOP } from '../datasource/schema.js';
 
-export const PURPOSE = Object.freeze({ OPENER: 'opener', FOLLOWUP: 'followup', REPLY_FOLLOW: 'replyfollow', AUTOREPLY: 'autoreply', REMINDER: 'reminder', NUDGE: 'nudge' });
-// 阶段提醒：我手动发的；停留提醒：达人在某个阶段停留太久时插件自动发（设置 coopNudges）；
-// 回复后跟进：达人回复过、我回了之后他又没动静时插件自动发（设置 replyFollowUpRounds）
-export const PURPOSE_LABEL = Object.freeze({ opener: '开场白', followup: '跟进', replyfollow: '回复后跟进', autoreply: '自动回复', reminder: '阶段提醒', nudge: '停留提醒' });
-export const MAX_REPLY_FOLLOW_ROUNDS = 4;
-// 自定义用途：custom:名称（插件不会自动发送，和阶段提醒一样供手动使用、分类管理）
-export const CUSTOM_PREFIX = 'custom:';
-export const isCustomPurpose = (p) => typeof p === 'string' && p.startsWith(CUSTOM_PREFIX) && p.length > CUSTOM_PREFIX.length;
-export const customPurposeKey = (name) => `${CUSTOM_PREFIX}${String(name ?? '').trim()}`;
+export const PURPOSE = Object.freeze({ OPENER: 'opener', FOLLOWUP: 'followup', REFERENCE: 'reference' });
+export const PURPOSE_LABEL = Object.freeze({ opener: '开场白', followup: '跟进', reference: '参考素材' });
 
-/** 设置里的自定义用途名称（去重、去空、最长 20 字）。 */
-export function customPurposeNames(settings) {
-  return [...new Set((settings?.customPurposes || []).map((x) => String(x ?? '').trim().slice(0, 20)).filter(Boolean))].filter((x) => !Object.values(PURPOSE_LABEL).includes(x));
-}
-
-/** 用途在下拉框里的值：followup:2、replyfollow:1、custom:名称、其余就是 purpose。 */
-export const purposeKey = (s) => (s.purpose === PURPOSE.FOLLOWUP ? `followup:${s.round || 2}` : s.purpose === PURPOSE.REPLY_FOLLOW ? `replyfollow:${s.round || 1}` : s.purpose);
+/** 用途在下拉框里的值：followup:2 等，其余就是 purpose。 */
+export const purposeKey = (s) => (s.purpose === PURPOSE.FOLLOWUP ? `followup:${s.round || 2}` : s.purpose);
 export function fromPurposeKey(key) {
-  const k = String(key ?? '');
-  if (isCustomPurpose(k)) return { purpose: k, round: undefined };
-  const [purpose, round] = k.split(':');
+  const [purpose, round] = String(key ?? '').split(':');
   if (purpose === PURPOSE.FOLLOWUP) return { purpose, round: Number(round) || 2 };
-  if (purpose === PURPOSE.REPLY_FOLLOW) return { purpose, round: Number(round) || 1 };
-  return { purpose, round: undefined };
+  return { purpose: Object.values(PURPOSE).includes(purpose) ? purpose : PURPOSE.REFERENCE, round: undefined };
 }
 
-/**
- * 用途的所有选项 [[值, 显示名]]：内置用途 + 设置里的自定义用途 + 话术库里出现过的自定义用途（例如从别人的 .zip 导入的）。
- */
-export function purposeOptions(settings, items = []) {
-  const builtIn = [
-    ['opener', '开场白'],
-    ...[2, 3, 4, 5].map((n) => [`followup:${n}`, `第 ${n} 轮跟进`]),
-    ...[1, 2, 3, 4].map((n) => [`replyfollow:${n}`, `回复后第 ${n} 次跟进`]),
-    ['autoreply', '自动回复'],
-    ['reminder', '阶段提醒'],
-    ['nudge', '停留提醒'],
-  ];
-  const names = [...customPurposeNames(settings)];
-  for (const it of items) if (isCustomPurpose(it?.purpose)) names.push(it.purpose.slice(CUSTOM_PREFIX.length));
-  return [...builtIn, ...[...new Set(names)].map((n) => [customPurposeKey(n), n])];
+/** 用途的所有选项 [[值, 显示名]]。 */
+export function purposeOptions() {
+  return [['opener', '开场白'], ...[2, 3, 4, 5].map((n) => [`followup:${n}`, `第 ${n} 轮跟进`]), ['reference', '参考素材']];
 }
 export const MAX_SCRIPT_IMAGES = 5;
 export const MAX_BRAND_IMAGES = 3;
-/** 话术「适用阶段」可选的合作阶段（设置里可以自定义）。 */
-export const coopStageList = (settings) => coopOptions(settings).all;
+/** 话术「适用阶段」可选的合作阶段。 */
+export const coopStageList = () => COOP.all;
 export const BRAND_VARS = Object.freeze(['品牌名', '品牌账号', '品牌标签', '视频要求', '品牌链接', '合作标注']);
 /** 合作标注的默认值：达人发合作视频时需要标明是合作（例如 TikTok 的「品牌合作内容」开关 + #ad）。 */
 export const DEFAULT_DISCLOSURE = '#ad #gifted';
@@ -72,23 +45,15 @@ export const DEFAULT_DISCLOSURE = '#ad #gifted';
 export function purposeName(script) {
   const p = script?.purpose;
   if (p === PURPOSE.FOLLOWUP) return `第 ${script.round || 2} 轮跟进`;
-  if (p === PURPOSE.REPLY_FOLLOW) return `回复后第 ${script.round || 1} 次跟进`;
-  if (isCustomPurpose(p)) return p.slice(CUSTOM_PREFIX.length);
   return PURPOSE_LABEL[p] || '未设置';
 }
 
 const list = (v) => (Array.isArray(v) ? v : String(v ?? '').split(/[,，、]/)).map((s) => String(s).trim()).filter(Boolean);
 
-/** 整理一条话术（补默认值、去掉多余字段）。 */
+/** 整理一条话术（补默认值、去掉多余字段）。旧版删掉的用途（自动回复、阶段提醒等）一律变成参考素材。 */
 export function normalizeScript(s) {
-  const custom = isCustomPurpose(s?.purpose) ? customPurposeKey(s.purpose.slice(CUSTOM_PREFIX.length).slice(0, 20)) : '';
-  const purpose = custom && custom !== CUSTOM_PREFIX ? custom : Object.values(PURPOSE).includes(s?.purpose) ? s.purpose : PURPOSE.REMINDER;
-  const round =
-    purpose === PURPOSE.FOLLOWUP
-      ? Math.min(5, Math.max(2, Number(s?.round) || 2))
-      : purpose === PURPOSE.REPLY_FOLLOW
-        ? Math.min(MAX_REPLY_FOLLOW_ROUNDS, Math.max(1, Number(s?.round) || 1))
-        : undefined;
+  const purpose = Object.values(PURPOSE).includes(s?.purpose) ? s.purpose : PURPOSE.REFERENCE;
+  const round = purpose === PURPOSE.FOLLOWUP ? Math.min(5, Math.max(2, Number(s?.round) || 2)) : undefined;
   return {
     id: String(s?.id || ''),
     name: String(s?.name ?? '').trim(),
@@ -96,8 +61,6 @@ export function normalizeScript(s) {
     ...(round ? { round } : {}),
     stages: [...new Set(list(s?.stages))],
     brands: [...new Set(list(s?.brands))],
-    keywords: String(s?.keywords ?? '').trim(),
-    intent: String(s?.intent ?? '').trim(),
     lang: String(s?.lang ?? '').trim(),
     text: String(s?.text ?? '').trim(),
     note: String(s?.note ?? '').trim(),
@@ -121,8 +84,8 @@ function seqAfter(items, seq = 1) {
 
 /**
  * 旧版本的数据迁移成话术库（结果是确定的，迁移前后 ID 一致）：
- * 开场白 → 开场白；第 2~5 轮跟进话术 → 第 N 轮跟进；自动回复规则 → 自动回复（保留原 ID 和关键词）。
- * 停用的照样迁移（enabled: false）。兜底话术仍在设置里（fallbackReplyText）。
+ * 开场白 → 开场白；第 2~5 轮跟进话术 → 第 N 轮跟进；自动回复规则 → 参考素材（保留原 ID，关键词写进备注）。
+ * 停用的照样迁移（enabled: false）。
  */
 export function migrateFromSettings(settings = {}) {
   const old = templateLibrary(settings);
@@ -139,8 +102,8 @@ export function migrateFromSettings(settings = {}) {
       normalizeScript({
         id: rule.id,
         name: `自动回复：${String(rule.keywords || '').slice(0, 20)}`,
-        purpose: PURPOSE.AUTOREPLY,
-        keywords: rule.keywords,
+        purpose: PURPOSE.REFERENCE,
+        note: rule.keywords ? `原自动回复关键词：${rule.keywords}` : '',
         text: rule.reply,
         enabled: rule.enabled !== false,
       }),
@@ -250,7 +213,7 @@ export function appliesTo(script, record) {
 /** 启用的、适用于这条记录的某种用途的话术（跟进再按轮次）。 */
 export function scriptsFor(lib, purpose, record, { round } = {}) {
   return lib.items.filter(
-    (s) => s.enabled && s.text && s.purpose === purpose && (![PURPOSE.FOLLOWUP, PURPOSE.REPLY_FOLLOW].includes(purpose) || !round || s.round === round) && appliesTo(s, record),
+    (s) => s.enabled && s.text && s.purpose === purpose && (purpose !== PURPOSE.FOLLOWUP || !round || s.round === round) && appliesTo(s, record),
   );
 }
 
@@ -285,13 +248,6 @@ export function allOpenerTexts(record, settings, lib) {
   return scripts.map((s) => renderScript(s, record, settings).text).filter(Boolean);
 }
 
-/** 自动回复规则（给 shared/replies.js 的 decideReply 用）：适用于这条记录的、启用的自动回复话术。 */
-export function autoReplyRules(lib, record, settings) {
-  return scriptsFor(lib, PURPOSE.AUTOREPLY, record)
-    .map((s) => ({ id: s.id, keywords: s.keywords, reply: renderScript(s, record, settings).text || '', enabled: true }))
-    .filter((r) => r.reply);
-}
-
 /** 发出的文字是哪条话术（报表、统计用）；对不上返回空。 */
 export function findScriptId(lib, record, sentText, settings) {
   const same = (a, b) => String(a ?? '').replace(/\s+/g, ' ').trim() === String(b ?? '').replace(/\s+/g, ' ').trim();
@@ -323,7 +279,7 @@ export function runSelfTests() {
     replyRules: [{ id: 'r_abc', keywords: '价格, price', reply: '$10', enabled: true }],
   };
   const { library: lib, greetingId } = migrateFromSettings(old);
-  check('迁移：保留原 ID', lib.items.map((s) => `${s.id}:${purposeName(s)}:${s.enabled}`), ['T1:开场白:true', 'T2:开场白:false', 'T3:开场白:true', 'T4:第 2 轮跟进:true', 'T5:第 3 轮跟进:true', 'r_abc:自动回复:true']);
+  check('迁移：保留原 ID', lib.items.map((s) => `${s.id}:${purposeName(s)}:${s.enabled}`), ['T1:开场白:true', 'T2:开场白:false', 'T3:开场白:true', 'T4:第 2 轮跟进:true', 'T5:第 3 轮跟进:true', 'r_abc:参考素材:true']);
   check('迁移：序号和选定的打招呼语', [lib.seq, greetingId], [7, 'T3']);
   const settings = { greetingId: '', brands: [{ id: 'b1', name: 'THE FOX', account: '@thefoxhair', tags: '#thefoxhair #wiginstall', videoReq: '开箱 + 试戴', link: '' }] };
   const amy = { 客户名: 'Amy', 合作品牌: 'the fox', 合作阶段: '' };
@@ -338,17 +294,19 @@ export function runSelfTests() {
   check('选定的打招呼语', chooseOpener(amy, { ...settings, greetingId: 'T9' }, lib).text, 'fox');
   check('记录自带模板优先', chooseOpener({ ...amy, 话术模板: '专属 {客户名}' }, settings, lib), { text: '专属 Amy', id: '记录自带' });
   check('按文字找话术 ID', findScriptId(lib, amy, 'Yo THE FOX', settings), 'T3');
-  check('自动回复规则', autoReplyRules(lib, amy, settings), [{ id: 'r_abc', keywords: '价格, price', reply: '$10', enabled: true }]);
-  // 自定义用途、回复后跟进
-  const cu = normalizeScript({ id: 'C1', purpose: 'custom:催发视频', text: 'x', round: 3 });
-  const rf = normalizeScript({ id: 'R1', purpose: 'replyfollow', round: 9, text: 'y' });
-  check('自定义用途和回复后跟进', [cu.purpose, cu.round, purposeName(cu), rf.round, purposeName(rf), purposeKey(rf), normalizeScript({ purpose: 'custom:' }).purpose], ['custom:催发视频', undefined, '催发视频', 4, '回复后第 4 次跟进', 'replyfollow:4', 'reminder']);
-  check(
-    '用途选项（设置 + 话术库里的自定义用途，去重，不和内置重名）',
-    purposeOptions({ customPurposes: ['催发视频', ' ', '开场白', '催发视频'] }, [cu, normalizeScript({ purpose: 'custom:节日问候', text: 'z' })]).slice(-2),
-    [['custom:催发视频', '催发视频'], ['custom:节日问候', '节日问候']],
-  );
-  const total = 14;
+  // v0.14.0：删掉的用途变成参考素材，保留编号、图片、备注；去掉关键词和意图
+  const old14 = [
+    { id: 'T20', purpose: 'autoreply', keywords: 'price', intent: '问价', text: 'a', images: ['i1'], note: 'n' },
+    { id: 'T21', purpose: 'replyfollow', round: 2, text: 'b' },
+    { id: 'T22', purpose: 'custom:催发视频', text: 'c' },
+    { id: 'T23', purpose: 'nudge', text: 'd' },
+    { id: 'T24', purpose: 'reminder', text: 'e' },
+  ].map(normalizeScript);
+  check('删掉的用途 → 参考素材', old14.map((x) => `${x.id}:${purposeName(x)}:${x.round ?? ''}`), ['T20:参考素材:', 'T21:参考素材:', 'T22:参考素材:', 'T23:参考素材:', 'T24:参考素材:']);
+  check('保留图片和备注，去掉关键词和意图', [old14[0].images, old14[0].note, 'keywords' in old14[0], 'intent' in old14[0]], [['i1'], 'n', false, false]);
+  check('参考素材不会被选来发送', scriptsFor({ items: old14 }, 'reference', amy).length > 0 && scriptsFor({ items: old14 }, 'opener', amy).length === 0, true);
+  check('用途选项和下拉框的值', [purposeOptions().map((o) => o[0]), fromPurposeKey('followup:3'), fromPurposeKey('autoreply').purpose], [['opener', 'followup:2', 'followup:3', 'followup:4', 'followup:5', 'reference'], { purpose: 'followup', round: 3 }, 'reference']);
+  const total = 15;
   console.log(`scripts.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

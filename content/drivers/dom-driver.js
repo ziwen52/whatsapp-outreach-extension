@@ -1,4 +1,6 @@
-// DOM 驱动：通过页面元素操作 WhatsApp Web（/send 链接打开对话、点击发送按钮、读聊天记录）。
+// DOM 驱动（wa-js 失败时的备用）：通过页面元素操作 WhatsApp Web（/send 链接打开对话、点击发送按钮、读聊天记录）。
+// v0.14.0 起只保留发开场白和跟进需要的部分：不监听收到 / 发出的消息、不报告未读数、不发自动回复和图片
+// （回复识别、人工接管只有 wa-js 驱动能做）。
 // 元素定位只通过 ../selectors.js。本文件在内容脚本里通过动态 import 加载；顶层不能访问 DOM。
 //
 // 驱动接口见 common.js。DOM 方式打开对话需要整页跳转，所以发送分两步：
@@ -432,149 +434,6 @@ export async function sendText(phone, text, { signal, before } = {}) {
   }
 }
 
-/** 从消息行的 data-id（形如 false_8613800138000@c.us_3EB0…）取出对话 ID。 */
-export function chatIdOfMessage(el) {
-  const id = el.closest('[data-id]')?.getAttribute('data-id') || '';
-  const m = /^(?:true|false)_(.+?@(?:c\.us|lid|g\.us|broadcast|newsletter))_/.exec(id);
-  return m ? m[1] : '';
-}
-
-function phoneOfChat(chatId) {
-  return chatId.endsWith('@c.us') ? chatId.split('@')[0] : '';
-}
-
-/** 用 MutationObserver 监听页面变化，回调做了 300 毫秒防抖。返回取消监听的函数。 */
-function observePage(onChange) {
-  let timer = null;
-  const observer = new MutationObserver(() => {
-    clearTimeout(timer);
-    timer = setTimeout(onChange, 300);
-  });
-  const start = () => observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-  if (document.body) start();
-  else document.addEventListener('DOMContentLoaded', start, { once: true });
-  return () => {
-    clearTimeout(timer);
-    observer.disconnect();
-  };
-}
-
-/**
- * 收到新消息时回调。DOM 方式只能看到当前打开的对话（用 MutationObserver 监听）。
- * 号码从消息的 data-id 里取（@lid 对话取不到号码，phone 为空）。只回调对方发来的消息。
- */
-/**
- * 只把「新出现在对话最下面」的消息当作新消息：切换对话、往上翻加载出来的历史消息不算。
- * 返回 isFresh(el)：对话标题变了就把当前所有消息记为已见；只看最后几条消息。
- */
-function freshTracker(seen) {
-  let title = chatTitleText();
-  return (el) => {
-    const now = chatTitleText();
-    if (now !== title) {
-      // 换了对话：把这个对话里已经有的消息都记为已见
-      title = now;
-      for (const row of [...queryAll('incomingMessage'), ...queryAll('outgoingMessage')]) seen.add(messageKey(row));
-      return false;
-    }
-    const rows = queryAll('chatMessage');
-    const index = rows.findIndex((r) => r === el || r.contains(el) || el.contains(r));
-    return index < 0 || index >= rows.length - 5;
-  };
-}
-
-/** 发送图片：DOM 驱动不支持（需要切换到 wa-js 驱动）。 */
-export async function sendImage() {
-  throw new DriverError('图片需要切换到 wa-js 驱动', { possiblySent: false });
-}
-
-/**
- * 自己发出的新消息（当前打开的对话）：插件发的和手动发的都会报告，由后台区分（判断「人工接管」）。
- * callback({ id, phone, chatId, text, type, at })
- */
-export function onOutgoingMessage(callback) {
-  const seen = new Set(queryAll('outgoingMessage').map(messageKey));
-  const isFresh = freshTracker(seen);
-  return observePage(() => {
-    for (const el of queryAll('outgoingMessage')) {
-      const key = messageKey(el);
-      if (seen.has(key)) continue;
-      if (!isFresh(el)) {
-        seen.add(key);
-        continue;
-      }
-      seen.add(key);
-      const chatId = chatIdOfMessage(el);
-      if (chatId && !/@(c\.us|lid)$/.test(chatId)) continue;
-      const text = readRichText(query('messageText', el) || el).trim();
-      const phone = phoneOfChat(chatId) || currentChatPhone();
-      try {
-        callback({ id: typeof key === 'string' ? key : '', chatId: chatId || (phone ? `${phone}@c.us` : ''), phone, text, type: typeOf(el, text), at: Date.now() });
-      } catch (err) {
-        console.warn('[建联助手:DOM 驱动] 发出消息回调出错', err);
-      }
-    }
-  });
-}
-
-export function onIncomingMessage(callback) {
-  const seen = new Set(queryAll('incomingMessage').map(messageKey));
-  const isFresh = freshTracker(seen);
-  return observePage(() => {
-    for (const el of queryAll('incomingMessage')) {
-      const key = messageKey(el);
-      if (seen.has(key)) continue;
-      if (!isFresh(el)) {
-        seen.add(key);
-        continue;
-      }
-      seen.add(key);
-      const chatId = chatIdOfMessage(el);
-      if (chatId && !/@(c\.us|lid)$/.test(chatId)) continue; // 群聊等不处理
-      const text = readRichText(query('messageText', el) || el).trim();
-      const phone = phoneOfChat(chatId) || currentChatPhone();
-      try {
-        callback({ id: typeof key === 'string' ? key : '', chatId: chatId || (phone ? `${phone}@c.us` : ''), phone, text, at: Date.now() });
-      } catch (err) {
-        console.warn('[建联助手:DOM 驱动] 新消息回调出错', err);
-      }
-    }
-  });
-}
-
-/** 聊天列表里有未读标记的对话数量变化时回调（DOM 方式看不到其他对话的内容，只能提示）。 */
-export function onUnreadChange(callback) {
-  let last = -1;
-  return observePage(() => {
-    const n = queryAll('unreadBadge').length;
-    if (n === last) return;
-    last = n;
-    callback(n);
-  });
-}
-
-/** 当前打开的对话是不是这个号码（看对话里消息的 data-id）。 */
-export function isChatOpenFor(phone) {
-  if (!query('composeBox')) return false;
-  const rows = [...queryAll('outgoingMessage'), ...queryAll('incomingMessage')];
-  return rows.some((el) => phoneOfChat(chatIdOfMessage(el)) === phone) || currentChatPhone() === String(phone);
-}
-
-/**
- * 自动回复：只能回复当前打开的对话。把内容写进输入框，点击发送并确认。
- * 当前打开的不是这个客户时抛错（不会发出）。
- */
-export async function replyInOpenChat(phone, text, { signal } = {}) {
-  if (!isChatOpenFor(phone)) throw new DriverError('当前打开的不是该客户的对话（DOM 驱动只能回复当前对话）');
-  const box = query('composeBox');
-  if (normalizeText(readRichText(box))) throw new DriverError('输入框里已有未发送的内容，为避免误发没有自动回复');
-  const before = snapshotOutgoing();
-  insertText(box, text);
-  await sleep(300, signal);
-  if (!composeHasText(box, text)) throw new DriverError(REASON.FILL_FAILED);
-  return sendText(phone, text, { signal, before });
-}
-
 // ---------- 读取聊天记录 ----------
 
 /** 一条消息是自己发的（out）还是对方发的（in）。 */
@@ -682,16 +541,15 @@ export async function getRecentMessages(phone, limit = 20) {
 /**
  * since 之后对方有没有发来消息。DOM 读不准消息日期，所以优先按位置判断：
  * 找到我们上次发出的那条（lastSentTexts 之一），看它后面有没有对方的消息。
- * anyMine：我发的最后一条消息就算（回复后跟进用，那条可能是我手动发的）。
  * 找不到上次发出的消息、又有对方消息时无法判断 → 抛错（调用方推迟，不发送）。
  */
-export async function hasReplySince(phone, since, { lastSentTexts = [], anyMine = false } = {}) {
+export async function hasReplySince(phone, since, { lastSentTexts = [] } = {}) {
   assertChatOpenFor(phone);
   const messages = readChatMessages();
   if (!messages.length) throw new DriverError('没有读到任何消息（聊天记录可能还没加载），无法确认对方是否回复');
   let lastMine = -1;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].fromMe && (anyMine || matchesAnyText(messages[i].text, lastSentTexts))) {
+    if (messages[i].fromMe && matchesAnyText(messages[i].text, lastSentTexts)) {
       lastMine = i;
       break;
     }

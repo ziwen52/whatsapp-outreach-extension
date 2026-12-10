@@ -1,7 +1,7 @@
-// 侧边栏「当前对话」卡片：WhatsApp 里正在看的这位客户的意向和阶段，一键修改；不在数据表里时可一键添加。
+// 侧边栏「当前对话」卡片：WhatsApp 里正在看的这位客户的阶段和合作阶段，一键修改；不在数据表里时可一键添加。
 // 按号码匹配数据表；DOM 驱动认不出号码时（对话标题是联系人名字），按「客户名」唯一匹配。
 import * as ds from '../datasource/index.js';
-import { STATUS, INTENT_UNKNOWN, normalizeIntent, normalizeStage, tagOptions, coopOptions } from '../datasource/index.js';
+import { STATUS, normalizeStage, STAGE_LIST, STOP_STAGES, COOP } from '../datasource/index.js';
 import { getSettings } from '../shared/storage.js';
 import { getCoopState, takeoverText } from '../shared/coop-state.js';
 import { normalizePhone } from '../shared/phone.js';
@@ -15,8 +15,8 @@ const POLL_MS = 3000;
 let chat = { open: false, phone: '', name: '' };
 let record = null;
 let busy = false;
-let tagOpts = tagOptions(null);
-let coop = coopOptions(null); // 合作阶段（设置里可以自定义） // 意向 / 阶段的选项（设置里可以自定义），每次刷新时重新读
+const tagOpts = { stages: STAGE_LIST, stopStages: STOP_STAGES }; // 阶段的选项（固定）
+const coop = COOP; // 合作阶段（固定）
 // 数据表的读取结果缓存 30 秒（飞书表格每次读取都要请求接口）；数据变化或换了对话时重新读
 const RECORDS_TTL_MS = 30_000;
 let recordsCache = { at: 0, key: '', list: [] };
@@ -68,13 +68,12 @@ function render(match = {}) {
   }
   if (!chat.phone && !chat.name) {
     $('contactName').textContent = '—';
-    hint.textContent = '在 WhatsApp 里打开一个单聊对话后，这里显示客户的意向和阶段。';
+    hint.textContent = '在 WhatsApp 里打开一个单聊对话后，这里显示客户的阶段和合作阶段。';
     return;
   }
   $('contactName').textContent = record?.客户名 || chat.name || chat.phone;
   if (record) {
     tags.hidden = false;
-    fillSelect($('contactIntent'), tagOpts.intents, normalizeIntent(record.意向));
     fillSelect($('contactStage'), ['', ...tagOpts.stages], normalizeStage(record.阶段));
     fillSelect($('contactCoop'), ['', ...coop.all], normalizeStage(record.合作阶段));
     hint.textContent = `状态：${record.状态}${match.by === 'name' ? '（按名字匹配）' : ''}`;
@@ -94,9 +93,6 @@ async function refresh() {
   // 正在选下拉框时不刷新，免得选项被重置
   if (document.activeElement?.closest?.('#contactCard select')) return;
   try {
-    const settingsNow = await getSettings();
-    tagOpts = tagOptions(settingsNow);
-    coop = coopOptions(settingsNow);
     chat = await askCurrentChat();
     const match = await findRecord();
     record = match.record;
@@ -136,7 +132,7 @@ async function addContact() {
   try {
     // 状态记为「跳过」：已经在聊天的客户，不会再给他发开场白；他再发消息时会改为「主动联系·等待Amazon主页」
     const name = chat.name && !/^[+\d\s\-().]+$/.test(chat.name) ? chat.name : '';
-    await ds.addRecords([{ 手机号: n.phone, 客户名: name, 状态: STATUS.SKIPPED, 意向: INTENT_UNKNOWN, 备注: '从侧边栏「当前对话」添加' }]);
+    await ds.addRecords([{ 手机号: n.phone, 客户名: name, 状态: STATUS.SKIPPED, 备注: '从侧边栏「当前对话」添加' }]);
     log.step('从侧边栏添加客户', { phone: n.phone });
     recordsCache.at = 0;
   } catch (err) {
@@ -147,7 +143,6 @@ async function addContact() {
   await refresh();
 }
 
-$('contactIntent').addEventListener('change', (e) => save('意向', e.target.value).then(() => e.target.blur()));
 $('contactStage').addEventListener('change', (e) => save('阶段', e.target.value).then(() => e.target.blur()));
 $('contactCoop').addEventListener('change', (e) => {
   if (e.target.value === coop.refused && !confirm('改为「不感兴趣」等同已拒绝：状态改为「已拒绝」，号码加入黑名单，永不再联系。确定吗？')) {
@@ -157,14 +152,14 @@ $('contactCoop').addEventListener('change', (e) => {
   }
   save('合作阶段', e.target.value).then(() => e.target.blur());
 });
-/** 人工跟进中：显示暂停到什么时候，可以一键恢复自动回复。 */
+/** 人工跟进中：显示到什么时候，可以一键结束。 */
 async function renderTakeover() {
   const box = $('contactTakeover');
   const phone = record?.手机号 || '';
   const t = phone ? (await getCoopState()).takeover[phone] : null;
   const active = t && (!t.until || t.until > Date.now());
   box.hidden = !active;
-  if (active) $('contactTakeoverText').textContent = `${takeoverText(t.until)}，暂停自动回复`;
+  if (active) $('contactTakeoverText').textContent = takeoverText(t.until);
 }
 
 $('btnResumeContact').addEventListener('click', async () => {
@@ -173,7 +168,7 @@ $('btnResumeContact').addEventListener('click', async () => {
     const res = await withTimeout(chrome.runtime.sendMessage({ type: 'coop:resume', phone: record.手机号 }), 30_000, '后台没有响应');
     if (!res?.ok) throw new Error(res?.error || '后台没有响应');
     recordsCache.at = 0;
-    $('contactHint').textContent = '已恢复自动回复';
+    $('contactHint').textContent = '已结束人工跟进';
     await refresh();
   } catch (err) {
     $('contactHint').textContent = `恢复失败：${err.message}`;

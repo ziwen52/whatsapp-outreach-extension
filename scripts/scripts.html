@@ -17,48 +17,16 @@
   <section class="toolbar">
     <label>分组 <select id="groupBy"><option value="purpose">按用途</option><option value="stage">按阶段</option></select></label>
     <label>用途 <select id="filterPurpose"></select></label>
-    <button id="btnPurposes" type="button" class="small" title="新增、改名、删除自定义用途">管理用途</button>
     <label>阶段 <select id="filterStage"></select></label>
     <label>品牌 <select id="filterBrand"></select></label>
-    <input id="search" type="search" placeholder="搜索名称、文字、关键词" autocomplete="off">
-    <span class="sep"></span>
-    <label>统计 <select id="statsRange"><option value="all">全部</option><option value="30">最近 30 天</option></select></label>
-    <label>排序 <select id="sortBy"><option value="">原来的顺序</option><option value="rate">按回复率（高 → 低）</option></select></label>
-  </section>
-  <section class="toolbar secondary">
-    <button id="btnDocImport" type="button" title="支持 .docx、.md、.txt；飞书文档请先导出为 .docx">从文档导入</button>
-    <input id="fileDoc" type="file" accept=".docx,.md,.markdown,.txt" hidden>
-    <button id="btnTemplate" type="button">下载话术模板（.docx）</button>
-    <button id="btnSamples" type="button" title="免费寄样给 TikTok 达人拍开箱 / 试戴视频的示例话术，先进导入预览">导入示例话术</button>
-    <button id="btnAiPrompt" type="button" title="把这段提示词和你的话术一起发给 AI，让它整理成可以直接导入的格式">AI 整理提示词</button>
+    <input id="search" type="search" placeholder="搜索名称、文字、备注" autocomplete="off">
     <span class="sep"></span>
     <button id="btnExport" type="button">导出话术库（.zip）</button>
     <button id="btnZipImport" type="button">从 .zip 导入</button>
     <input id="fileZip" type="file" accept=".zip" hidden>
   </section>
 
-  <p class="notice">发送时按达人的「合作品牌」「合作阶段」筛选适用的话术，并替换 {客户名}、{品牌名}、{品牌账号}、{品牌标签}、{视频要求} 等变量。<strong>只有自动回复会发图片</strong>（文字之后按顺序发，需要 wa-js 驱动）；开场白、跟进、回复后跟进、停留提醒只发文字。</p>
-
-  <!-- 导入预览 -->
-  <section id="importPanel" class="panel" hidden>
-    <div class="panel-head">
-      <h2>导入预览</h2>
-      <span id="importSummary" class="muted"></span>
-    </div>
-    <ul id="importMessages" class="warn-list" hidden></ul>
-    <p id="aiImportBox" class="ai-box"><span id="aiImportHint">文档格式不规范、识别得不对？可以让 AI 按阶段、用途整理（正文原样摘录，不会改写）。</span> <button id="btnAiOrganize" type="button" class="small">用 AI 整理</button></p>
-    <p id="unknownStages" class="warn-box" hidden><span></span> <button id="btnAddStages" type="button" class="small">加到设置的合作阶段里</button></p>
-    <div class="import-mode">
-      <span>导入方式：</span>
-      <label><input type="radio" name="importMode" value="append" checked> 追加（全部新建）</label>
-      <label><input type="radio" name="importMode" value="overwrite"> 覆盖同名话术（名称相同的更新内容，编号和统计不变；其余新建）</label>
-    </div>
-    <div id="importList"></div>
-    <div class="actions">
-      <button id="btnImportConfirm" type="button" class="primary">确认导入</button>
-      <button id="btnImportCancel" type="button">取消</button>
-    </div>
-  </section>
+  <p class="notice">发送时按达人的「合作品牌」「合作阶段」筛选适用的话术，并替换 {客户名}、{品牌名}、{品牌账号}、{品牌标签}、{视频要求} 等变量。开场白和跟进只发文字。<strong>参考素材</strong>插件不会发送：收着以后给 AI 生成回复时参考，也可以点「复制文字」手动发。</p>
 
   <!-- 批量操作 -->
   <section id="bulkBar" class="bulk-bar">
@@ -95,12 +63,6 @@
         <legend>适用品牌 <span class="muted">（不选 = 全部品牌）</span></legend>
         <div id="fBrands" class="chips"></div>
       </fieldset>
-      <label>关键词 <span class="muted">（自动回复用：客户消息里包含任意一个就回复，逗号分隔）</span>
-        <input id="fKeywords" type="text" placeholder="price, 价格">
-      </label>
-      <label>意图描述 <span class="muted">（给 AI 用，可以不填）</span>
-        <input id="fIntent" type="text" placeholder="例如：达人问视频要怎么拍">
-      </label>
       <label>文字
         <textarea id="fText" rows="6" placeholder="Hi {客户名}! We are {品牌名} ({品牌账号})…"></textarea>
       </label>
@@ -122,37 +84,6 @@
     </form>
   </dialog>
 
-  <!-- AI 整理提示词 -->
-  <dialog id="aiDialog" class="ai-dialog">
-    <h2>用 AI 整理话术，再导入</h2>
-    <ol class="steps">
-      <li>点「复制提示词」，打开你常用的 AI（ChatGPT、Claude、豆包、Kimi 等）。</li>
-      <li>粘贴提示词，在最后「把你的话术粘贴在这里」的位置贴上你的话术原文（也可以直接上传 Word 文档）。</li>
-      <li>把 AI 输出的结果保存成 .md 或 .txt 文件（新建记事本 → 粘贴 → 另存为「话术.md」，编码选 UTF-8）。</li>
-      <li>回到这里点「从文档导入」选这个文件，在导入预览里检查、修改后确认导入。</li>
-    </ol>
-    <p class="hint">提示词里已经带上了你在设置里配置的合作阶段和品牌；改了阶段后请重新复制。AI 会按规则去掉重复的说法，并删除要求评价、返现、先买后退款之类的内容。</p>
-    <textarea id="aiPromptText" rows="14" readonly></textarea>
-    <div class="actions">
-      <button id="btnAiCopy" type="button" class="primary">复制提示词</button>
-      <button id="btnAiClose" type="button">关闭</button>
-    </div>
-  </dialog>
-
-  <!-- 自定义用途 -->
-  <dialog id="purposeDialog">
-    <h2>管理用途</h2>
-    <p class="muted">内置用途（开场白、跟进、回复后跟进、自动回复、阶段提醒、停留提醒）不能修改。自定义用途用来给话术分类，插件不会自动发送，和「阶段提醒」一样在话术卡片上点「复制文字」，粘贴到 WhatsApp 手动发。</p>
-    <div id="purposeList" class="purpose-list"></div>
-    <div class="purpose-add">
-      <input id="newPurpose" type="text" maxlength="20" placeholder="新用途名称，例如：催发视频、节日问候">
-      <button id="btnAddPurpose" type="button">添加</button>
-    </div>
-    <div class="actions">
-      <button id="btnPurposeClose" type="button" class="primary">完成</button>
-    </div>
-  </dialog>
-
   <!-- 从 zip 导入 -->
   <dialog id="zipDialog">
     <h2>从 .zip 导入话术库</h2>
@@ -167,7 +98,6 @@
 
   <div id="toast" class="toast" hidden></div>
 
-  <script src="../vendor/mammoth.browser.min.js"></script>
   <script type="module" src="scripts.js"></script>
 </body>
 </html>

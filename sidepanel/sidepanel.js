@@ -81,7 +81,7 @@ async function refreshSettings() {
   if (first) refreshCount();
   renderGreeting(s);
   renderAutoReply();
-  $('driverHint').textContent = s.sendDriver === 'wajs' ? '发送驱动：wa-js（试验）' : '发送驱动：DOM';
+  $('driverHint').textContent = s.sendDriver === 'wajs' ? '发送驱动：wa-js（推荐）' : '发送驱动：DOM（收不到达人的新消息）';
   for (const input of document.querySelectorAll('input[name="sendMode"]')) input.checked = input.value === s.sendMode;
   $('modeHint').textContent = MODE_HINT[s.sendMode] || '';
   $('dailyLimit').textContent = String(s.dailyLimit);
@@ -253,34 +253,19 @@ async function runAction(type, button) {
   }
 }
 
-// ---------- 自动回复 ----------
+// ---------- 收到的消息（回复识别） ----------
 
 function renderAutoReply() {
   const s = lastSettings;
   const ar = lastAutoReply;
   if (!s) return;
-  const on = Boolean(s.autoReplyEnabled);
-  const blocked = Boolean(lastState?.blocked);
-  $('autoReplySwitch').checked = on && !blocked;
-  $('autoReplySwitch').disabled = blocked;
-  $('autoReplyState').textContent = blocked ? '已停止（账号异常）' : on ? '已开启' : '已关闭';
-  const rules = (lastLibrary?.items || []).filter((r) => r.purpose === PURPOSE.AUTOREPLY && r.enabled).length;
-  const hourCount = ar?.sentLog?.filter((t) => t > Date.now() - 3600_000).length ?? 0;
-  const pending = ar?.pending?.length ?? 0;
-  $('autoReplyInfo').textContent =
-    `启用规则 ${rules} 条${s.fallbackReplyEnabled ? ' + 兜底话术' : ''} · 近一小时 ${hourCount} / ${s.autoReplyHourlyLimit} 条` +
-    (pending ? ` · 待回复 ${pending} 条` : '') +
-    (s.autoReplyOnlyKnown ? ' · 仅回复数据表里的号码' : '');
-  const dom = s.sendDriver !== 'wajs';
-  $('domReplyHint').hidden = !(on && dom);
-  $('domReplyHint').textContent =
-    `当前是 DOM 驱动：只能识别和回复当前打开的对话${ar?.domUnread ? `（聊天列表还有 ${ar.domUnread} 个未读对话）` : ''}。建议在设置里切到 wa-js 驱动，才能收到所有对话的新消息。`;
+  $('domReplyHint').hidden = s.sendDriver === 'wajs';
   const ul = $('autoReplyRecent');
   ul.replaceChildren();
   for (const item of (ar?.recent || []).slice(0, 5)) {
     const li = document.createElement('li');
     li.textContent = `${item.at.slice(11, 19)}  ${item.result}  ${item.name ? `${item.name} ` : ''}${item.phone}${item.detail ? `：${item.detail}` : ''}`;
-    li.className = item.result === '已自动回复' ? 'ok' : item.result === '回复失败' ? 'bad' : 'skip';
+    li.className = item.result === '回复失败' ? 'bad' : 'skip';
     ul.append(li);
   }
 }
@@ -293,23 +278,6 @@ async function refreshAutoReply() {
     log.error(err);
   }
 }
-
-$('autoReplySwitch').addEventListener('change', async (e) => {
-  const enabled = e.target.checked;
-  if (enabled && !(lastLibrary?.items || []).some((r) => r.purpose === PURPOSE.AUTOREPLY && r.enabled) && !lastSettings?.fallbackReplyEnabled) {
-    e.target.checked = false;
-    $('autoReplyInfo').textContent = '还没有启用的自动回复话术，请先在「话术管理」里添加（用途选「自动回复」）。';
-    return;
-  }
-  try {
-    const res = await withTimeout(chrome.runtime.sendMessage({ type: 'autoreply:setEnabled', enabled }), 60_000, '后台没有响应');
-    if (!res?.ok) throw new Error(res?.error || '后台没有响应');
-  } catch (err) {
-    $('autoReplyInfo').textContent = `操作失败：${err.message}`;
-  }
-  await refreshSettings();
-  await refreshAutoReply();
-});
 
 // ---------- 其他 ----------
 

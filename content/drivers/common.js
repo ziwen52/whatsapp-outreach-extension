@@ -6,9 +6,10 @@
 //   isReady()                    → Promise<boolean>  页面 / 驱动是否可以发送
 //   checkNumber(phone)           → Promise<'registered' | 'not_registered' | 'unknown'>
 //   sendText(phone, text, opts)  → Promise<{ text }>  发送并确认已发出；失败抛出 DriverError
+//   以下只有 wa-js 驱动有（v0.14.0 起 DOM 驱动只用来发开场白和跟进）：
 //   onIncomingMessage(callback)  → 取消订阅的函数；callback({ phone, chatId, text, at })
 //   onOutgoingMessage(callback)  → 自己发出的新消息（插件发的和手动发的）；callback({ phone, chatId, text, type, at })
-//   sendImage(phone, { base64, mimetype, filename }, caption, opts) → 发送一张图片；DOM 驱动不支持（抛错「图片需要切换到 wa-js 驱动」）
+//   sendImage(phone, { base64, mimetype, filename }, caption, opts) → 发送一张图片
 //   getRecentMessages(phone, limit) → Promise<[{ fromMe, at, type, text }]>（从旧到新；at 是毫秒，读不到时间时为 NaN）
 //   hasReplySince(phone, since, { lastSentTexts }) → Promise<{ replies: [对方消息] }>；读取失败时抛错（调用方不得因此发送）
 

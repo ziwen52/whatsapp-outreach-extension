@@ -1,23 +1,21 @@
 // 达人合作的运行状态，存在 chrome.storage.local 的 coop_state 键（所有写入经过 shared/storage.js 的锁）：
 // {
-//   takeover:   { 号码: { since, until（0 = 永久）, column（是否写进了数据表「人工跟进」列） } }  —— 人工接管，暂停自动回复
-//   actions:    [最近动作：{ id, at, phone, name, kind: 'stage' | 'reply' | 'takeover' | 'review' | 'nudge', label, prev, next, undone }]
+//   takeover:   { 号码: { since, until（0 = 永久）, column（是否写进了数据表「人工跟进」列） } }  —— 人工接管（这段时间不通知）
+//   actions:    [最近动作：{ id, at, phone, name, kind: 'stage' | 'reply' | 'takeover' | 'review', label, prev, next, undone }]
 //   pluginSends:{ 号码: [{ text, kind: 'text' | 'image', at }] }  —— 插件刚发出（或正要发出）的消息，用来区分「我手动发的」
-//   stageSince: { 号码: { stage, since, nudges, lastNudgeAt, nextTryAt, notified } }  —— 进入当前合作阶段的时间、停留提醒次数
 //   notified:   { 通知 key: 时间 }  —— 桌面通知去重
-//   lastOut:    { 号码: 时间 }  —— 我（或插件）最后一次发给这位达人消息的时间（回复后跟进用）
-//   replyFollow:{ 号码: { anchor, count, lastAt, nextTryAt, notified, seenIncomingAt } }  —— 回复后跟进：
-//               anchor = 达人最后一条消息的时间（变了次数就清零），count 已发次数，lastAt 上次发的时间，
-//               nextTryAt 推迟到的时间，seenIncomingAt 跟进前读聊天记录发现的达人消息时间
 // }
 import { KEYS, get, update } from './storage.js';
 
-const DEFAULT = Object.freeze({ takeover: {}, actions: [], pluginSends: {}, stageSince: {}, notified: {}, lastOut: {}, replyFollow: {} });
+const DEFAULT = Object.freeze({ takeover: {}, actions: [], pluginSends: {}, notified: {} });
+/** v0.14.0 删掉的字段（停留提醒、回复后跟进），升级时清掉（background/migrate.js）。 */
+export const REMOVED_COOP_FIELDS = Object.freeze(['stageSince', 'lastOut', 'replyFollow']);
 export const ACTIONS_LIMIT = 40;
 const PLUGIN_SEND_TTL_MS = 40 * 60_000; // 人工确认模式下最多等 30 分钟按回车
 
 function normalize(raw) {
   const s = { ...DEFAULT, ...(raw || {}) };
+  for (const k of REMOVED_COOP_FIELDS) delete s[k];
   for (const k of Object.keys(DEFAULT)) if (!s[k] || typeof s[k] !== 'object') s[k] = Array.isArray(DEFAULT[k]) ? [] : {};
   return s;
 }
@@ -65,24 +63,6 @@ export function consumePluginEcho(phone, text, type) {
     list.splice(i, 1);
     return { pluginSends: { ...s.pluginSends, [phone]: list }, result: true };
   });
-}
-
-/** 记下我（或插件）发给这位达人消息的时间（回复后跟进用）。 */
-export function noteOutgoing(phone, at = Date.now()) {
-  if (!phone) return Promise.resolve();
-  return patchCoopState((s) => ((s.lastOut[phone] || 0) >= at ? {} : { lastOut: { ...s.lastOut, [phone]: at } }));
-}
-
-/** 改回复后跟进的状态：fn(旧值或 {}) 返回新值。 */
-export function patchReplyFollow(phone, fn) {
-  if (!phone) return Promise.resolve();
-  return patchCoopState((s) => ({ replyFollow: { ...s.replyFollow, [phone]: { ...(s.replyFollow[phone] || {}), ...fn(s.replyFollow[phone] || {}) } } }));
-}
-
-/** 合作阶段变了：从现在开始算停留时间，停留提醒次数清零。 */
-export function noteStageChange(phone, stage, at = Date.now()) {
-  if (!phone) return Promise.resolve();
-  return patchCoopState((s) => ({ stageSince: { ...s.stageSince, [phone]: { stage: String(stage ?? ''), since: at, nudges: 0, lastNudgeAt: 0, nextTryAt: 0, notified: false } } }));
 }
 
 /** 加一条「最近动作」，返回它的 id。 */

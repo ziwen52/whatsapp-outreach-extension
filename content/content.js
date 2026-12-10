@@ -7,7 +7,7 @@
 //   后台回复 action：'click' 自动发送（批次半自动 / 全自动），'wait' 等用户按回车（人工确认）
 //   → 确认发出后 content:sent；失败 content:failed（possiblySent 表示可能已经发出）
 // 所有回报都可能带 driverError（wa-js 驱动自身出错，后台据此决定是否自动切回 DOM）。
-// 另外：监听对方发来的新消息 → content:incoming（回复识别、自动回复）；按后台指示发送自动回复（wa:reply）。
+// 另外（只有 wa-js 驱动）：监听对方发来的新消息 → content:incoming（回复识别），自己发出的 → content:outgoing（人工接管）。
 // - followup_check：自动跟进前，实时读取聊天记录，确认上次发送之后对方有没有回复 → content:followupChecked
 // - wa:recentMessages：数据表页面查看某位客户最近的聊天（实时读取，不缓存）
 (() => {
@@ -78,31 +78,14 @@
     return streamWatch;
   }
 
-  /** DOM：只能监听当前打开的对话，另外报告聊天列表的未读对话数量。 */
-  let domWatching = false;
-  async function watchDomIncoming() {
-    if (domWatching) return;
-    domWatching = true;
-    const dom = await loadDriver('dom');
-    report('info', '开始监听新消息', 'DOM 驱动：只能看到当前打开的对话');
-    dom.onIncomingMessage((m) => send({ type: 'content:incoming', driver: 'dom', ...m }));
-    dom.onOutgoingMessage((m) => send({ type: 'content:outgoing', driver: 'dom', ...m }));
-    dom.onUnreadChange((count) => send({ type: 'content:domUnread', count }));
-  }
-
-  /** 发送一条自动回复，返回 { ok, text } 或 { ok: false, error, possiblySent }。 */
+  /** 发送一条自动回复（只有 wa-js；v0.14.0 暂时没有调用方，v0.15 的 AI 回复会用），返回 { ok, text } 或 { ok: false, error, possiblySent }。 */
   async function sendReply({ phone, chatId, text, driver }) {
     try {
-      let sent;
-      if (driver === 'wajs') {
-        const wajs = await loadDriver('wajs');
-        const init = await wajs.init();
-        if (!init.ok) return { ok: false, error: init.reason, possiblySent: false };
-        sent = await wajs.sendText(phone, text, { chatId });
-      } else {
-        const dom = await loadDriver('dom');
-        sent = await dom.replyInOpenChat(phone, text);
-      }
+      if (driver !== 'wajs') return { ok: false, error: '自动回复需要 wa-js 驱动', possiblySent: false };
+      const wajs = await loadDriver('wajs');
+      const init = await wajs.init();
+      if (!init.ok) return { ok: false, error: init.reason, possiblySent: false };
+      const sent = await wajs.sendText(phone, text, { chatId });
       return { ok: true, text: sent.text };
     } catch (err) {
       if (!err?.message) report('error', '发送自动回复出错', err, phone);
@@ -113,10 +96,7 @@
   /** 自动回复的图片（只有 wa-js 驱动能发）。返回 { ok } 或 { ok: false, error, possiblySent }。 */
   async function sendImageReply({ phone, chatId, image, caption, driver }) {
     try {
-      if (driver !== 'wajs') {
-        const dom = await loadDriver('dom');
-        await dom.sendImage();
-      }
+      if (driver !== 'wajs') return { ok: false, error: '图片需要切换到 wa-js 驱动', possiblySent: false };
       const wajs = await loadDriver('wajs');
       const init = await wajs.init();
       if (!init.ok) return { ok: false, error: init.reason, possiblySent: false };
@@ -228,7 +208,7 @@
         if (!opened.ok) return report(opened);
         dom.setCurrentChat(task.phone);
         // 回复后跟进：我最后一条消息之后（不管是不是插件发的）对方有没有发过消息
-        result = await dom.hasReplySince(task.phone, task.since, { lastSentTexts: task.checkTexts || [], anyMine: task.kind === 'replyfollow' });
+        result = await dom.hasReplySince(task.phone, task.since, { lastSentTexts: task.checkTexts || [] });
       }
       if (signal.aborted) return;
       const replies = result.replies.slice(-10).map((m) => ({ fromMe: false, at: m.at, type: m.type, text: String(m.text || '').slice(0, 500) }));
@@ -367,8 +347,8 @@
   async function main() {
     const res = await send({ type: 'content:ready', url: initialUrl });
     if (!res?.ok) return;
-    const watching = res.driver === 'wajs' ? watchStreamMode() : watchDomIncoming();
-    watching.catch((err) => report('error', '启动消息监听出错', err));
+    // 收消息只有 wa-js 驱动（DOM 驱动只用来发开场白和跟进）
+    if (res.driver === 'wajs') watchStreamMode().catch((err) => report('error', '启动消息监听出错', err));
     if (!res.task) return;
     if (res.navigate) {
       const dom = await loadDriver('dom');

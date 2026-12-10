@@ -1,6 +1,6 @@
-// 侧边栏：「待审核视频」（达人发来视频链接后的审核清单）和「最近动作」（自动回复、阶段自动推进、人工接管、停留提醒，可撤销）。
+// 侧边栏：「待审核视频」（达人发来视频链接后的审核清单）和「最近动作」（阶段自动推进、视频审核、人工接管，可撤销）。
 import * as ds from '../datasource/index.js';
-import { coopOptions } from '../datasource/index.js';
+import { COOP } from '../datasource/index.js';
 import { KEYS, getSettings, onKeyChanged } from '../shared/storage.js';
 import { getCoopState } from '../shared/coop-state.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -21,7 +21,7 @@ async function call(type, data) {
   return res;
 }
 
-const KIND_LABEL = { reply: '自动回复', stage: '阶段', takeover: '人工', review: '审核', nudge: '提醒', replyfollow: '跟进' };
+const KIND_LABEL = { reply: '自动回复', stage: '阶段', takeover: '人工', review: '审核', nudge: '提醒', replyfollow: '跟进' }; // 旧版的动作（自动回复、停留提醒、回复后跟进）照样显示
 
 async function renderActions() {
   const { actions } = await getCoopState();
@@ -61,7 +61,7 @@ async function renderActions() {
 /** 待审核视频：合作阶段是「视频已发布」、审核结果还不是「通过」的达人。 */
 async function renderReviews() {
   const settings = await getSettings();
-  const co = coopOptions(settings);
+  const co = COOP;
   const card = $('reviewCard');
   if (!co.video) {
     card.hidden = true;

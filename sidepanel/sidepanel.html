@@ -19,14 +19,9 @@
   </section>
 
   <div id="tabSend" class="tab-page">
-  <section class="autoreply card main-switch">
-    <label class="switch">
-      <input id="autoReplySwitch" type="checkbox">
-      <span class="slider"></span>
-      <span class="switch-label">自动回复 <strong id="autoReplyState">已关闭</strong></span>
-    </label>
-    <div id="autoReplyInfo" class="hint"></div>
-    <p id="domReplyHint" class="banner warn small" hidden></p>
+  <section class="autoreply card">
+    <div class="label">收到的消息 <span class="muted">（回复识别、拒绝词、阶段推进；不会自动回复）</span></div>
+    <p id="domReplyHint" class="banner warn small" hidden>当前是 DOM 驱动：收不到达人的新消息（只能发开场白和跟进）。请在设置里切到 wa-js 驱动（推荐）。</p>
     <ul id="autoReplyRecent" class="recent"></ul>
   </section>
   <section id="contactCard" class="card contact">
@@ -36,13 +31,12 @@
     </div>
     <div id="contactName" class="customer">—</div>
     <div id="contactTags" class="tags" hidden>
-      <label>意向 <select id="contactIntent"></select></label>
       <label>阶段 <select id="contactStage"></select></label>
       <label>合作阶段 <select id="contactCoop"></select></label>
     </div>
     <div id="contactTakeover" class="row-actions takeover" hidden>
       <span id="contactTakeoverText"></span>
-      <button id="btnResumeContact" type="button">恢复自动回复</button>
+      <button id="btnResumeContact" type="button">结束人工跟进</button>
     </div>
     <div id="contactMissing" class="row-actions" hidden>
       <span class="muted">不在数据表中</span>
@@ -51,18 +45,13 @@
     <p id="contactHint" class="hint"></p>
   </section>
 
-  <section id="aiCard" class="card ai-card" hidden>
-    <div class="label">AI 建议 <span class="muted">（等你确认，不会自动发送）</span></div>
-    <div id="aiList"></div>
-  </section>
-
   <section id="reviewCard" class="card review-card" hidden>
     <div class="label">待审核视频</div>
     <div id="reviewList"></div>
   </section>
 
   <section class="card">
-    <div class="label">最近动作 <span class="muted">（自动回复、阶段变化、人工接管）</span></div>
+    <div class="label">最近动作 <span class="muted">（阶段变化、视频审核、人工接管）</span></div>
     <ul id="actionList" class="recent actions"></ul>
   </section>
 
@@ -176,7 +165,7 @@
         <thead>
           <tr>
             <th>日期</th><th title="新建联数">新建联</th><th title="跟进数">跟进</th><th title="被联系人数：当天收到插件消息的客户数（去重）">被联系</th>
-            <th title="收到回复数：当天回复的客户数（去重），只算插件联系过的">回复</th><th>回复率</th><th title="新增高意向数">高意向</th><th title="新增成交数">成交</th>
+            <th title="收到回复数：当天回复的客户数（去重），只算插件联系过的">回复</th><th>回复率</th><th title="新增成交数">成交</th>
           </tr>
         </thead>
         <tbody id="reportBody"></tbody>
@@ -187,7 +176,7 @@
     <p class="hint">
       回复率 = 收到回复数 ÷ 当天被联系的人数；只统计被插件联系过的客户，客户主动发来的不计入。<br>
       合计行的人数在整个范围内按号码去重（同一客户两天都回复只算 1 人）。<br>
-      新增高意向 / 成交：当天意向被改成「高」/ 阶段被改成「已成交」的客户数（统计哪个值可以在设置页「意向与阶段」里改）。数据来自发送日志（v0.9.0 起记录）。
+      新增成交：当天「阶段」被改成「已成交」的客户数。数据来自发送日志（v0.9.0 起记录）。
     </p>
   </div>
 
@@ -210,6 +199,5 @@
   <script type="module" src="report.js"></script>
   <script type="module" src="contact.js"></script>
   <script type="module" src="actions.js"></script>
-  <script type="module" src="ai.js"></script>
 </body>
 </html>
