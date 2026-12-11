@@ -93,7 +93,7 @@
     - 收件地址只用 `shared/address.js`：AES-GCM 加密存在 IndexedDB（密钥不可导出），按手机号存；数据表只写「城市, 国家」。**完整地址不得写进数据表、飞书、CSV、日志**。「收件地址」列是可选的，可以为空。
     - .zip 读写用 `shared/zip.js`（浏览器自带的 CompressionStream，不加第三方库）。
 19. **合作流程、待我审核、人工接管**（v0.15.0，原 v0.11.0 的自动推进和视频审核已删除）：
-    - 纯规则在 `shared/flow.js`（`stageEffects`、`readIncoming`、`shouldCreateRecord`、`planReceipt` / `receiptTick`，有自测）；识别在 `shared/coop-detect.js`（`findAmazonProfile`、`findTikTokProfile`、`isVideoMessage`）。**插件规则只做有把握的几步**（`RULE_STAGE_TRANSITIONS`），每次都 `addAction`（带 prev，可撤销；撤销时阶段后来又变过的拒绝）。
+    - 纯规则在 `shared/flow.js`（`stageEffects`、`readIncoming`、`shouldCreateRecord`、`planReceipt` / `receiptTick`，有自测）；识别在 `shared/coop-detect.js`（`findAmazonProfile`、`findTikTokProfile`、`isVideoMessage`）。单条评论链接写成 `REVIEW_PREFIX` + 链接（`isAmazonReview` / `amazonLinkOf`），主页优先、主页直接替换评论链接、评论链接不替换主页；重复发同一个值不重复待选，只发链接的重复消息（`onlyLinks`）不提示。**插件规则只做有把握的几步**（`RULE_STAGE_TRANSITIONS`），每次都 `addAction`（带 prev，可撤销；撤销时阶段后来又变过的拒绝）。
     - 「待我审核」的操作在 `background/coop.js` 的 `reviewAction`（`REVIEW_ACTIONS`：资料通过必须填合作政策，不通过 / 退回 / 重录必须填原因写进「审核备注」，骗子在页面上确认两次），消息 `coop:review`；页面在 `sidepanel/review.js`。点名字 `coop:openChat`：wa-js 用 `WPP.chat.openChatBottom`，DOM 驱动跳 `/send?phone=`（队列有任务时不跳）。
     - 问收货：改成「已下单」时 `planReceipt`（设置 `receiptAskDays`，默认 3/6/10，最多 3 次），后台 `wa-outreach:receipt-check` 每 30 分钟 `receiptCheck`，只通知、列进「待我审核」，**不发消息**；已收货、结束状态、离开已下单时取消。状态在 `coop_state.receipt`，进入阶段的时间在 `coop_state.stageAt`。
     - 人工接管：wa-js 驱动的 `onOutgoingMessage` 报告自己发出的消息；插件发消息前必须 `notePluginSend`（队列在 `beginTask` 里、以后的回复在发送前），对不上的才算手动回复。接管期间收到消息不通知（以后的自动回复也不发）。「人工讲解」阶段（`talker: 'human'`）本身就是永久人工，离开即解除，v0.16 的 AI 必须检查 `stageInfo(stage).talker`。DOM 驱动 v0.14.0 起不报告发出的消息。

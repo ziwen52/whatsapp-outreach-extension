@@ -36,18 +36,46 @@ const AMAZON_PATTERNS = [
   // 短链接 amzn.to/xxx
   /(?:https?:\/\/)?amzn\.to\/[A-Za-z0-9]+/i,
 ];
+// 单条评论 amazon.com/gp/customer-reviews/R3TKUMTZ1P1K42（点开后能进评论者主页）
+const AMAZON_REVIEW = /(?:https?:\/\/)?(?:www\.|smile\.|m\.)?amazon\.[a-z]{2,3}(?:\.[a-z]{2})?\/gp\/customer-reviews\/[A-Za-z0-9]+/i;
 
-/** 消息里的亚马逊主页链接（店铺 /shop/、个人主页 /gp/profile/、短链接 amzn.to）；没有返回空。去掉链接后面的参数和句末标点，补上 https://。 */
+/** 「亚马逊主页」列里评论链接的前缀。 */
+export const REVIEW_PREFIX = '[评论] ';
+
+const tidyLink = (raw) => {
+  const link = raw.replace(/[),.。，、!?！？]+$/, '');
+  return /^https?:\/\//i.test(link) ? link : `https://${link}`;
+};
+
+/**
+ * 消息里的亚马逊主页，返回要写进「亚马逊主页」列的值；没有返回空。去掉链接后面的参数和句末标点，补上 https://。
+ * 店铺 /shop/、个人主页 /gp/profile/、短链接 amzn.to 优先；只有单条评论链接 /gp/customer-reviews/ 时返回「[评论] 链接」。
+ */
 export function findAmazonProfile(text) {
   const s = String(text ?? '');
   for (const re of AMAZON_PATTERNS) {
     const m = re.exec(s);
-    if (m) {
-      const link = m[0].replace(/[),.。，、!?！？]+$/, '');
-      return /^https?:\/\//i.test(link) ? link : `https://${link}`;
-    }
+    if (m) return tidyLink(m[0]);
   }
-  return '';
+  const r = AMAZON_REVIEW.exec(s);
+  return r ? `${REVIEW_PREFIX}${tidyLink(r[0])}` : '';
+}
+
+/** 「亚马逊主页」列的值是不是评论链接（带「[评论] 」前缀）。 */
+export function isAmazonReview(value) {
+  return String(value ?? '').trim().startsWith(REVIEW_PREFIX.trim());
+}
+
+/** 去掉「[评论] 」前缀，得到链接本身。 */
+export function amazonLinkOf(value) {
+  const v = String(value ?? '').trim();
+  return isAmazonReview(v) ? v.slice(REVIEW_PREFIX.trim().length).trim() : v;
+}
+
+/** 消息里除了链接和 @用户名 之外没有别的话（只是发链接；重复发时据此不再提示）。 */
+export function onlyLinks(text) {
+  const rest = String(text ?? '').replace(/(?:https?:\/\/|www\.)\S+/gi, ' ').replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\/\S*/gi, ' ').replace(/@[\w.]+/g, ' ');
+  return !/[\p{L}\p{N}]/u.test(rest);
 }
 
 /** wa-js 的消息类型里算「视频」的：普通视频和圆形视频消息（只看类型，不下载）。 */
@@ -102,8 +130,16 @@ export function runSelfTests() {
   ], ['https://www.amazon.com/shop/amyhair', 'https://amazon.co.uk/shop/bea-wigs', 'https://www.amazon.com/gp/profile/amzn1.account.AE3XYZ123']);
   check('亚马逊短链接', findAmazonProfile('here: https://amzn.to/3AbCdEf!'), 'https://amzn.to/3AbCdEf');
   check('不是亚马逊主页', [findAmazonProfile('https://www.amazon.com/dp/B0ABC12345'), findAmazonProfile('I love amazon.com')], ['', '']);
+  check('评论链接：去参数、补 https、加前缀', [
+    findAmazonProfile('my review https://amazon.com/gp/customer-reviews/R3TKUMTZ1P1K42?ref=pf_ov_at_pdctrvw_srp'),
+    findAmazonProfile('www.amazon.co.uk/gp/customer-reviews/R1ABC2DEF3.'),
+  ], ['[评论] https://amazon.com/gp/customer-reviews/R3TKUMTZ1P1K42', '[评论] https://www.amazon.co.uk/gp/customer-reviews/R1ABC2DEF3']);
+  check('同一条消息里有主页和评论：取主页', findAmazonProfile('review https://amazon.com/gp/customer-reviews/R3TK and profile https://www.amazon.com/gp/profile/amzn1.account.AE3XYZ'), 'https://www.amazon.com/gp/profile/amzn1.account.AE3XYZ');
+  check('评论前缀的判断和去掉', [isAmazonReview('[评论] https://amazon.com/gp/customer-reviews/R1'), isAmazonReview('https://amazon.com/shop/x'), amazonLinkOf('[评论] https://amazon.com/gp/customer-reviews/R1')], [true, false, 'https://amazon.com/gp/customer-reviews/R1']);
+  check('商品链接 dp/ 仍然不认', [findAmazonProfile('https://www.amazon.com/dp/B0ABC12345?th=1'), findAmazonProfile('https://www.amazon.com/Some-Wig/dp/B0ABC12345/ref=sr_1_1')], ['', '']);
+  check('只有链接的消息', [onlyLinks('https://amazon.com/gp/customer-reviews/R3TK?ref=x\nhttps://amazon.com/gp/customer-reviews/R3TK?ref=x'), onlyLinks('@amy_hair www.tiktok.com/@amy_hair 🙂'), onlyLinks('https://amazon.com/shop/amy when will it ship?')], [true, true, false]);
   check('视频消息类型', [isVideoMessage('video'), isVideoMessage('ptv'), isVideoMessage('image'), isVideoMessage('')], [true, true, false, false]);
-  const total = 14;
+  const total = 19;
   console.log(`coop-detect.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

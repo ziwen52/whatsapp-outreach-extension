@@ -20,6 +20,7 @@
 import * as ds from '../datasource/index.js';
 import { STATUS, REPLY_UPDATABLE, COOP, SOURCE, BY, FLOW_STAGES, stageInfo } from '../datasource/index.js';
 import { readIncoming, shouldCreateRecord, formatTime } from '../shared/flow.js';
+import { onlyLinks } from '../shared/coop-detect.js';
 import { matchRefusal, lastMessageText, parseDateTime } from '../shared/followup.js';
 import { logEvent, firstContactAt, EVENT } from '../shared/events.js';
 import { blacklistSet } from '../shared/blacklist.js';
@@ -170,12 +171,21 @@ const GATE_NOTICE = {
 
 /**
  * 识别规则：写亚马逊主页 / TK 账号（只写空列，不一样的新值存起来待选），满足条件时推进到关卡并通知我。
- * 返回 { record（更新后的）, advanced（推进到的关卡，没有为空） }。
+ * 返回 { record（更新后的）, advanced（推进到的关卡，没有为空）, repeat（只是把已经识别过的链接又发了一遍） }。
  */
 async function applySignals(record, phone, text, type, at) {
   const read = readIncoming(record, text, type);
   const { found } = read;
-  if (found.amazon || found.tk || found.video || Object.keys(read.pending).length) {
+  const same = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+  // 同一个新值已经在等我选：不重复记录、不重复提示
+  const known = (await getAutoReplyState()).contacts?.[phone]?.signals || {};
+  for (const [col, value] of Object.entries(read.pending)) if (same(known.pending?.[col]?.value, value)) delete read.pending[col];
+  const changed =
+    (found.amazon && !same(known.amazon?.value, found.amazon)) ||
+    (found.tk && !same(known.tk?.value, found.tk)) ||
+    found.video ||
+    Object.keys(read.pending).length > 0;
+  if (changed) {
     await patchState((s) => ({
       contacts: contactWith(s, phone, (c) => {
         const sig = { ...(c.signals || {}), pending: { ...(c.signals?.pending || {}) } };
@@ -187,6 +197,7 @@ async function applySignals(record, phone, text, type, at) {
       }),
     }));
   }
+  const nothingNew = (found.amazon || found.tk) && !found.video && !Object.keys(read.fill).length && !Object.keys(read.pending).length;
   if (!record) return { record, advanced: '' };
   let current = record;
   if (Object.keys(read.fill).length) {
@@ -206,7 +217,7 @@ async function applySignals(record, phone, text, type, at) {
   if (Object.keys(read.pending).length) log.step('识别到和表里不一样的新值，等我选', { phone, result: Object.keys(read.pending).join('、') });
   // 用写入之后的值重新判断（飞书表格缺列时没写进去，就不推进）
   const advance = readIncoming(current, '', type).advance;
-  if (!advance) return { record: current, advanced: '' };
+  if (!advance) return { record: current, advanced: '', repeat: Boolean(nothingNew && onlyLinks(text)) };
   try {
     const from = current.合作阶段;
     const updated = await ds.changeStage(current, advance, { by: BY.RULE, reason: advance === COOP.videoReview ? '收到视频消息' : '亚马逊主页和 TK 账号都有了' });
@@ -310,6 +321,11 @@ async function handleIncoming(msg) {
     record = sig.record;
     if (sig.advanced) {
       await note(`已推进到「${sig.advanced}」，等我审核`);
+      return {};
+    }
+    // 只是把已经识别过的链接又发了一遍（对方常连发两次）：不再提示
+    if (sig.repeat) {
+      await note('重复发来已识别的链接，不再提示');
       return {};
     }
     // 关卡阶段（等我审核）：只通知，不推进

@@ -5,6 +5,7 @@ import * as ds from '../datasource/index.js';
 import { COOP } from '../datasource/index.js';
 import { KEYS, get, onKeyChanged } from '../shared/storage.js';
 import { getCoopState } from '../shared/coop-state.js';
+import { isAmazonReview, amazonLinkOf } from '../shared/coop-detect.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -121,9 +122,14 @@ function item(r, { wait, badge = wait ? `等了 ${wait}` : '', extra = [], butto
 }
 
 const safeLink = (url) => (/^https:\/\//i.test(url || '') ? url : '');
-function linkLine(label, url) {
+function linkLine(label, value) {
+  const review = isAmazonReview(value);
+  const url = review ? amazonLinkOf(value) : value;
   const href = safeLink(url);
   if (!url) return el('div', { className: 'muted', textContent: `${label}：（空）` });
+  if (review && href) {
+    return el('div', {}, `${label}：`, el('a', { href, target: '_blank', rel: 'noopener noreferrer', textContent: url }), el('div', { className: 'muted', textContent: '评论链接，点开后进评论者主页核对' }));
+  }
   if (!href) return el('div', { textContent: `${label}：${url}` });
   return el('div', {}, `${label}：`, el('a', { href, target: '_blank', rel: 'noopener noreferrer', textContent: url }));
 }

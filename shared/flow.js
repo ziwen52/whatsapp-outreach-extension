@@ -2,7 +2,7 @@
 // 下单后问收货的提醒安排。都不碰存储，可在 Node 里自测；读写在 datasource/index.js（changeStage）和 background/autoreply.js。
 // 阶段本身（名字、属性、允许的变化）在 datasource/schema.js。
 import { COOP, FLOW_END_STAGES, canChangeStage, mapOldStage, BY, stageInfo, AI_STAGE_TRANSITIONS } from '../datasource/schema.js';
-import { findAmazonProfile, findTikTokProfile, isVideoMessage } from './coop-detect.js';
+import { findAmazonProfile, findTikTokProfile, isVideoMessage, isAmazonReview } from './coop-detect.js';
 
 const DAY_MS = 86_400_000;
 export const RECEIPT_MAX = 3;
@@ -79,7 +79,10 @@ export function readIncoming(record, text, type = '') {
       if (!value) continue;
       const cur = String(record[col] ?? '').trim();
       if (!cur) fill[col] = value;
-      else if (cur.toLowerCase() !== value.toLowerCase()) pending[col] = value;
+      else if (cur.toLowerCase() === value.toLowerCase()) continue; // 同一个链接重复发：什么都不做
+      else if (col === '亚马逊主页' && isAmazonReview(cur) && !isAmazonReview(value)) fill[col] = value; // 评论链接 → 主页直接替换
+      else if (col === '亚马逊主页' && !isAmazonReview(cur) && isAmazonReview(value)) continue; // 已有主页：不被评论链接替换
+      else pending[col] = value;
     }
   }
   const stage = mapOldStage(record?.合作阶段);
@@ -170,6 +173,15 @@ export function runSelfTests() {
   check('只有 TK 账号：写入但不推进', [b.fill, b.advance], [{ 'TK 账号': '@amy_hair' }, '']);
   const c = readIncoming({ 合作阶段: '已建联', 亚马逊主页: 'https://amzn.to/old1', 'TK 账号': '@amy' }, 'new one https://amzn.to/new2 and @bea');
   check('已有值不覆盖，存成新值待选', [c.fill, c.pending], [{}, { 亚马逊主页: 'https://amzn.to/new2', 'TK 账号': '@bea' }]);
+  const rv = '[评论] https://amazon.com/gp/customer-reviews/R3TKUMTZ1P1K42';
+  const d = readIncoming({ 合作阶段: '收集资料', 亚马逊主页: '', 'TK 账号': '@amy' }, 'https://amazon.com/gp/customer-reviews/R3TKUMTZ1P1K42?ref=pf_ov_at_pdctrvw_srp');
+  check('评论链接也算亚马逊主页：填入并进资料待审核', [d.fill.亚马逊主页, d.advance], [rv, '资料待审核']);
+  const e = readIncoming({ 合作阶段: '资料待审核', 亚马逊主页: rv, 'TK 账号': '@amy' }, 'https://www.amazon.com/shop/amyhair');
+  check('评论链接被主页直接替换（不进新值待选）', [e.fill, e.pending], [{ 亚马逊主页: 'https://www.amazon.com/shop/amyhair' }, {}]);
+  const f = readIncoming({ 合作阶段: '资料待审核', 亚马逊主页: 'https://www.amazon.com/shop/amyhair', 'TK 账号': '@amy' }, 'https://amazon.com/gp/customer-reviews/R9XYZ');
+  check('主页不被评论链接替换，也不进新值待选', [f.fill, f.pending], [{}, {}]);
+  const g = readIncoming({ 合作阶段: '资料待审核', 亚马逊主页: rv, 'TK 账号': '@amy' }, 'https://amazon.com/gp/customer-reviews/R3TKUMTZ1P1K42?ref=x');
+  check('同一个链接重复发：不填、不待选', [g.fill, g.pending], [{}, {}]);
   check('别的阶段不推进', readIncoming({ 合作阶段: '已建联', 亚马逊主页: '', 'TK 账号': '@a' }, 'https://amzn.to/x1').advance, '');
   check('待验证视频 + 视频消息 → 视频待审核', [readIncoming({ 合作阶段: '待验证视频' }, '[video]', 'video').advance, readIncoming({ 合作阶段: '待验证视频' }, 'photo', 'image').advance, readIncoming({ 合作阶段: '收集资料' }, '', 'video').advance], ['视频待审核', '', '']);
   check('旧阶段名「有意向」按收集资料处理', readIncoming({ 合作阶段: '有意向', 亚马逊主页: 'x', 'TK 账号': '' }, '@amy').advance, '资料待审核');
