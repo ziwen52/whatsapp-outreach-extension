@@ -9,6 +9,7 @@
 import * as ds from '../datasource/index.js';
 import { COOP, BY, mapOldStage } from '../datasource/index.js';
 import { getSettings } from '../shared/storage.js';
+import { asPhone } from '../shared/phone.js';
 import { getCoopState, patchCoopState, addAction, consumePluginEcho, takeoverText, setReceipt } from '../shared/coop-state.js';
 import { receiptTick } from '../shared/flow.js';
 import { logEvent, EVENT } from '../shared/events.js';
@@ -258,7 +259,7 @@ export async function resumeTakeover(phone, { reason = '手动结束' } = {}) {
  * 返回 { takeover: true } 表示开始了人工接管（调用方要取消这个达人待发的自动回复）。
  */
 export async function onOutgoing(msg) {
-  const phone = String(msg.phone || '');
+  const phone = asPhone(msg.phone);
   if (!phone) return { takeover: false };
   if (await consumePluginEcho(phone, msg.text, msg.msgType)) return { takeover: false };
   const settings = await getSettings();

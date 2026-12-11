@@ -26,7 +26,7 @@ import { onlyLinks } from '../shared/coop-detect.js';
 import { matchRefusal, lastMessageText, parseDateTime } from '../shared/followup.js';
 import { logEvent, firstContactAt, EVENT } from '../shared/events.js';
 import { blacklistSet } from '../shared/blacklist.js';
-import { cleanPhone, validatePhone } from '../shared/phone.js';
+import { cleanPhone, validatePhone, asPhone } from '../shared/phone.js';
 import { KEYS, get, update, withLock, getSettings } from '../shared/storage.js';
 import { getImage } from '../shared/images.js';
 import { notePluginSend, addAction, noteStageEntered } from '../shared/coop-state.js';
@@ -302,7 +302,7 @@ export function chooseValue({ phone, column, use }) {
 /** lid_map 里这个 @lid 对话对应的号码，没有返回空。 */
 export async function lidLookup(chatId) {
   if (!/@lid$/.test(String(chatId))) return '';
-  return (await get(KEYS.LID_MAP, {}))[chatId]?.phone || '';
+  return asPhone((await get(KEYS.LID_MAP, {}))[chatId]?.phone);
 }
 
 async function saveLids(pairs) {
@@ -317,8 +317,9 @@ async function saveLids(pairs) {
 }
 
 /** 内容脚本报告：发开场白 / 跟进 / 查号码时 queryExists 有没有返回 lid。拿到就存进 lid_map。日志不记号码。 */
-export async function onLid(tabId, { phone = '', lid = '', exists = false } = {}) {
-  if (!/^\d{6,15}$/.test(String(phone))) return {};
+export async function onLid(tabId, { phone: raw = '', lid = '', exists = false } = {}) {
+  const phone = asPhone(raw);
+  if (!phone) return {};
   if (lid && /@lid$/.test(lid)) {
     await saveLids([{ lid, phone: String(phone) }]);
     log.step('查号码时拿到了 lid', { result: '已记进 lid 对照表，以后能认出这个人的 @lid 对话' });
@@ -401,7 +402,8 @@ async function handleIncoming(msg) {
   {
     // msgType：WhatsApp 的消息类型（chat / image / video …）；msg.type 是消息名 'content:incoming'
     const { id = '', chatId = '', text = '', msgType: type = '', at = Date.now() } = msg;
-    let { phone = '', via = '' } = msg;
+    let phone = asPhone(msg.phone); // 不是纯数字的当作没认出号码
+    let via = phone ? msg.via || '' : '';
     const state = await getAutoReplyState();
     if (id && state.seenIds.includes(id)) return {};
     await patchState((s) => ({
@@ -547,7 +549,8 @@ export function queueReply({ phone, chatId = '', name = '', ruleId = '', ruleLab
 /** 内容脚本报告的「自己发出的消息」：我手动发的 → 人工接管，取消这个达人待发的自动回复。 */
 export function onOutgoing(tabId, raw) {
   return serial(async () => {
-    const msg = raw?.phone ? raw : { ...raw, phone: await lidLookup(raw?.chatId) };
+    const phone = asPhone(raw?.phone) || (await lidLookup(raw?.chatId));
+    const msg = { ...raw, phone };
     await patchState((s) => ({ listen: { ...s.listen, lastEventAt: Date.now(), warning: 0 } }));
     const res = await coop.onOutgoing(msg);
     if (res.takeover) {

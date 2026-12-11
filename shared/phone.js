@@ -66,6 +66,16 @@ export function normalizePhone(raw, { defaultCountryCode = '' } = {}) {
   return { phone, valid: !reason, reason, addedCountryCode };
 }
 
+/**
+ * 从页面、消息里拿到的号码：必须已经是纯数字字符串（8~15 位），否则当作「没识别到号码」返回空。
+ * 不做清洗、不加区号：用来挡住 { phone, via } 这类对象、「[object Object]」、带 @ 的对话 ID 等错误值，避免写进数据表。
+ */
+export function asPhone(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  const s = String(value).trim();
+  return new RegExp(`^\\d{${PHONE_MIN_DIGITS},${PHONE_MAX_DIGITS}}$`).test(s) ? s : '';
+}
+
 // ---- 自测 ----
 // 运行方式（在项目根目录）：
 //   node -e "import('./shared/phone.js').then(m => m.runSelfTests())"
@@ -104,8 +114,25 @@ export function runSelfTests() {
       failures.push({ input, options, want: { phone: wantPhone, valid: wantValid }, got });
     }
   }
-  const passed = cases.length - failures.length;
-  console.log(`phone.js 自测：通过 ${passed}/${cases.length}`);
+  const asPhoneCases = [
+    ['15550001234', '15550001234'],
+    [15550001234, '15550001234'],
+    [' 15550001234 ', '15550001234'],
+    [{ phone: '15550001234', via: 'c.us' }, ''],
+    ['[object Object]', ''],
+    ['193600000000001@lid', ''],
+    ['+15550001234', ''],
+    ['1234567', ''],
+    [null, ''],
+    [undefined, ''],
+  ];
+  for (const [input, want] of asPhoneCases) {
+    const got = asPhone(input);
+    if (got !== want) failures.push({ input: String(input), want, got, fn: 'asPhone' });
+  }
+  const total = cases.length + asPhoneCases.length;
+  const passed = total - failures.length;
+  console.log(`phone.js 自测：通过 ${passed}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed, failed: failures.length, failures };
 }

@@ -10,6 +10,7 @@ import * as ai from './ai.js';
 import { migrateV014, migrateV015 } from './migrate.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
 import { KEYS, update, getSettings, saveSettings, DEFAULT_SETTINGS } from '../shared/storage.js';
+import { asPhone } from '../shared/phone.js';
 import { ensureScriptLibrary } from '../shared/scripts.js';
 import { templateLibrary, libraryToSettings } from '../shared/template.js';
 import { pruneBySettings } from '../shared/events.js';
@@ -140,7 +141,8 @@ const handlers = {
     const res = await withTimeout(chrome.tabs.sendMessage(tab.id, { type: 'wa:currentChat', driver: sendDriver }), 10_000, 'WhatsApp 页面没有响应').catch(
       () => null,
     );
-    return { open: true, phone: res?.phone || '', name: res?.name || '' };
+    // 不是纯数字的号码（例如页面返回了对象）当作没认出来，侧边栏改按名字匹配，不会提示添加错误号码
+    return { open: true, phone: asPhone(res?.phone), name: typeof res?.name === 'string' ? res.name : '' };
   },
   // 数据表页面：实时读取某位客户最近的聊天（不缓存）
   'chat:recent': async (msg) => {

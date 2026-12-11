@@ -4,7 +4,7 @@ import * as ds from '../datasource/index.js';
 import { STATUS, normalizeStage, STAGE_LIST, STOP_STAGES, COOP, BY, intentOptions, INTENT_UNKNOWN } from '../datasource/index.js';
 import { getSettings } from '../shared/storage.js';
 import { getCoopState, takeoverText } from '../shared/coop-state.js';
-import { normalizePhone } from '../shared/phone.js';
+import { normalizePhone, asPhone } from '../shared/phone.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -31,7 +31,8 @@ function fillSelect(sel, values, current) {
 async function askCurrentChat() {
   const res = await withTimeout(chrome.runtime.sendMessage({ type: 'chat:current' }), 15_000, '后台没有响应');
   if (!res?.ok) throw new Error(res?.error || '读取当前对话失败');
-  return { open: res.open, phone: res.phone || '', name: res.name || '' };
+  // 号码不是纯数字就当没认出来（按名字匹配；不显示「添加到数据表」，免得写入错误号码）
+  return { open: res.open, phone: asPhone(res.phone), name: typeof res.name === 'string' ? res.name : '' };
 }
 
 async function findRecord() {
@@ -124,7 +125,7 @@ async function save(col, value) {
 }
 
 async function addContact() {
-  if (!chat.phone) return;
+  if (!asPhone(chat.phone)) return;
   const { defaultCountryCode } = await getSettings();
   const n = normalizePhone(chat.phone, { defaultCountryCode });
   if (!n.valid) {

@@ -322,7 +322,8 @@
       const chatId = idString(chat?.id);
       if (!chat || !isPersonalChat(chatId)) return { phone: '', name: '', chatId };
       const name = String(chat.contact?.name || chat.contact?.pushname || chat.formattedTitle || chat.name || '');
-      return { phone: await phoneOf(chatId), name, chatId };
+      const { phone } = await phoneOf(chatId); // phoneOf 返回 { phone, via }
+      return { phone, name, chatId };
     },
 
     async recentOutgoing({ phone, count = 50 }) {
