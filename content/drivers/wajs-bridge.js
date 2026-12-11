@@ -133,8 +133,10 @@
   async function forwardIncomingMessage(msg) {
     const chatId = idString(msg.id?.remote) || idString(msg.from);
     if (!isPersonalChat(chatId)) return;
-    const text = String(msg.body ?? msg.caption ?? '') || (msg.type ? `[${msg.type}]` : '');
-    emit('incoming', { id: idString(msg.id), chatId, phone: await phoneOf(chatId), text, at: Date.now() });
+    const type = String(msg.type || '');
+    const text = String(msg.body ?? msg.caption ?? '') || (type ? `[${type}]` : '');
+    // type：消息类型（chat / image / video / ptv / document …），扩展据此识别「发来了视频」，不下载内容
+    emit('incoming', { id: idString(msg.id), chatId, phone: await phoneOf(chatId), text, type, at: Date.now() });
   }
 
   /** 自己发出的单聊消息（插件发的和手动发的都有，由扩展按「插件刚发过的内容」区分）。 */
@@ -307,6 +309,14 @@
       if (!target.exists) throw fail(MSG.NOT_REGISTERED, { code: 'NOT_REGISTERED' });
       await WPP().chat.openChatBottom(target.id);
       await WPP().chat.setInputText(text, target.id);
+      return true;
+    },
+
+    /** 打开这个号码的对话（「待我审核」点一条跳过去），不填内容、不发送。 */
+    async openChat({ phone }) {
+      const target = await resolveTarget(phone);
+      if (!target.exists) throw fail(MSG.NOT_REGISTERED, { code: 'NOT_REGISTERED' });
+      await WPP().chat.openChatBottom(target.id);
       return true;
     },
 

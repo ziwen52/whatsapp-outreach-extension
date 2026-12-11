@@ -31,6 +31,7 @@
     </div>
     <div id="contactName" class="customer">—</div>
     <div id="contactTags" class="tags" hidden>
+      <label>意向 <select id="contactIntent"></select></label>
       <label>阶段 <select id="contactStage"></select></label>
       <label>合作阶段 <select id="contactCoop"></select></label>
     </div>
@@ -45,13 +46,14 @@
     <p id="contactHint" class="hint"></p>
   </section>
 
-  <section id="reviewCard" class="card review-card" hidden>
-    <div class="label">待审核视频</div>
+  <section id="reviewCard" class="card review-card">
+    <div class="label">待我审核<span id="reviewCount"></span> <span class="muted">（点名字打开对话）</span></div>
+    <p id="reviewEmpty" class="muted">暂时没有要审核的。</p>
     <div id="reviewList"></div>
   </section>
 
   <section class="card">
-    <div class="label">最近动作 <span class="muted">（阶段变化、视频审核、人工接管）</span></div>
+    <div class="label">最近动作 <span class="muted">（识别填表、阶段变化、审核、人工接管）</span></div>
     <ul id="actionList" class="recent actions"></ul>
   </section>
 
@@ -172,11 +174,21 @@
         <tfoot id="reportFoot"></tfoot>
       </table>
     </div>
+    <div class="label gate-title">待我审核</div>
+    <div class="report-wrap">
+      <table class="report-table">
+        <thead>
+          <tr><th>关卡</th><th title="现在合作阶段是这个关卡的达人数">在等</th><th title="在等的达人里等得最久的">最久</th><th title="这段时间审完（从关卡改走）的个数">审完</th><th title="审完的那些平均等了多久（进关卡到我处理）">平均等待</th></tr>
+        </thead>
+        <tbody id="gateBody"></tbody>
+      </table>
+    </div>
     <button id="btnReportExport" type="button">导出 CSV</button>
     <p class="hint">
       回复率 = 收到回复数 ÷ 当天被联系的人数；只统计被插件联系过的客户，客户主动发来的不计入。<br>
       合计行的人数在整个范围内按号码去重（同一客户两天都回复只算 1 人）。<br>
-      新增成交：当天「阶段」被改成「已成交」的客户数。数据来自发送日志（v0.9.0 起记录）。
+      新增成交：当天「阶段」被改成「已成交」的客户数。数据来自发送日志（v0.9.0 起记录）。<br>
+      待我审核：「在等」「最久」看现在的数据表；「审完」「平均等待」按这段时间里合作阶段从关卡改走的记录算，在飞书表格里直接改的没有等待时间，不计入平均。
     </p>
   </div>
 
@@ -199,5 +211,6 @@
   <script type="module" src="report.js"></script>
   <script type="module" src="contact.js"></script>
   <script type="module" src="actions.js"></script>
+  <script type="module" src="review.js"></script>
 </body>
 </html>

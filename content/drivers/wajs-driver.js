@@ -217,6 +217,11 @@ export async function openAndFill(phone, text) {
   }
 }
 
+/** 打开这个号码的对话（不刷新页面，不填内容）。 */
+export async function openChat(phone) {
+  await call('openChat', { phone }, { timeout: 20_000 });
+}
+
 /** 人工模式：等用户在这个对话里发出新消息并已发出（最多 30 分钟，可通过 signal 取消）。 */
 export async function waitForOutgoing(phone, { signal } = {}) {
   try {

@@ -1,4 +1,4 @@
-// 从达人发来的消息里识别：TikTok 视频链接、TikTok 主页链接或 @用户名、关键词。纯函数，可在 Node 里自测。
+// 从达人发来的消息里识别：亚马逊主页链接、TikTok 视频链接、TikTok 主页链接或 @用户名、视频消息、关键词。纯函数，可在 Node 里自测。
 // 只做有把握的识别；拿不准的交给人工。
 
 const VIDEO_PATTERNS = [
@@ -28,6 +28,32 @@ export function findTikTokProfile(text) {
   if (link) return '';
   const mention = /(?:^|[\s(（:：,，])@([A-Za-z0-9_.]{2,24})(?![\w@])/.exec(s);
   return mention ? `@${mention[1].replace(/\.+$/, '')}` : '';
+}
+
+const AMAZON_PATTERNS = [
+  // 店铺页 amazon.com/shop/xxx、个人主页 amazon.com/gp/profile/amzn1.account.xxx（各国站点：amazon.co.uk、amazon.com.mx …）
+  /(?:https?:\/\/)?(?:www\.|smile\.|m\.)?amazon\.[a-z]{2,3}(?:\.[a-z]{2})?\/(?:shop\/[\w.~-]+|gp\/profile\/[\w.~-]+)/i,
+  // 短链接 amzn.to/xxx
+  /(?:https?:\/\/)?amzn\.to\/[A-Za-z0-9]+/i,
+];
+
+/** 消息里的亚马逊主页链接（店铺 /shop/、个人主页 /gp/profile/、短链接 amzn.to）；没有返回空。去掉链接后面的参数和句末标点，补上 https://。 */
+export function findAmazonProfile(text) {
+  const s = String(text ?? '');
+  for (const re of AMAZON_PATTERNS) {
+    const m = re.exec(s);
+    if (m) {
+      const link = m[0].replace(/[),.。，、!?！？]+$/, '');
+      return /^https?:\/\//i.test(link) ? link : `https://${link}`;
+    }
+  }
+  return '';
+}
+
+/** wa-js 的消息类型里算「视频」的：普通视频和圆形视频消息（只看类型，不下载）。 */
+export const VIDEO_MESSAGE_TYPES = Object.freeze(['video', 'ptv']);
+export function isVideoMessage(type) {
+  return VIDEO_MESSAGE_TYPES.includes(String(type ?? '').toLowerCase());
 }
 
 /** 关键词列表（逗号、顿号或换行分隔）。 */
@@ -69,7 +95,15 @@ export function runSelfTests() {
   const kw = 'received, got it, arrived, 收到了, 到了';
   check('收货关键词', [findKeyword('I just RECEIVED it!', kw), findKeyword('it arrived today', kw), findKeyword('包裹收到了', kw)], ['received', 'arrived', '收到了']);
   check('英文整词', [findKeyword('not yet arrivedx', kw), findKeyword('forgot it', 'got it')], ['', '']);
-  const total = 10;
+  check('亚马逊店铺 / 个人主页', [
+    findAmazonProfile('my store https://www.amazon.com/shop/amyhair?ref_=cm_sw_r_cp. thanks'),
+    findAmazonProfile('amazon.co.uk/shop/bea-wigs'),
+    findAmazonProfile('https://www.amazon.com/gp/profile/amzn1.account.AE3XYZ123/ref=cm_cr'),
+  ], ['https://www.amazon.com/shop/amyhair', 'https://amazon.co.uk/shop/bea-wigs', 'https://www.amazon.com/gp/profile/amzn1.account.AE3XYZ123']);
+  check('亚马逊短链接', findAmazonProfile('here: https://amzn.to/3AbCdEf!'), 'https://amzn.to/3AbCdEf');
+  check('不是亚马逊主页', [findAmazonProfile('https://www.amazon.com/dp/B0ABC12345'), findAmazonProfile('I love amazon.com')], ['', '']);
+  check('视频消息类型', [isVideoMessage('video'), isVideoMessage('ptv'), isVideoMessage('image'), isVideoMessage('')], [true, true, false, false]);
+  const total = 14;
   console.log(`coop-detect.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

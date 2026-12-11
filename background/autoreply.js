@@ -1,8 +1,12 @@
-// 回复识别（v0.14.0 起不自动回复）。
+// 收到达人消息（v0.14.0 起不自动回复；v0.15.0 加了合作流程的识别规则）。
 //
-// 收到对方新消息时：去重 → 回复识别（数据表里这个号码的记录改为「主动联系·等待Amazon主页」，写「最后回复时间」「最后客户消息」；
+// 收到对方新消息时：去重 → 不在数据表里的号码自动建档（来源「主动联系」，合作阶段「收集资料」，设置 autoCreateInbound）
+//   → 回复识别（数据表里这个号码的记录改为「主动联系·等待Amazon主页」，写「最后回复时间」「最后客户消息」；
 //   只改 未建联 / 已建联·等待回复 / 发送失败 / 跳过 / 待跟进 / 已结束-无回复；「发送中」和自定义状态只写时间）
-//   → 拒绝词 / 黑名单（已拒绝 + 黑名单 + 合作阶段「不感兴趣」）→ 按消息自动推进合作阶段（background/coop.js）
+//   → 拒绝词（状态「已拒绝」+ 合作阶段「不感兴趣」，不拉黑）/ 黑名单：到此为止
+//   → 识别规则（shared/flow.js 的 readIncoming）：亚马逊主页、TK 账号写进空列（已有不同的值存成「新值」待我选），
+//     收集资料 + 两项都齐 → 资料待审核，待验证视频 + 视频消息 → 视频待审核，都通知我；识别结果存在 contacts[号码].signals
+//   → 关卡阶段（等我审核）：只通知我（同一达人 10 分钟一次），不推进
 //   → 人工接管中就不打扰，否则弹桌面通知让我处理；联系人的第一次回复时间、最后一条消息时间记在 autoreply_state。
 // 我手动发了消息 → 人工接管（background/coop.js 的 onOutgoing）。
 //
@@ -10,16 +14,18 @@
 // 保留但 v0.14.0 暂时没有调用方：v0.15 的 AI 回复（MiniMax 按规则生成回复）会复用。
 //
 // 状态存在 chrome.storage.local 的 autoreply_state 键：
-//   { contacts: { 号码: { firstReplyAt, lastIncomingAt, rules: { 话术id: 回复时间 | 'pending' }, replyTimes } },
+//   { contacts: { 号码: { firstReplyAt, lastIncomingAt, rules: { 话术id: 回复时间 | 'pending' }, replyTimes,
+//                         signals: { amazon: { value, at }, tk: { value, at }, video: { at }, pending: { 列名: { value, at } } } } },
 //     pending: [待发送的回复], sentLog: [最近一小时的发送时间], recent: [最近 10 条记录], seenIds: [] }
 import * as ds from '../datasource/index.js';
-import { STATUS, REPLY_UPDATABLE, COOP } from '../datasource/index.js';
+import { STATUS, REPLY_UPDATABLE, COOP, SOURCE, BY, FLOW_STAGES, stageInfo } from '../datasource/index.js';
+import { readIncoming, shouldCreateRecord, formatTime } from '../shared/flow.js';
 import { matchRefusal, lastMessageText, parseDateTime } from '../shared/followup.js';
 import { logEvent, firstContactAt, EVENT } from '../shared/events.js';
-import { addToBlacklist, blacklistSet } from '../shared/blacklist.js';
+import { blacklistSet } from '../shared/blacklist.js';
 import { KEYS, get, update, withLock, getSettings } from '../shared/storage.js';
 import { getImage } from '../shared/images.js';
-import { notePluginSend, addAction } from '../shared/coop-state.js';
+import { notePluginSend, addAction, noteStageEntered } from '../shared/coop-state.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { getRunState, runExclusive } from './queue.js';
 import * as coop from './coop.js';
@@ -105,37 +111,113 @@ async function scheduleProcessing() {
 
 // ---------- 收到新消息 ----------
 
-/** 回复识别：更新数据表里这个号码的记录。返回匹配到的记录。 */
-async function markReplied(phone, at, text) {
-  const records = (await ds.listAll()).filter((r) => r.手机号 === phone);
+/**
+ * 回复识别：更新数据表里这个号码的记录（records 是这个号码的全部记录）。
+ * 拒绝词：状态「已拒绝」、不再跟进，合作阶段在流程里的改成「不感兴趣」（不拉黑，v0.15.0 起）。
+ */
+async function markReplied(phone, at, text, records) {
   const time = formatDateTime(new Date(at));
   const settings = await getSettings();
   const refusal = matchRefusal(text, settings.refusalKeywords);
-  if (refusal && records.length) {
-    await addToBlacklist(phone, `回复了拒绝词「${refusal}」`);
-    log.step('对方回复了拒绝词，标为已拒绝并加入黑名单', { phone, result: refusal });
-  }
-  const refusedStage = COOP.refused;
+  if (refusal && records.length) log.step('对方回复了拒绝词，标为已拒绝、不再跟进', { phone, result: refusal });
   for (const r of records) {
     const fields = { 最后回复时间: time, 最后客户消息: lastMessageText({ text }) };
     if (refusal && r.状态 !== STATUS.SENDING) {
       fields.状态 = STATUS.REFUSED;
       fields.下次跟进时间 = '';
-      fields.失败原因 = `对方回复了拒绝词「${refusal}」，已加入黑名单`;
-      if (refusedStage) fields.合作阶段 = refusedStage; // 合作阶段改为「不感兴趣」
+      fields.失败原因 = `对方回复了拒绝词「${refusal}」`;
     } else if (REPLY_UPDATABLE.includes(r.状态)) {
       fields.状态 = STATUS.REPLIED;
       fields.下次跟进时间 = '';
     }
     try {
-      await ds.updateRecord(r.id, fields);
+      if (refusal && r.状态 !== STATUS.SENDING && FLOW_STAGES.includes(String(r.合作阶段 ?? '').trim())) {
+        await ds.changeStage(r, COOP.refused, { by: BY.RULE, reason: `回复了拒绝词「${refusal}」`, fields });
+      } else {
+        await ds.updateRecord(r.id, fields);
+      }
     } catch (err) {
       log.warn('写入回复状态失败', err.message);
     }
   }
   const when = Number.isFinite(at) ? at : Date.now();
   await logEvent({ type: EVENT.REPLY, phone, at: when, contacted: await wasContacted(phone, when, records) }, { oncePerDay: true });
-  return records;
+  return refusal;
+}
+
+/** 主动联系的新号码：建档（来源「主动联系」，合作阶段「收集资料」，状态「主动联系·等待Amazon主页」）。返回新记录，失败返回 null。 */
+async function createInboundRecord(phone, at) {
+  try {
+    const [record] = await ds.addRecords([
+      { 手机号: phone, 状态: STATUS.REPLIED, 合作阶段: COOP.collect, 来源: SOURCE.INBOUND, 最后回复时间: formatTime(at) },
+    ]);
+    if (!record) return null;
+    await noteStageEntered(phone, COOP.collect, at);
+    await logEvent({ type: EVENT.CREATED, phone, to: COOP.collect });
+    await addAction({ kind: 'stage', phone, name: phone, label: `主动联系的新号码，已建档（${COOP.collect}）` });
+    log.step('主动联系的号码已建档', { phone, result: COOP.collect });
+    return record;
+  } catch (err) {
+    log.warn('自动建档失败', err.message);
+    return null;
+  }
+}
+
+const GATE_NOTICE = {
+  [COOP.profileReview]: (who) => [`${who} 的资料齐了，请审核`, '亚马逊主页和 TK 账号都有了，在侧边栏「待我审核」里看。'],
+  [COOP.videoReview]: (who) => [`${who} 发来了视频，请审核`, '在侧边栏「待我审核」里核对后点通过、重录或标记骗子。'],
+};
+
+/**
+ * 识别规则：写亚马逊主页 / TK 账号（只写空列，不一样的新值存起来待选），满足条件时推进到关卡并通知我。
+ * 返回 { record（更新后的）, advanced（推进到的关卡，没有为空） }。
+ */
+async function applySignals(record, phone, text, type, at) {
+  const read = readIncoming(record, text, type);
+  const { found } = read;
+  if (found.amazon || found.tk || found.video || Object.keys(read.pending).length) {
+    await patchState((s) => ({
+      contacts: contactWith(s, phone, (c) => {
+        const sig = { ...(c.signals || {}), pending: { ...(c.signals?.pending || {}) } };
+        if (found.amazon) sig.amazon = { value: found.amazon, at };
+        if (found.tk) sig.tk = { value: found.tk, at };
+        if (found.video) sig.video = { at };
+        for (const [col, value] of Object.entries(read.pending)) sig.pending[col] = { value, at };
+        return { ...c, signals: sig };
+      }),
+    }));
+  }
+  if (!record) return { record, advanced: '' };
+  let current = record;
+  if (Object.keys(read.fill).length) {
+    try {
+      const updated = await ds.updateRecord(record.id, read.fill);
+      const skipped = updated?.skippedColumns || [];
+      const wrote = Object.fromEntries(Object.entries(read.fill).filter(([k]) => !skipped.includes(k)));
+      current = { ...record, ...wrote };
+      if (Object.keys(wrote).length) {
+        await addAction({ kind: 'stage', phone, name: record.客户名 || phone, label: `识别到${Object.keys(wrote).join('、')}，已填入`, prev: Object.fromEntries(Object.keys(wrote).map((k) => [k, record[k] ?? ''])), next: wrote });
+        log.step('识别到达人资料，已填入', { phone, result: Object.keys(wrote).join('、') });
+      }
+    } catch (err) {
+      log.warn('写入识别到的资料失败', err.message);
+    }
+  }
+  if (Object.keys(read.pending).length) log.step('识别到和表里不一样的新值，等我选', { phone, result: Object.keys(read.pending).join('、') });
+  // 用写入之后的值重新判断（飞书表格缺列时没写进去，就不推进）
+  const advance = readIncoming(current, '', type).advance;
+  if (!advance) return { record: current, advanced: '' };
+  try {
+    const from = current.合作阶段;
+    const updated = await ds.changeStage(current, advance, { by: BY.RULE, reason: advance === COOP.videoReview ? '收到视频消息' : '亚马逊主页和 TK 账号都有了' });
+    await addAction({ kind: 'stage', phone, name: current.客户名 || phone, label: `${from} → ${advance}`, prev: { 合作阶段: from }, next: { 合作阶段: advance } });
+    const [title, body] = GATE_NOTICE[advance](current.客户名 || phone);
+    await coop.notify(`gate:${phone}:${advance}`, title, body);
+    return { record: { ...current, ...updated }, advanced: advance };
+  } catch (err) {
+    log.warn('推进到审核关卡失败', err.message);
+    return { record: current, advanced: '' };
+  }
 }
 
 /**
@@ -150,6 +232,34 @@ async function wasContacted(phone, at, records) {
   );
 }
 
+/**
+ * 「待我审核」里选新值：use 为真时把识别到的新值写进这一列（覆盖原来的），否则忽略；两种都把这条新值收起来。
+ */
+export function chooseValue({ phone, column, use }) {
+  return serial(async () => {
+    const state = await getAutoReplyState();
+    const pending = state.contacts[phone]?.signals?.pending?.[column];
+    if (!pending) throw new Error('这条新值已经处理过了');
+    if (use) {
+      if (!['亚马逊主页', 'TK 账号'].includes(column)) throw new Error('不认识的列');
+      const record = (await ds.listAll()).find((r) => r.手机号 === phone);
+      if (!record) throw new Error('数据表里找不到这位达人');
+      const prev = record[column] ?? '';
+      await ds.updateRecord(record.id, { [column]: pending.value });
+      await addAction({ kind: 'stage', phone, name: record.客户名 || phone, label: `${column}换成新值`, prev: { [column]: prev }, next: { [column]: pending.value } });
+      log.step('换成识别到的新值', { phone, result: column });
+    }
+    await patchState((s) => ({
+      contacts: contactWith(s, phone, (c) => {
+        const p = { ...(c.signals?.pending || {}) };
+        delete p[column];
+        return { ...c, signals: { ...(c.signals || {}), pending: p } };
+      }),
+    }));
+    return {};
+  });
+}
+
 /** 内容脚本报告的新消息（只有对方发来的）。 */
 export async function onIncoming(tabId, msg) {
   await serial(() => handleIncoming(msg));
@@ -158,7 +268,7 @@ export async function onIncoming(tabId, msg) {
 
 async function handleIncoming(msg) {
   {
-    const { id = '', phone = '', chatId = '', text = '', at = Date.now() } = msg;
+    const { id = '', phone = '', chatId = '', text = '', type = '', at = Date.now() } = msg;
     const state = await getAutoReplyState();
     if (id && state.seenIds.includes(id)) return {};
     await patchState((s) => ({ seenIds: id ? [id, ...s.seenIds].slice(0, SEEN_LIMIT) : s.seenIds }));
@@ -170,7 +280,17 @@ async function handleIncoming(msg) {
     }
 
     const settings = await getSettings();
-    const records = await markReplied(phone, at, text);
+    const blacklisted = (await blacklistSet()).has(phone);
+    let records = (await ds.listAll()).filter((r) => r.手机号 === phone);
+    let created = false;
+    if (shouldCreateRecord({ phone, chatId, exists: records.length > 0, blacklisted, enabled: settings.autoCreateInbound !== false })) {
+      const rec = await createInboundRecord(phone, at);
+      if (rec) {
+        records = [rec];
+        created = true;
+      }
+    }
+    const refusal = await markReplied(phone, at, text, records);
     let record = records[0] || null;
     const name = record?.客户名 || '';
     // 记录客户的第一次回复时间、最后一条消息时间
@@ -179,14 +299,25 @@ async function handleIncoming(msg) {
     }));
     const note = (detail) => patchState((s) => ({ recent: withRecent(s.recent, { phone, name, result: '已识别', detail }) }));
 
-    // 回复了拒绝词或在黑名单里的号码：永不再联系（拒绝词已在 markReplied 里把阶段改为「不感兴趣」）
-    if (matchRefusal(text, settings.refusalKeywords) || (await blacklistSet()).has(phone)) {
-      await note('拒绝词 / 黑名单，不再联系');
+    // 回复了拒绝词（markReplied 已改成已拒绝 / 不感兴趣）或在黑名单里的号码：不再处理
+    if (refusal || blacklisted) {
+      await note(refusal ? '回复了拒绝词，不再跟进' : '黑名单，不再联系');
       return {};
     }
 
-    // 按消息自动推进合作阶段
-    record = await coop.autoAdvance(record, text, settings);
+    // 识别规则：亚马逊主页、TK 账号、视频消息 → 填表、推进到审核关卡并通知我
+    const sig = await applySignals(record, phone, text, type, at);
+    record = sig.record;
+    if (sig.advanced) {
+      await note(`已推进到「${sig.advanced}」，等我审核`);
+      return {};
+    }
+    // 关卡阶段（等我审核）：只通知，不推进
+    if (record && stageInfo(record.合作阶段)?.gate) {
+      await coop.notify(`gatewait:${phone}`, `${name || phone} 又发来消息（${record.合作阶段}，等你审核）`, String(text).slice(0, 80), { throttleMs: NOTIFY_MS });
+      await note(`${record.合作阶段}，已通知我`);
+      return {};
+    }
 
     // 人工接管中：我正在自己聊，不打扰；否则通知我处理
     if ((await coop.takeoverStatus(phone, record)).active) {
@@ -194,9 +325,10 @@ async function handleIncoming(msg) {
       return {};
     }
     if (record || !settings.autoReplyOnlyKnown) {
-      await coop.notify(`incoming:${phone}`, `${name || phone} 发来消息，需要你处理`, String(text).slice(0, 80), { throttleMs: NOTIFY_MS });
+      const title = created ? `新号码 ${phone} 主动联系，已建档` : `${name || phone} 发来消息，需要你处理`;
+      await coop.notify(`incoming:${phone}`, title, String(text).slice(0, 80), { throttleMs: NOTIFY_MS });
     }
-    await note(record ? '已通知我处理' : '数据表里没有这个号码');
+    await note(created ? '主动联系，已建档并通知我' : record ? '已通知我处理' : '数据表里没有这个号码');
     return {};
   }
 }

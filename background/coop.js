@@ -1,20 +1,17 @@
-// 达人合作的自动化（后台）：按消息自动推进合作阶段（可撤销）、视频审核、人工接管、桌面通知。
-// 状态在 shared/coop-state.js（coop_state 键）；数据表只通过 datasource/index.js 读写。
-//
-// 自动推进只做有把握的情况，其余由人工修改：
-//   1. 消息里有 TikTok 视频链接 → 写「视频链接」，阶段改为「视频已发布」（COOP.video），通知我审核；
-//   2. 消息里有 TikTok 主页链接或 @用户名，且当前阶段是「已建联」（first）→ 写「TK 账号」，阶段改为「有意向」（interested）；
-//   3. 消息命中「收货」关键词，且当前阶段是「已寄样」（shipped）→ 阶段改为「已收货」（received）。
-// 每次自动推进都记进「最近动作」和日志，侧边栏可以一键撤销。
+// 达人合作（后台）：「待我审核」的操作、下单后问收货的提醒、跳到聊天、人工接管、桌面通知、撤销最近动作。
+// 状态在 shared/coop-state.js（coop_state 键）；数据表只通过 datasource/index.js 读写，合作阶段一律用 ds.changeStage。
+// 收到消息时的识别规则在 background/autoreply.js（规则本身是 shared/flow.js 的纯函数）。
 //
 // 人工接管：插件之外、我自己在对话里发出的消息（插件发的会先记在 pluginSends 里，回报时对得上就不算）
 //   → 人工跟进 takeoverHours 小时（或永久）：这段时间他再发消息不通知我（以后的自动回复也不回），数据表「人工跟进」列写「人工跟进中（至 …）」；
 //   清空这一列、或在侧边栏 / 数据表点「结束」即结束。
+// 合作阶段「人工讲解」本身就是永久人工（schema.js 里 talker: 'human'，v0.16 的 AI 不回复），离开这个阶段自动解除，不写「人工跟进」列。
 import * as ds from '../datasource/index.js';
-import { COOP } from '../datasource/index.js';
+import { COOP, BY, mapOldStage } from '../datasource/index.js';
 import { getSettings } from '../shared/storage.js';
-import { getCoopState, patchCoopState, addAction, consumePluginEcho, takeoverText } from '../shared/coop-state.js';
-import { findTikTokVideo, findTikTokProfile, findKeyword } from '../shared/coop-detect.js';
+import { getCoopState, patchCoopState, addAction, consumePluginEcho, takeoverText, setReceipt } from '../shared/coop-state.js';
+import { receiptTick } from '../shared/flow.js';
+import { logEvent, EVENT } from '../shared/events.js';
 import { createLogger } from '../shared/logger.js';
 
 const log = createLogger('合作');
@@ -63,64 +60,11 @@ export async function onNotificationClicked(id) {
 
 const who = (r) => r?.客户名 || r?.手机号 || '';
 
-// ---------- 自动推进 ----------
-
-/**
- * 按这条消息自动推进合作阶段。返回推进后的记录（没推进就原样返回）。
- */
-export async function autoAdvance(record, text, settings) {
-  if (!record || !settings.autoAdvanceEnabled) return record;
-  const co = COOP;
-  const stage = String(record.合作阶段 ?? '').trim();
-  let fields = null;
-  let label = '';
-  let reviewNeeded = false;
-  const video = findTikTokVideo(text);
-  if (video && co.video && stage !== co.done) {
-    fields = { 视频链接: video };
-    if (stage !== co.video) fields.合作阶段 = co.video;
-    if (String(record.视频审核结果 ?? '').trim()) fields.视频审核结果 = '';
-    label = stage === co.video ? '收到新的视频链接' : `收到视频链接：${stage || '空'} → ${co.video}`;
-    reviewNeeded = true;
-  } else if (!video && co.first && co.interested && stage === co.first) {
-    const profile = findTikTokProfile(text);
-    if (profile) {
-      fields = { 'TK 账号': profile, 合作阶段: co.interested };
-      label = `收到 TikTok 账号 ${profile}：${co.first} → ${co.interested}`;
-    }
-  }
-  if (!fields && co.shipped && co.received && stage === co.shipped) {
-    const kw = findKeyword(text, settings.receivedKeywords);
-    if (kw) {
-      fields = { 合作阶段: co.received };
-      label = `收到「${kw}」：${co.shipped} → ${co.received}`;
-    }
-  }
-  if (!fields) return record;
-  const prev = Object.fromEntries(Object.keys(fields).map((k) => [k, record[k] ?? '']));
-  let updated;
-  try {
-    updated = await ds.updateRecord(record.id, fields);
-  } catch (err) {
-    log.warn('自动推进阶段失败', err.message);
-    return record;
-  }
-  const skipped = updated?.skippedColumns || [];
-  const wrote = Object.fromEntries(Object.entries(fields).filter(([k]) => !skipped.includes(k)));
-  if (!Object.keys(wrote).length) return record;
-  await addAction({ kind: 'stage', phone: record.手机号, name: who(record), label, prev, next: wrote });
-  log.step('自动推进合作阶段', { phone: record.手机号, result: label });
-  if (reviewNeeded) {
-    await notify(`video:${record.手机号}`, '达人发来了视频，请审核', `${who(record)}：${video}\n在侧边栏「待审核视频」里核对 @品牌账号、品牌标签和合作标注。`);
-  }
-  return { ...record, ...updated };
-}
-
 async function recordByPhone(phone) {
   return (await ds.listAll()).find((r) => r.手机号 === phone) || null;
 }
 
-/** 撤销一条最近动作（阶段推进、视频审核）：把那几列改回原来的值。 */
+/** 撤销一条最近动作：把那几列改回原来的值（合作阶段经过 changeStage，算我改的）。 */
 export async function undoAction(id) {
   const state = await getCoopState();
   const action = state.actions.find((a) => a.id === id);
@@ -129,23 +73,124 @@ export async function undoAction(id) {
   if (!action.prev) throw new Error('这条动作不能撤销');
   const record = await recordByPhone(action.phone);
   if (!record) throw new Error('数据表里找不到这位达人了');
-  await ds.updateRecord(record.id, action.prev);
+  const { 合作阶段: stage, ...rest } = action.prev;
+  const after = action.next?.合作阶段;
+  if (stage !== undefined && after !== undefined && mapOldStage(record.合作阶段) !== after) {
+    throw new Error(`合作阶段后来又改成了「${mapOldStage(record.合作阶段) || '空'}」，不能撤销这一步`);
+  }
+  if (stage !== undefined) await ds.changeStage(record, stage, { by: BY.ME, reason: `撤销：${action.label}`, fields: rest });
+  else if (Object.keys(rest).length) await ds.updateRecord(record.id, rest);
   await patchCoopState((s) => ({ actions: s.actions.map((a) => (a.id === id ? { ...a, undone: true } : a)) }));
   log.step('撤销动作', { phone: action.phone, result: action.label });
   return {};
 }
 
-/** 视频审核：pass → 视频审核结果「通过」、阶段改为「已完成」；否则「需修改」。 */
-export async function reviewVideo({ phone, pass }) {
-  const co = COOP;
+// ---------- 待我审核 ----------
+
+/**
+ * 每个关卡（和「人工讲解」）能做的操作：to 改成的阶段，need 必须填的（policy 合作政策 / reason 原因），field 原因写进哪一列。
+ * 骗子在侧边栏要二次确认。
+ */
+export const REVIEW_ACTIONS = Object.freeze({
+  [COOP.profileReview]: {
+    pass: { to: COOP.videoPending, label: '资料审核通过', need: 'policy' },
+    reject: { to: COOP.unqualified, label: '资料审核不通过', need: 'reason' },
+    back: { to: COOP.collect, label: '资料有误，退回', need: 'reason' },
+  },
+  [COOP.videoReview]: {
+    pass: { to: COOP.signup, label: '视频审核通过' },
+    redo: { to: COOP.videoPending, label: '请对方重录', need: 'reason' },
+    scam: { to: COOP.scam, label: '标记骗子' },
+  },
+  [COOP.signupReview]: {
+    confirm: { to: COOP.manual, label: '已确认收到报名' },
+    back: { to: COOP.signup, label: '报名没收到，退回' },
+  },
+  [COOP.manual]: {
+    ordered: { to: COOP.ordered, label: '已下单' },
+  },
+});
+
+/** 「待我审核」里点的操作：gate 是我看到的阶段（防止期间被改过），action 见 REVIEW_ACTIONS。 */
+export async function reviewAction({ phone, gate, action, reason = '', policy = '' }) {
+  const spec = REVIEW_ACTIONS[gate]?.[action];
+  if (!spec) throw new Error('不认识的审核操作');
   const record = await recordByPhone(phone);
   if (!record) throw new Error('数据表里找不到这位达人');
-  const fields = pass ? { 视频审核结果: '通过', ...(co.done ? { 合作阶段: co.done } : {}) } : { 视频审核结果: '需修改' };
-  const prev = Object.fromEntries(Object.keys(fields).map((k) => [k, record[k] ?? '']));
-  await ds.updateRecord(record.id, fields);
-  const label = pass ? `视频审核通过${co.done ? `：${record.合作阶段 || '空'} → ${co.done}` : ''}` : '视频需要修改';
-  await addAction({ kind: 'review', phone, name: who(record), label, prev, next: fields });
-  log.step('视频审核', { phone, result: label });
+  const stage = mapOldStage(record.合作阶段);
+  if (stage !== gate) throw new Error(`这位达人的合作阶段已经变成「${stage || '空'}」了，请刷新`);
+  reason = String(reason ?? '').trim();
+  policy = String(policy ?? '').trim();
+  if (spec.need === 'policy' && !policy) throw new Error('请先填写合作政策');
+  if (spec.need === 'reason' && !reason) throw new Error('请填写原因');
+  const fields = {};
+  if (spec.need === 'policy') fields.合作政策 = policy;
+  if (spec.need === 'reason') fields.审核备注 = reason;
+  const prev = { 合作阶段: stage, ...Object.fromEntries(Object.keys(fields).map((k) => [k, record[k] ?? ''])) };
+  const updated = await ds.changeStage(record, spec.to, { by: BY.ME, reason: reason || spec.label, fields });
+  if (gate !== COOP.manual) await logEvent({ type: EVENT.REVIEW, phone, gate, result: spec.label, ...(reason ? { reason: reason.slice(0, 100) } : {}) });
+  const label = `${spec.label}：${stage} → ${spec.to}`;
+  await addAction({ kind: 'review', phone, name: who(record), label, prev, next: { 合作阶段: spec.to, ...fields } });
+  log.step('审核', { phone, result: label });
+  const skipped = updated?.skippedColumns || [];
+  return { skipped: Object.keys(fields).filter((k) => skipped.includes(k)) };
+}
+
+// ---------- 下单后问收货 ----------
+
+export const ALARM_RECEIPT = 'wa-outreach:receipt-check';
+
+/** 定时检查（chrome.alarms 每 30 分钟）：到了第 N 天就通知「该问 XX 是否收到了」，并在「待我审核」里列出来。 */
+export async function receiptCheck(now = Date.now()) {
+  const state = await getCoopState();
+  const phones = Object.keys(state.receipt);
+  if (!phones.length) return 0;
+  const records = await ds.listAll();
+  let fired = 0;
+  for (const phone of phones) {
+    const record = records.find((r) => r.手机号 === phone);
+    if (!record || mapOldStage(record.合作阶段) !== COOP.ordered) {
+      await setReceipt(phone, null); // 已经不是「已下单」（在飞书表格里直接改了、删了）：取消
+      continue;
+    }
+    const { entry, fire } = receiptTick(state.receipt[phone], now);
+    if (!fire) continue;
+    await setReceipt(phone, entry);
+    fired += 1;
+    await notify(`receipt:${phone}:${entry.sent}`, `该问 ${who(record)} 是否收到了`, `下单后第 ${entry.days[entry.sent - 1]} 天（第 ${entry.sent} 次提醒）。收到了就在侧边栏把阶段改成「${COOP.received}」。`);
+    log.step('提醒问收货', { phone, result: `第 ${entry.sent} 次` });
+  }
+  return fired;
+}
+
+/** 「待我审核」里点「已问过」：这次提醒收起来；后面还有提醒的照常，全部提醒完的删掉。 */
+export async function receiptAsked(phone) {
+  const state = await getCoopState();
+  const entry = state.receipt[phone];
+  if (!entry) return {};
+  await setReceipt(phone, entry.next ? { ...entry, dueAt: 0 } : null);
+  return {};
+}
+
+// ---------- 跳到聊天 ----------
+
+const WA_URL_PATTERN = 'https://web.whatsapp.com/*';
+
+/** 切到 WhatsApp 网页版并打开这个号码的对话：wa-js 不刷新页面；DOM 驱动跳转 /send 链接（会刷新，所以正在发送时不跳）。 */
+export async function openChat(phone, { busy = false } = {}) {
+  if (!/^\d{6,15}$/.test(String(phone))) throw new Error('号码不对');
+  const [tab] = await chrome.tabs.query({ url: WA_URL_PATTERN });
+  if (!tab) throw new Error('没有打开 WhatsApp 网页版');
+  await chrome.tabs.update(tab.id, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  const settings = await getSettings();
+  if (settings.sendDriver === 'wajs') {
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'wa:openChat', phone }).catch((err) => ({ ok: false, error: err.message }));
+    if (res?.ok) return {};
+    log.warn('wa-js 打开对话失败，改用链接', res?.error || '');
+  }
+  if (busy) throw new Error('正在发送消息，等这一条处理完再跳转（跳转会刷新页面）');
+  await chrome.tabs.update(tab.id, { url: `https://web.whatsapp.com/send?phone=${phone}` });
   return {};
 }
 

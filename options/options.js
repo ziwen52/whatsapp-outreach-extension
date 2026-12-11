@@ -1,6 +1,6 @@
 // 设置页：数据源、发送驱动、品牌、默认称呼、收到达人消息（人工接管、自动推进）、自动跟进、AI 助手（options/ai-settings.js）、日志、发送节奏。
 // 开场白、跟进话术和参考素材在「话术管理」页（scripts/）。
-import { DATA_SOURCE_OPTIONS } from '../datasource/index.js';
+import { DATA_SOURCE_OPTIONS, getStageBackup, intentOptions, INTENT_UNKNOWN } from '../datasource/index.js';
 import * as feishu from '../datasource/feishu-sheet.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
 import { getLibrary, PURPOSE, MAX_BRAND_IMAGES, normalizeBrand, usedImageIds } from '../shared/scripts.js';
@@ -319,6 +319,27 @@ $('btnOpenScripts').addEventListener('click', async () => {
 
 // ---------- 人工接管 ----------
 
+/** 下单后问收货的天数（最多 3 个，空的不算）。 */
+function readReceiptDays() {
+  const days = [];
+  for (const id of ['receiptDay1', 'receiptDay2', 'receiptDay3']) {
+    const raw = $(id).value.trim();
+    if (!raw) continue;
+    const n = Math.floor(Number(raw));
+    if (!(n >= 1 && n <= 365)) return { error: '问收货的天数要填 1~365 之间的整数（不需要的空着）。' };
+    days.push(n);
+  }
+  return { values: { receiptAskDays: [...new Set(days)].sort((a, b) => a - b) } };
+}
+
+/** 意向选项：每行一个，去重，「未判断」去掉（固定在最后）。 */
+function readIntentOptions() {
+  const list = [...new Set($('intentOptions').value.split(/[\n,，]/).map((s) => s.trim()).filter((s) => s && s !== INTENT_UNKNOWN))];
+  if (!list.length) return { error: '意向选项至少要有一个。' };
+  if (list.some((s) => s.length > 20)) return { error: '意向选项每个最多 20 个字。' };
+  return { values: { intentOptions: list } };
+}
+
 function readTakeover() {
   const n = Math.floor(Number($('takeoverHours').value));
   if (!(n >= 1)) return { error: '人工跟进的小时数要填大于 0 的整数。' };
@@ -381,8 +402,13 @@ async function init() {
   $('autoReplyOnlyKnown').checked = Boolean(settings.autoReplyOnlyKnown);
   $('takeoverHours').value = settings.takeoverHours;
   $('takeoverForever').checked = Boolean(settings.takeoverForever);
-  $('autoAdvanceEnabled').checked = Boolean(settings.autoAdvanceEnabled);
-  $('receivedKeywords').value = settings.receivedKeywords || '';
+  $('autoCreateInbound').checked = settings.autoCreateInbound !== false;
+  const days = Array.isArray(settings.receiptAskDays) ? settings.receiptAskDays : [];
+  ['receiptDay1', 'receiptDay2', 'receiptDay3'].forEach((id, i) => ($(id).value = days[i] ?? ''));
+  $('intentOptions').value = intentOptions(settings).filter((v) => v !== INTENT_UNKNOWN).join('\n');
+  const backup = await getStageBackup();
+  $('stageBackupInfo').textContent = backup?.records?.length ? `共 ${backup.records.length} 条。` : '（这台电脑上没有需要迁移的旧阶段。）';
+  $('btnStageBackup').disabled = !backup?.records?.length;
   await initAiSettings();
 }
 
@@ -393,6 +419,8 @@ $('btnSave').addEventListener('click', async () => {
   const pacing = readPacing();
   scriptLib = await getLibrary(await getSettings()); // 话术管理页可能刚改过
   const takeover = readTakeover();
+  const receipt = readReceiptDays();
+  const intent = readIntentOptions();
   const followUp = readFollowUp();
   const usingFeishu = checked?.value === 'feishu-sheet';
   let feishuError = '';
@@ -415,7 +443,9 @@ $('btnSave').addEventListener('click', async () => {
     (!(retention >= 7 && retention <= 3650) ? '日志保留天数要在 7~3650 之间。' : '') ||
     feishuError ||
     pacing.error ||
-    takeover.error;
+    takeover.error ||
+    receipt.error ||
+    intent.error;
   $('pacingError').hidden = !error;
   $('pacingError').textContent = error || '';
   if (error) return;
@@ -433,8 +463,9 @@ $('btnSave').addEventListener('click', async () => {
     autoReplyOnlyKnown: $('autoReplyOnlyKnown').checked,
     ...takeover.values,
     takeoverForever: $('takeoverForever').checked,
-    autoAdvanceEnabled: $('autoAdvanceEnabled').checked,
-    receivedKeywords: $('receivedKeywords').value.trim(),
+    autoCreateInbound: $('autoCreateInbound').checked,
+    ...receipt.values,
+    ...intent.values,
   });
   buildRoundRows(saved);
   // 删掉的品牌或示意图：不再被任何话术、品牌用到的图片一并删除
@@ -461,3 +492,16 @@ $('btnSave').addEventListener('click', async () => {
 });
 
 init();
+
+// v0.15.0 迁移备份：旧合作阶段导出成 JSON（只在本机，含手机号，妥善保管）
+$('btnStageBackup').addEventListener('click', async () => {
+  const backup = await getStageBackup();
+  if (!backup?.records?.length) return;
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `合作阶段迁移备份-v0.15.0.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  log.step('导出合作阶段迁移备份', { result: `${backup.records.length} 条` });
+});

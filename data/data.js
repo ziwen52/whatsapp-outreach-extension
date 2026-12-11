@@ -1,7 +1,7 @@
 // 数据表页面：导入（粘贴 / CSV）、导出、筛选、搜索、单元格编辑、批量删除和改回未建联。
 // 所有数据读写都通过 datasource/index.js。
 import * as ds from '../datasource/index.js';
-import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted, normalizeStage, STAGE_LIST, STOP_STAGES, DEAL_STAGE, COOP, VIDEO_REVIEW_OPTIONS } from '../datasource/index.js';
+import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted, normalizeStage, STAGE_LIST, STOP_STAGES, DEAL_STAGE, COOP, BY, VIDEO_REVIEW_OPTIONS, intentOptions, normalizeIntent, INTENT_UNKNOWN } from '../datasource/index.js';
 import { ADDRESS_FIELDS, saveAddress, getAddress, deleteAddress, formatAddress } from '../shared/address.js';
 import { normalizePhone } from '../shared/phone.js';
 import { parseCSV, toCSV } from '../shared/csv.js';
@@ -17,10 +17,12 @@ const $ = (id) => document.getElementById(id);
 const NO_STAGE = '__none__'; // 阶段筛选 / 批量修改里的「空」
 const tags = { stages: STAGE_LIST, stopStages: STOP_STAGES, dealStage: DEAL_STAGE }; // 阶段的选项（固定）
 let brandNames = []; // 设置里配置的品牌（「合作品牌」下拉框）
-const coop = COOP; // 合作阶段（固定）
+let intents = intentOptions({}); // 意向选项（设置里可自定义，最后一个是「未判断」）
+const coop = COOP; // 合作阶段（固定流程，改阶段一律经过 ds.changeStage）
 /** 用下拉框修改的列。 */
-const SELECT_COLUMNS = ['阶段', '合作阶段', '合作品牌', '视频审核结果'];
+const SELECT_COLUMNS = ['意向', '阶段', '合作阶段', '合作品牌', '视频审核结果'];
 function selectOptions(col) {
+  if (col === '意向') return ['', ...intents.filter((v) => v !== INTENT_UNKNOWN)];
   if (col === '阶段') return ['', ...tags.stages];
   if (col === '合作阶段') return ['', ...coop.all];
   if (col === '合作品牌') return ['', ...brandNames];
@@ -33,6 +35,7 @@ const state = {
   filterStatus: '',
   filterStage: '', // '' 全部 / NO_STAGE 空 / 阶段名
   filterCoop: '', // 合作阶段：'' 全部 / NO_STAGE 空 / 阶段名
+  filterIntent: '', // 意向：'' 全部 / 意向名（「未判断」包括空的）
   sortBy: '',
   search: '',
   dirty: false, // 编辑单元格期间收到数据变化，等编辑结束再刷新
@@ -48,12 +51,14 @@ async function init() {
   buildStatusFilter();
   const settings0 = await getSettings();
   brandNames = (settings0.brands || []).map((b) => b.name).filter(Boolean);
+  intents = intentOptions(settings0);
   bindEvents();
   ds.onChange(scheduleReload);
   // 设置里改了品牌：重新生成下拉框
   onKeyChanged(KEYS.SETTINGS, async () => {
     const s = await getSettings();
     brandNames = (s.brands || []).map((b) => b.name).filter(Boolean);
+    intents = intentOptions(s);
     if (!isEditing()) render();
   });
   await reload();
@@ -141,7 +146,17 @@ function buildStageControls() {
   const coopExtra = [...new Set(state.records.map((r) => normalizeStage(r.合作阶段)).filter((v) => v && !coop.all.includes(v)))];
   state.filterCoop = refill($('filterCoop'), [['全部', ''], ['（空）', NO_STAGE], ...[...coop.all, ...coopExtra].map((v) => [v, v])]);
   refill($('bulkCoop'), [['批量改合作阶段…', ''], ...coop.all.map((v) => [v, v]), ['（清空）', NO_STAGE]]);
+  const intentExtra = [...new Set(state.records.map((r) => normalizeIntent(r.意向)).filter((v) => !intents.includes(v)))];
+  state.filterIntent = refill($('filterIntent'), [['全部', ''], ...[...intents, ...intentExtra].map((v) => [v, v])]);
+  refill($('bulkIntent'), [['批量改意向…', ''], ...intents.filter((v) => v !== INTENT_UNKNOWN).map((v) => [v, v]), ['（清空）', NO_STAGE]]);
 }
+
+/** 意向排序：按设置里的顺序（从高到低），不认识的在「未判断」前面。 */
+const intentRank = (r) => {
+  const v = normalizeIntent(r.意向);
+  const i = intents.indexOf(v);
+  return i < 0 ? intents.length - 1.5 : i;
+};
 
 const isStopStage = (value) => tags.stopStages.includes(normalizeStage(value));
 
@@ -158,12 +173,13 @@ function visibleRecords() {
     if (state.filterStatus && r.状态 !== state.filterStatus) return false;
     if (state.filterStage === NO_STAGE ? normalizeStage(r.阶段) !== '' : state.filterStage && normalizeStage(r.阶段) !== state.filterStage) return false;
     if (state.filterCoop === NO_STAGE ? normalizeStage(r.合作阶段) !== '' : state.filterCoop && normalizeStage(r.合作阶段) !== state.filterCoop) return false;
+    if (state.filterIntent && normalizeIntent(r.意向) !== state.filterIntent) return false;
     if (query && !(digits && String(r.手机号).includes(digits))) return false;
     return true;
   });
   const [key, dir] = state.sortBy.split('-');
   if (key) {
-    const rank = stageRank;
+    const rank = key === 'intent' ? intentRank : stageRank;
     const sign = dir === 'desc' ? -1 : 1;
     // 稳定排序：同一档保持原顺序
     return list.map((r, i) => ({ r, i })).sort((a, b) => sign * (rank(a.r) - rank(b.r)) || a.i - b.i).map((x) => x.r);
@@ -302,6 +318,7 @@ function renderSelection() {
   $('btnResetPending').disabled = n === 0;
   $('bulkStage').disabled = n === 0;
   $('bulkCoop').disabled = n === 0;
+  $('bulkIntent').disabled = n === 0;
   const visible = visibleRecords();
   const checkAll = $('checkAll');
   const selectedVisible = visible.filter((r) => state.selected.has(r.id)).length;
@@ -322,6 +339,7 @@ function bindEvents() {
   for (const [id, key] of [
     ['filterStage', 'filterStage'],
     ['filterCoop', 'filterCoop'],
+    ['filterIntent', 'filterIntent'],
     ['sortBy', 'sortBy'],
   ]) {
     $(id).addEventListener('change', (e) => {
@@ -331,6 +349,7 @@ function bindEvents() {
   }
   $('bulkStage').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('阶段', e.target)));
   $('bulkCoop').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('合作阶段', e.target)));
+  $('bulkIntent').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('意向', e.target)));
   $('addrSave').addEventListener('click', () => saveAddressDialog().catch((err) => toast(`保存地址失败：${err.message}`, 'error')));
   $('addrCopy').addEventListener('click', copyAddress);
   $('addrClear').addEventListener('click', () => clearAddressDialog().catch((err) => toast(`清除失败：${err.message}`, 'error')));
@@ -501,18 +520,18 @@ async function onTableChange(e) {
     const col = e.target.dataset.col;
     const value = e.target.value;
     const rec0 = state.records.find((r) => r.id === id);
-    if (col === '合作阶段' && value === coop.refused && !confirm(`把 ${rec0?.客户名 || rec0?.手机号 || '这位达人'} 的合作阶段改为「${value}」？\n等同已拒绝：状态改为「已拒绝」，号码加入黑名单，永不再联系。`)) {
+    if (col === '合作阶段' && value === coop.scam && !confirm(`把 ${rec0?.客户名 || rec0?.手机号 || '这位达人'} 的合作阶段改为「${value}」？\n号码加入黑名单，永不再联系。`)) {
       e.target.value = normalizeStage(rec0?.[col]);
       e.target.blur();
       return;
     }
     try {
-      const updated = await ds.updateRecord(id, { [col]: value });
+      const updated = col === '合作阶段' ? await ds.changeStage(rec0, value, { by: BY.ME, reason: '数据表手动修改' }) : await ds.updateRecord(id, { [col]: value });
       const rec = state.records.find((r) => r.id === id);
       if (rec) Object.assign(rec, { [col]: value }, updated ? { 状态: updated.状态 } : {});
       if (rec) markTags(tr, rec);
       const stop = (col === '阶段' && isStopStage(value)) || (col === '合作阶段' && coop.stop.includes(value));
-      toast(`${col}已改为「${value || '空'}」${value === coop.refused && col === '合作阶段' ? '，已标为已拒绝并加入黑名单' : stop ? '，已停止对他的跟进' : ''}`);
+      toast(`${col}已改为「${value || '空'}」${value === coop.scam && col === '合作阶段' ? '，号码已加入黑名单' : stop ? '，已停止对他的跟进' : ''}`);
       if (col === '合作阶段') scheduleReload(); // 状态可能跟着变了
     } catch (err) {
       toast(`保存失败：${err.message}`, 'error');
@@ -759,7 +778,7 @@ function showImportResult({ added, duplicates, invalid, ignoredColumns, fileName
   box.append(close, title);
 
   const notes = [];
-  if (blacklisted) notes.push(`有 ${blacklisted} 个号码在黑名单里（回复过拒绝词或手动加入），已跳过，永不再联系。`);
+  if (blacklisted) notes.push(`有 ${blacklisted} 个号码在黑名单里（标记为骗子、旧版回复过拒绝词或手动加入），已跳过，永不再联系。`);
   if (invalid) notes.push(`不合格的 ${invalid} 条号码也已导入，状态标为「发送失败」，失败原因列写明了原因。`);
   if (duplicates.length) notes.push(`重复的 ${duplicates.length} 个号码已跳过：`);
   for (const text of notes) {
@@ -912,13 +931,14 @@ async function bulkSet(col, select) {
   }
   let msg = `将 ${targets.length} 条记录的${col}改为「${value || '空'}」。`;
   if (col === '阶段' && isStopStage(value)) msg += '\n这些客户会停止自动跟进。';
-  if (col === '合作阶段' && value === coop.refused) msg += `\n「${value}」等同已拒绝：状态改为「已拒绝」，号码加入黑名单，永不再联系。`;
+  if (col === '合作阶段' && value === coop.scam) msg += `\n「${value}」：号码加入黑名单，永不再联系。`;
   else if (col === '合作阶段' && coop.stop.includes(value)) msg += '\n这些达人会停止自动跟进。';
   if (!confirm(msg)) return;
   let failed = 0;
   for (const r of targets) {
     try {
-      await ds.updateRecord(r.id, { [col]: value });
+      if (col === '合作阶段') await ds.changeStage(r, value, { by: BY.ME, reason: '数据表批量修改' });
+      else await ds.updateRecord(r.id, { [col]: value });
     } catch (err) {
       failed += 1;
       log.warn(`批量改${col}失败`, err.message);

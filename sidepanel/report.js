@@ -1,7 +1,11 @@
-// 侧边栏「报表」页：按天统计新建联、跟进、回复、回复率、新增成交（数据来自 shared/events.js 的发送日志）。
-import { listEvents, buildReport, dayKey, REPORT_COLUMNS } from '../shared/events.js';
+// 侧边栏「报表」页：按天统计新建联、跟进、回复、回复率、新增成交（数据来自 shared/events.js 的发送日志）；
+// 下面是「待我审核」三个关卡：现在等着的个数、这段时间审完的个数和平均等了多久（v0.15.0）。
+import { listEvents, buildReport, gateStats, dayKey, REPORT_COLUMNS } from '../shared/events.js';
 import { toCSV } from '../shared/csv.js';
-import { DEAL_STAGE } from '../datasource/index.js';
+import * as ds from '../datasource/index.js';
+import { DEAL_STAGE, COOP } from '../datasource/index.js';
+import { getCoopState } from '../shared/coop-state.js';
+import { waited } from './review.js';
 import { createLogger } from '../shared/logger.js';
 
 const log = createLogger('报表');
@@ -58,18 +62,45 @@ async function refresh() {
     lastReport = null;
     return;
   }
-  const report = buildReport(await listEvents(range.from, range.to), range.from, range.to, { dealStage: DEAL_STAGE });
-  lastReport = { ...report, ...range };
+  const events = await listEvents(range.from, range.to);
+  const report = buildReport(events, range.from, range.to, { dealStage: DEAL_STAGE });
+  const gates = gateStats(events, range.from, range.to, COOP.gates);
+  lastReport = { ...report, ...range, gates };
   body.replaceChildren();
   foot.replaceChildren();
   // 最新的一天在上面
   for (const row of [...report.rows].reverse()) renderRow(body, row);
   renderRow(foot, report.total);
+  await renderGates(gates);
+}
+
+/** 关卡统计：正在等的个数（当前数据表）、最久的等了多久、这段时间审完的个数和平均等待。 */
+async function renderGates(gates) {
+  const [records, coop] = await Promise.all([ds.listAll(), getCoopState()]);
+  const now = Date.now();
+  const tbody = $('gateBody');
+  tbody.replaceChildren();
+  for (const gate of COOP.gates) {
+    const waiting = records.filter((r) => r.合作阶段 === gate);
+    const ages = waiting.map((r) => coop.stageAt[r.手机号]).filter((s) => s && s.stage === gate).map((s) => now - s.at);
+    const tr = document.createElement('tr');
+    cell(tr, gate, { zeroDim: false });
+    cell(tr, waiting.length);
+    cell(tr, ages.length ? waited(Math.max(...ages)) : '—');
+    cell(tr, gates[gate].done);
+    cell(tr, gates[gate].avgWaitMs === null ? '—' : waited(gates[gate].avgWaitMs));
+    tbody.append(tr);
+  }
 }
 
 function exportCsv() {
   if (!lastReport) return;
   const rows = [[...REPORT_COLUMNS], ...lastReport.rows.map((r) => REPORT_COLUMNS.map((c) => r[c])), REPORT_COLUMNS.map((c) => lastReport.total[c])];
+  rows.push([], ['关卡', '审完个数', '平均等待（分钟）']);
+  for (const gate of COOP.gates) {
+    const g = lastReport.gates[gate];
+    rows.push([gate, g.done, g.avgWaitMs === null ? '' : Math.round(g.avgWaitMs / 60_000)]);
+  }
   // UTF-8 带 BOM：Excel 打开不乱码
   const blob = new Blob(['﻿' + toCSV(rows)], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');

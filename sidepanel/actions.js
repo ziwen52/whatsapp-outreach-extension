@@ -1,7 +1,5 @@
-// 侧边栏：「待审核视频」（达人发来视频链接后的审核清单）和「最近动作」（阶段自动推进、视频审核、人工接管，可撤销）。
-import * as ds from '../datasource/index.js';
-import { COOP } from '../datasource/index.js';
-import { KEYS, getSettings, onKeyChanged } from '../shared/storage.js';
+// 侧边栏「最近动作」：识别规则填表和推进、审核、人工接管、建档，能撤销的可以一键撤销。「待我审核」在 review.js。
+import { KEYS, onKeyChanged } from '../shared/storage.js';
 import { getCoopState } from '../shared/coop-state.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { createLogger } from '../shared/logger.js';
@@ -58,81 +56,9 @@ async function renderActions() {
   }
 }
 
-/** 待审核视频：合作阶段是「视频已发布」、审核结果还不是「通过」的达人。 */
-async function renderReviews() {
-  const settings = await getSettings();
-  const co = COOP;
-  const card = $('reviewCard');
-  if (!co.video) {
-    card.hidden = true;
-    return;
-  }
-  const records = (await ds.listAll()).filter((r) => String(r.合作阶段 ?? '').trim() === co.video && String(r.视频审核结果 ?? '').trim() !== '通过');
-  card.hidden = !records.length;
-  const list = $('reviewList');
-  list.replaceChildren();
-  const brands = settings.brands || [];
-  for (const r of records.slice(0, 10)) {
-    const brand = brands.find((b) => b.name.toLowerCase() === String(r.合作品牌 ?? '').trim().toLowerCase());
-    const box = document.createElement('div');
-    box.className = 'review';
-    const head = document.createElement('div');
-    head.className = 'review-head';
-    head.append(Object.assign(document.createElement('strong'), { textContent: r.客户名 || r.手机号 }));
-    if (r.视频审核结果) head.append(Object.assign(document.createElement('span'), { className: 'badge', textContent: r.视频审核结果 }));
-    const link = document.createElement('a');
-    link.href = /^https:\/\/([\w-]+\.)*tiktok\.com\//i.test(r.视频链接 || '') ? r.视频链接 : '#';
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.textContent = r.视频链接 ? '打开视频' : '（没有视频链接）';
-    head.append(link);
-    const checks = [
-      `@了品牌账号${brand?.account ? `（${brand.account}）` : ''}`,
-      `带了品牌标签${brand?.tags ? `（${brand.tags}）` : ''}`,
-      `打开了内容披露或带 ${brand?.disclosure || '#ad / #gifted'}`,
-    ].map((label) => {
-      const l = document.createElement('label');
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      l.append(cb, ' ', label);
-      return l;
-    });
-    const actions = document.createElement('div');
-    actions.className = 'row-actions';
-    const pass = Object.assign(document.createElement('button'), { type: 'button', className: 'primary small-btn', textContent: `通过${co.done ? `（改为「${co.done}」）` : ''}` });
-    const revise = Object.assign(document.createElement('button'), { type: 'button', className: 'small-btn', textContent: '需修改' });
-    pass.addEventListener('click', async () => {
-      const unchecked = checks.filter((l) => !l.querySelector('input').checked).length;
-      if (unchecked && !confirm(`还有 ${unchecked} 项没勾选，确定审核通过吗？`)) return;
-      pass.disabled = true;
-      try {
-        await call('coop:review', { phone: r.手机号, pass: true });
-      } catch (err) {
-        pass.disabled = false;
-        alert(`保存失败：${err.message}`);
-      }
-    });
-    revise.addEventListener('click', async () => {
-      revise.disabled = true;
-      try {
-        await call('coop:review', { phone: r.手机号, pass: false });
-      } catch (err) {
-        revise.disabled = false;
-        alert(`保存失败：${err.message}`);
-      }
-    });
-    actions.append(pass, revise);
-    box.append(head, ...checks, actions);
-    list.append(box);
-  }
-}
-
 function refresh() {
   renderActions().catch((err) => log.error('显示最近动作失败', err));
-  renderReviews().catch((err) => log.error('显示待审核视频失败', err));
 }
 
 onKeyChanged(KEYS.COOP_STATE, refresh);
-onKeyChanged(KEYS.SETTINGS, refresh);
-ds.onChange(refresh);
 refresh();

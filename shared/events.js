@@ -2,8 +2,10 @@
 //
 // 存储：chrome.storage.local，按天分键 events:YYYY-MM-DD（数组），另有 events_days 记录有哪些天。
 //   每次写入只改当天那一个键，数据再多也不会整体重写；超过保留天数（设置 eventRetentionDays，默认 180）的天整天删除。
-// 事件：{ at（毫秒）, type, phone, round, templateId, driver, field, from, to, contacted }，没有的字段不存。
-//   type：新建联发送 / 跟进发送 / 收到回复 / 状态变化 / 阶段变化（field 是「阶段」或「合作阶段」；v0.14.0 之前叫「意向变化」，也记过「意向」）
+// 事件：{ at（毫秒）, type, phone, round, templateId, driver, field, from, to, contacted, by, reason, waitMs, gate, result }，没有的字段不存。
+//   type：新建联发送 / 跟进发送 / 收到回复 / 状态变化 / 阶段变化（field 是「意向」「阶段」或「合作阶段」；v0.14.0 之前叫「意向变化」）
+//   合作阶段变化带 by（me / ai / rule）、reason（原因）、waitMs（离开关卡时在关卡里等了多久）；
+//   审核（gate 关卡、result 结果、reason）、建档（主动联系的号码）、标记骗子（v0.15.0）。
 // 另有 contacted_phones：号码 → 插件第一次发给他的时间。不随日志清理，用来判断「收到回复」是不是插件联系过的客户。
 //
 // 写日志失败只记警告，绝不影响发送流程。不记录消息正文。
@@ -18,7 +20,10 @@ export const EVENT = Object.freeze({
   REPLY: '收到回复',
   STATUS: '状态变化',
   STAGE: '阶段变化', // field：阶段 / 合作阶段
-  AUTO_REPLY: '自动回复', // v0.15 的 AI 回复会用；带话术 ID 和当时的合作阶段（stage）
+  AUTO_REPLY: '自动回复', // v0.16 的 AI 回复会用；带话术 ID 和当时的合作阶段（stage）
+  REVIEW: '审核', // 「待我审核」里的操作：gate 关卡、result 结果（通过 / 不通过 / 退回 / 重录 / 骗子 / 已确认 / 没收到）、reason
+  CREATED: '建档', // 主动联系的号码自动建档
+  SCAM: '标记骗子', // 合作阶段改成「骗子」，号码进黑名单
 });
 /** v0.14.0 之前阶段变化记成「意向变化」（报表照样认）。 */
 const LEGACY_STAGE = '意向变化';
@@ -183,9 +188,30 @@ export function buildReport(events, from, to, { dealStage = '已成交' } = {}) 
   return { rows: [...byDay].map(([day, r]) => out(day, r)), total: out('合计', total) };
 }
 
+/**
+ * 关卡审核统计（报表「待我审核」部分）：这段时间里每个关卡审完了几个（合作阶段从关卡改走、带 waitMs 的事件），平均等了多久。
+ * gates：关卡名列表（datasource/schema.js 的 COOP.gates）。返回 { 关卡: { done, avgWaitMs } }，avgWaitMs 没有数据时为 null。
+ * 正在等的个数要看当前数据表，不在这里算（sidepanel/report.js）。
+ */
+export function gateStats(events, from, to, gates) {
+  const days = new Set(daysBetween(from, to));
+  const out = Object.fromEntries(gates.map((g) => [g, { done: 0, totalWait: 0, waits: 0 }]));
+  for (const ev of events) {
+    if (ev.type !== EVENT.STAGE || ev.field !== '合作阶段' || !out[ev.from] || !days.has(dayKey(ev.at))) continue;
+    out[ev.from].done += 1;
+    if (Number.isFinite(ev.waitMs)) {
+      out[ev.from].totalWait += ev.waitMs;
+      out[ev.from].waits += 1;
+    }
+  }
+  return Object.fromEntries(Object.entries(out).map(([g, x]) => [g, { done: x.done, avgWaitMs: x.waits ? Math.round(x.totalWait / x.waits) : null }]));
+}
+
 export function runSelfTests() {
   const failures = [];
+  let total = 0;
   const check = (name, got, want) => {
+    total += 1;
     if (JSON.stringify(got) !== JSON.stringify(want)) failures.push({ name, want, got });
   };
   const t = (day, hh = 10) => new Date(`${day}T${pad(hh)}:00:00`).getTime();
@@ -209,7 +235,19 @@ export function runSelfTests() {
   check('没有数据的一天', r.rows[2].回复率, '—');
   check('合计（人数去重）', r.total, { 日期: '合计', 新建联数: 2, 跟进数: 1, 被联系人数: 2, 收到回复数: 2, 回复率: '100.0%', 新增成交数: 1 });
   check('「阶段变化」也认', buildReport([{ at: t('2026-03-01'), type: EVENT.STAGE, phone: 'q', field: '阶段', to: '已成交' }], '2026-03-01', '2026-03-01').rows[0].新增成交数, 1);
-  const total = 6;
+  const g = gateStats(
+    [
+      { at: t('2026-03-01'), type: EVENT.STAGE, phone: 'a', field: '合作阶段', from: '资料待审核', to: '待验证视频', by: 'me', waitMs: 3_600_000 },
+      { at: t('2026-03-02'), type: EVENT.STAGE, phone: 'b', field: '合作阶段', from: '资料待审核', to: '收集资料', by: 'me', waitMs: 7_200_000 },
+      { at: t('2026-03-02'), type: EVENT.STAGE, phone: 'c', field: '合作阶段', from: '视频待审核', to: '骗子', by: 'me' }, // 飞书里直接改进关卡的，没有等待时间
+      { at: t('2026-03-02'), type: EVENT.STAGE, phone: 'd', field: '合作阶段', from: '收集资料', to: '资料待审核', by: 'rule' }, // 进关卡不算
+      { at: t('2026-03-09'), type: EVENT.STAGE, phone: 'e', field: '合作阶段', from: '报名待确认', to: '人工讲解', waitMs: 1 }, // 范围外
+    ],
+    '2026-03-01',
+    '2026-03-03',
+    ['资料待审核', '视频待审核', '报名待确认'],
+  );
+  check('关卡：审完的个数和平均等待', g, { 资料待审核: { done: 2, avgWaitMs: 5_400_000 }, 视频待审核: { done: 1, avgWaitMs: null }, 报名待确认: { done: 0, avgWaitMs: null } });
   console.log(`events.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

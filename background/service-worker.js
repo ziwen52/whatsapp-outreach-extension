@@ -7,7 +7,7 @@ import { injectWajs } from './injector.js';
 import * as autoreply from './autoreply.js';
 import * as coop from './coop.js';
 import * as ai from './ai.js';
-import { migrateV014 } from './migrate.js';
+import { migrateV014, migrateV015 } from './migrate.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
 import { KEYS, update, getSettings, saveSettings, DEFAULT_SETTINGS } from '../shared/storage.js';
 import { ensureScriptLibrary } from '../shared/scripts.js';
@@ -27,6 +27,11 @@ chrome.sidePanel
 const ALARM_FOLLOWUP = 'wa-outreach:followup-check';
 chrome.alarms.get(ALARM_FOLLOWUP).then((a) => {
   if (!a) chrome.alarms.create(ALARM_FOLLOWUP, { periodInMinutes: 10, delayInMinutes: 1 });
+});
+
+// 每 30 分钟检查一次下单后该问收货的达人（v0.15.0）
+chrome.alarms.get(coop.ALARM_RECEIPT).then((a) => {
+  if (!a) chrome.alarms.create(coop.ALARM_RECEIPT, { periodInMinutes: 30, delayInMinutes: 3 });
 });
 
 // 每天清理一次超过保留天数的发送日志
@@ -51,7 +56,10 @@ ensureTemplateIds()
   .then((migrated) => migrated && log.info('已把开场白、跟进话术和自动回复规则迁移到话术库（ID 不变）'))
   // v0.14.0：清掉删除的设置和状态，删掉的用途的话术改为「参考素材」
   .then(() => migrateV014())
-  .catch((err) => log.error('迁移话术库失败', err));
+  .catch((err) => log.error('迁移话术库失败', err))
+  // v0.15.0：旧合作阶段写回成新流程（先备份旧值；飞书表格写不进去的下次启动再试）
+  .then(() => migrateV015())
+  .catch((err) => log.error('v0.15.0 升级迁移失败', err));
 
 chrome.runtime.onInstalled.addListener((details) => {
   log.info('扩展已安装或更新：', details.reason);
@@ -74,6 +82,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   else if (alarm.name === autoreply.ALARM_AUTOREPLY) autoreply.processDue().catch((err) => log.error(err));
   else if (alarm.name === ALARM_FOLLOWUP) queue.followUpCheck().catch((err) => log.error(err));
   else if (alarm.name === ALARM_PRUNE) pruneBySettings().catch((err) => log.error(err));
+  else if (alarm.name === coop.ALARM_RECEIPT) coop.receiptCheck().catch((err) => log.error(err));
 });
 
 const handlers = {
@@ -103,9 +112,12 @@ const handlers = {
   },
   'content:incoming': (msg, sender) => autoreply.onIncoming(sender.tab?.id, msg),
   'content:outgoing': (msg, sender) => autoreply.onOutgoing(sender.tab?.id, msg),
-  // 侧边栏 / 数据表：撤销自动推进、视频审核、恢复自动回复
+  // 侧边栏 / 数据表：撤销最近动作、待我审核、问收货、选新值、跳到聊天、结束人工跟进
   'coop:undo': (msg) => coop.undoAction(msg.id),
-  'coop:review': (msg) => coop.reviewVideo({ phone: msg.phone, pass: Boolean(msg.pass) }),
+  'coop:review': (msg) => coop.reviewAction({ phone: msg.phone, gate: msg.gate, action: msg.action, reason: msg.reason, policy: msg.policy }),
+  'coop:receiptAsked': (msg) => coop.receiptAsked(msg.phone),
+  'coop:chooseValue': (msg) => autoreply.chooseValue({ phone: msg.phone, column: msg.column, use: Boolean(msg.use) }),
+  'coop:openChat': async (msg) => coop.openChat(String(msg.phone || ''), { busy: Boolean((await queue.getRunState()).current) }),
   'coop:resume': (msg) => coop.resumeTakeover(msg.phone),
   // AI（所有 AI 请求只在后台发出）：设置页测试连接
   'ai:test': () => ai.testConnection(),

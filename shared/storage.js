@@ -20,6 +20,7 @@ export const KEYS = Object.freeze({
   SCRIPTS: 'script_library', // 话术库（shared/scripts.js），v0.10.0 起替代设置里的开场白、跟进话术和自动回复规则
   AI_KEY: 'ai_api_key', // AI 服务商的 API Key（只存在本机，和设置分开存，绝不写日志）
   AI_STATE: 'ai_state', // AI 调用次数和 token 用量（shared/ai.js）
+  STAGE_BACKUP: 'coop_stage_backup_v015', // v0.15.0 迁移前的旧合作阶段（datasource/index.js 的 migrateOldStages，设置页可导出）
   // 发送日志在 events:YYYY-MM-DD、events_days、contacted_phones 键，由 shared/events.js 独占维护
 });
 
@@ -61,8 +62,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   aiModel: '', // 模型名称（必填）
   aiDailyLimit: 200, // 每天最多调用次数
   aiTimeoutSec: 30, // 每次请求的超时（秒）
-  autoAdvanceEnabled: true, // 按消息自动推进合作阶段（视频链接、TK 账号、收货）
-  receivedKeywords: 'received, got it, got the, arrived, came today, delivered, 收到了, 到了, 收到货', // 「已收货」类关键词
+  // 达人合作流程（v0.15.0）
+  autoCreateInbound: true, // 不在数据表里的号码主动发来消息：自动建档（来源「主动联系」，合作阶段「收集资料」）
+  receiptAskDays: [3, 6, 10], // 下单后第几天提醒我问收货（最多 3 次；空 = 不提醒）
+  intentOptions: ['高', '中', '低'], // 「意向」列的选项（从高到低），「未判断」固定在最后
   replyRules: [], // 旧版自动回复规则（v0.10.0 起迁移到话术库，只用于迁移）
   greetingId: '', // 侧边栏选定的打招呼语（话术 ID），空 = 每次随机
   brands: [], // 品牌配置（shared/scripts.js 的 normalizeBrand）
@@ -78,7 +81,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   followUpTemplates: ['', '', '', ''], // 第 2~5 轮的话术组，每组多条用单独一行 --- 分隔
   followUpPaused: false, // 侧边栏「暂停所有跟进」
   followUpPriority: 'followup', // 跟进和新建联谁优先：followup / new
-  refusalKeywords: 'stop, unsubscribe, no thanks, not interested, 不需要, 别发了', // 拒绝类关键词
+  refusalKeywords: 'stop, unsubscribe, 别发了', // 拒绝词：只放明确拒绝的说法。命中 → 状态「已拒绝」、合作阶段「不感兴趣」，不再跟进（不拉黑）
   exportIncludeLastMessage: false, // 导出 CSV 时是否包含「最后客户消息」
   eventRetentionDays: 180, // 发送日志保留天数
   windowStart: '09:00', // 允许发送的时间段
@@ -87,7 +90,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 
 /**
  * v0.14.0 删掉的设置：升级时从 storage 里清掉（background/migrate.js），避免残留。
- * 合作阶段、意向、阶段的选项改成固定的（datasource/schema.js），关键词自动回复、兜底话术、AI 意图识别、
+ * 合作阶段、阶段的选项改成固定的（datasource/schema.js；意向选项 v0.15.0 恢复自定义），关键词自动回复、兜底话术、AI 意图识别、
  * 回复后跟进、停留提醒、自定义用途都删除了。
  */
 export const REMOVED_SETTINGS = Object.freeze([
@@ -98,7 +101,6 @@ export const REMOVED_SETTINGS = Object.freeze([
   'replyFollowUpReuse',
   'coopNudges',
   'customPurposes',
-  'intentOptions',
   'stageOptions',
   'stopStages',
   'highIntent',
@@ -118,7 +120,13 @@ export const REMOVED_SETTINGS = Object.freeze([
   'aiIntentEnabled',
   'aiConfidence',
   'aiDraftEnabled',
+  // v0.15.0：按消息自动推进改成固定流程里的识别规则
+  'autoAdvanceEnabled',
+  'receivedKeywords',
 ]);
+
+/** v0.14 及以前的默认拒绝词。升级时只有没改过的才换成新的默认值（background/migrate.js）。 */
+export const OLD_DEFAULT_REFUSAL = 'stop, unsubscribe, no thanks, not interested, 不需要, 别发了';
 
 const LOCK_NAME = 'wa-outreach:storage-write';
 

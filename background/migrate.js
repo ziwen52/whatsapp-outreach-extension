@@ -6,8 +6,17 @@
 // - AI 只剩 OpenAI 兼容接口：以前用的是 Anthropic（或没选过服务商、接口地址空着）的，关掉 AI 开关，等我在设置页填接口地址和模型。
 // 每次后台启动都跑一遍（检查有没有残留，没有就什么都不写），重复执行结果相同。
 // 不改 sendDriver：已经存过设置的用户保持原来的驱动（新用户默认 wa-js）。
-// 数据表（本地和飞书）不动：意向列不再读写，但表格里已有的列和数据保留。
-import { KEYS, get, update, REMOVED_SETTINGS } from '../shared/storage.js';
+// 数据表（本地和飞书）不动：表格里已有的列和数据保留。
+//
+// v0.15.0 升级迁移（migrateV015，在 migrateV014 之后，同样可重复运行）：
+// - 拒绝词：还是旧默认值（含 no thanks、not interested、不需要）的换成新默认值（只留明确拒绝的说法），改过的不动；
+// - 话术的「适用阶段」：旧合作阶段名换成新流程里的名字（去重）；
+// - 数据表的合作阶段：先备份旧值（coop_stage_backup_v015，设置页可导出），再写回新名字（datasource/index.js 的 migrateOldStages）；
+//   飞书表格写不进去（没联网、凭证不对）的下次启动再试，在那之前读的时候按新名字处理。
+// 旧版因为「不感兴趣」加进黑名单的号码不自动移除（CHANGELOG 里说明了怎么手动移除）。
+import { KEYS, get, update, REMOVED_SETTINGS, DEFAULT_SETTINGS, OLD_DEFAULT_REFUSAL } from '../shared/storage.js';
+import { OLD_STAGE_MAP, mapOldStage } from '../datasource/schema.js';
+import { migrateOldStages } from '../datasource/index.js';
 import { normalizeScript } from '../shared/scripts.js';
 import { REMOVED_COOP_FIELDS } from '../shared/coop-state.js';
 import { REMOVED_AI_FIELDS } from '../shared/ai.js';
@@ -91,23 +100,73 @@ export async function migrateV014() {
   return notes;
 }
 
+/** v0.15.0 的设置：旧默认拒绝词换成新默认值。纯函数。 */
+export function migrateSettingsV015(cur) {
+  if (!cur || typeof cur !== 'object') return { value: cur, notes: [] };
+  const norm = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
+  if (Object.hasOwn(cur, 'refusalKeywords') && norm(cur.refusalKeywords) === norm(OLD_DEFAULT_REFUSAL)) {
+    return { value: { ...cur, refusalKeywords: DEFAULT_SETTINGS.refusalKeywords }, notes: ['拒绝词换成新的默认值（只留明确拒绝的说法）'] };
+  }
+  return { value: cur, notes: [] };
+}
+
+/** v0.15.0 的话术库：「适用阶段」里的旧合作阶段名换成新名字。纯函数，返回 { value, changed }。 */
+export function migrateLibraryStages(lib) {
+  if (!lib || !Array.isArray(lib.items)) return { value: lib, changed: 0 };
+  let changed = 0;
+  const items = lib.items.map((it) => {
+    if (!Array.isArray(it.stages) || !it.stages.some((x) => OLD_STAGE_MAP[String(x).trim()])) return it;
+    changed += 1;
+    return { ...it, stages: [...new Set(it.stages.map(mapOldStage))] };
+  });
+  return { value: changed ? { ...lib, items } : lib, changed };
+}
+
+export async function migrateV015() {
+  const notes = [];
+  const settings = await get(KEYS.SETTINGS, null);
+  if (settings && migrateSettingsV015(settings).notes.length) {
+    notes.push(...(await update(KEYS.SETTINGS, {}, (cur) => {
+      const m = migrateSettingsV015(cur);
+      return { value: m.value, result: m.notes };
+    })));
+  }
+  const lib = await get(KEYS.SCRIPTS, null);
+  if (lib && migrateLibraryStages(lib).changed) {
+    const n = await update(KEYS.SCRIPTS, null, (cur) => {
+      const m = migrateLibraryStages(cur);
+      return { value: m.value, result: m.changed };
+    });
+    if (n) notes.push(`${n} 条话术的适用阶段换成新流程里的名字`);
+  }
+  const res = await migrateOldStages();
+  if (res.local) notes.push(`本地数据表 ${res.local} 条的合作阶段换成新流程（旧值已备份）`);
+  if (res.feishu) notes.push(`飞书表格 ${res.feishu} 条的合作阶段换成新流程（旧值已备份）`);
+  if (res.errors.length) log.warn(`合作阶段迁移有 ${res.errors.length} 条没写进去，下次启动再试`, res.errors.slice(0, 5).join('；'));
+  if (notes.length) log.info(`升级到 v0.15.0：${notes.join('；')}`);
+  return notes;
+}
+
 // ---- 自测 ----
 // 运行方式（在项目根目录）：node -e "import('./background/migrate.js').then(m => m.runSelfTests())"
 export function runSelfTests() {
   const failures = [];
+  let total = 0;
   const check = (name, ok, detail) => {
+    total += 1;
     if (!ok) failures.push({ name, detail });
   };
-  const s1 = migrateSettings({ dailyLimit: 30, coopNudges: {}, customPurposes: ['x'], intentOptions: ['高'], aiProvider: 'anthropic', aiEnabled: true, aiEndpoint: '', aiModel: 'claude-opus-5-5', sendDriver: 'dom' });
+  const s1 = migrateSettings({ dailyLimit: 30, coopNudges: {}, customPurposes: ['x'], intentOptions: ['高'], autoAdvanceEnabled: true, receivedKeywords: 'got it', aiProvider: 'anthropic', aiEnabled: true, aiEndpoint: '', aiModel: 'claude-opus-5-5', sendDriver: 'dom' });
   check(
     '设置：清掉删除的键，保留其他，驱动不改',
-    !('coopNudges' in s1.value) && !('customPurposes' in s1.value) && !('intentOptions' in s1.value) && !('aiProvider' in s1.value) && s1.value.dailyLimit === 30 && s1.value.sendDriver === 'dom',
+    !('coopNudges' in s1.value) && !('customPurposes' in s1.value) && !('autoAdvanceEnabled' in s1.value) && !('receivedKeywords' in s1.value) && !('aiProvider' in s1.value) && s1.value.dailyLimit === 30 && s1.value.sendDriver === 'dom',
     s1,
   );
   check('设置：以前用 Claude → 关掉 AI、清掉模型', s1.value.aiEnabled === false && s1.value.aiModel === '' && s1.notes.length === 2, s1);
   const s2 = migrateSettings({ aiProvider: 'openai', aiEnabled: true, aiEndpoint: 'https://api.example.com/v1/chat/completions', aiModel: 'm1' });
   check('设置：OpenAI 兼容的保持开启', s2.value.aiEnabled === true && s2.value.aiModel === 'm1' && s2.value.aiEndpoint.startsWith('https://api.example.com'), s2);
   check('设置：没有残留时不改', migrateSettings({ dailyLimit: 30 }).notes.length === 0);
+  check('设置：意向选项 v0.15.0 恢复，不再清掉', s1.value.intentOptions?.[0] === '高', s1.value);
   const lib = {
     version: 1,
     seq: 30,
@@ -129,7 +188,15 @@ export function runSelfTests() {
   check('话术库：开场白和跟进不变，去掉关键词和意图', by.T1.purpose === 'opener' && by.T5.purpose === 'followup' && by.T5.round === 3 && !('keywords' in by.T2) && !('intent' in by.T1), m.value.items);
   check('话术库：再跑一次没有改动', migrateLibrary(m.value).changed === 0, migrateLibrary(m.value));
   check('清掉 coop_state / ai_state 的旧字段', dropFields({ takeover: {}, stageSince: {}, replyFollow: {} }, REMOVED_COOP_FIELDS).value.takeover && !('stageSince' in dropFields({ stageSince: {} }, REMOVED_COOP_FIELDS).value) && !dropFields({ usage: {} }, REMOVED_AI_FIELDS).changed);
-  const total = 8;
+  // v0.15.0
+  const r1 = migrateSettingsV015({ refusalKeywords: 'stop, unsubscribe, no thanks, not interested, 不需要, 别发了' });
+  check('v0.15 拒绝词：旧默认值换成新默认值', r1.value.refusalKeywords === DEFAULT_SETTINGS.refusalKeywords && !/不需要|no thanks/.test(r1.value.refusalKeywords) && r1.notes.length === 1, r1);
+  const r2 = migrateSettingsV015({ refusalKeywords: 'stop, 不需要, 滚' });
+  check('v0.15 拒绝词：改过的不动', r2.value.refusalKeywords === 'stop, 不需要, 滚' && r2.notes.length === 0, r2);
+  const lib2 = { items: [{ id: 'T1', stages: ['有意向', '已确认', '待寄样'] }, { id: 'T2', stages: [] }, { id: 'T3', stages: ['收集资料'] }] };
+  const l2 = migrateLibraryStages(lib2);
+  check('v0.15 话术适用阶段：旧名换新名并去重，新名不动', l2.changed === 1 && l2.value.items[0].stages.join() === '收集资料,人工讲解' && l2.value.items[2].stages.join() === '收集资料' && migrateLibraryStages(l2.value).changed === 0, l2.value);
+  check('v0.15 旧阶段对照表', ['有意向', '已确认', '待寄样', '已寄样', '视频已发布', '已完成', '已建联', '已收货', '不感兴趣', '不符合要求'].map(mapOldStage).join(), '收集资料,人工讲解,人工讲解,已下单,已收货,已收货,已建联,已收货,不感兴趣,不符合要求');
   console.log(`migrate.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

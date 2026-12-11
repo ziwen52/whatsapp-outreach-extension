@@ -5,7 +5,7 @@
 // 表格里的自定义状态（手动判断的进度）不会被处理，也不会被改动。
 //
 // 自动跟进：「待跟进」且「下次跟进时间」已到的记录，先进入 followup_check 阶段实时读取聊天记录：
-//   对方已回复 → 改为已回复（含拒绝词则已拒绝 + 黑名单），不发送；没回复 → 发下一轮话术（轮次 +1）；
+//   对方已回复 → 改为已回复（含拒绝词则已拒绝，合作阶段「不感兴趣」，不拉黑），不发送；没回复 → 发下一轮话术（轮次 +1）；
 //   读取失败 → 不发送，推迟 1 小时。宁可少发，绝不在客户已回复的情况下误发。
 // 发送模式（设置 sendMode）：
 //   manual 人工确认：填好内容后等用户按回车；
@@ -26,7 +26,7 @@
 // 所有状态都在 chrome.storage.local 的 run_state 键；每一步先写状态再动作。
 // 所有操作用同一把队列锁串行执行；页面回报都带 recordId，与当前任务不符的直接忽略。
 import * as ds from '../datasource/index.js';
-import { STATUS, isContacted, FOLLOW_UP_COLUMNS, isFollowUpStopped, COOP } from '../datasource/index.js';
+import { STATUS, isContacted, FOLLOW_UP_COLUMNS, isFollowUpStopped, COOP, BY, SOURCE, FLOW_STAGES } from '../datasource/index.js';
 import { logEvent, EVENT } from '../shared/events.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
 import { getLibrary, chooseOpener, allOpenerTexts, followUpCandidates, findScriptId } from '../shared/scripts.js';
@@ -42,7 +42,7 @@ import {
   matchRefusal,
   lastMessageText,
 } from '../shared/followup.js';
-import { blacklistSet, addToBlacklist } from '../shared/blacklist.js';
+import { blacklistSet } from '../shared/blacklist.js';
 import { buildSendUrl, REASON, DRIVER, withTimeout } from '../content/drivers/common.js';
 import * as scheduler from './scheduler.js';
 import { createLogger } from '../shared/logger.js';
@@ -685,16 +685,18 @@ async function markSent(task, text, how) {
     上次发送时间: fmt(now),
     下次跟进时间: nextAt === null ? '' : fmt(nextAt),
   };
+  let firstStage = null; // 合作阶段还没填的，第一次发出后记为「已建联」（规则改阶段，经过 changeStage）
   if (round === 1) {
     fields.发送时间 = fmt(now);
-    // 合作阶段还没填的，第一次发出后记为「已建联」
     const before = await findRecord(task.recordId);
-    const first = COOP.first;
-    if (first && before && !String(before.合作阶段 ?? '').trim()) fields.合作阶段 = first;
+    if (before && !String(before.来源 ?? '').trim()) fields.来源 = SOURCE.OPENER;
+    if (before && !String(before.合作阶段 ?? '').trim()) firstStage = before;
   }
   let updated = null;
   try {
-    updated = await ds.updateRecord(task.recordId, fields);
+    updated = firstStage
+      ? await ds.changeStage(firstStage, COOP.first, { by: BY.RULE, reason: '发出开场白', fields })
+      : await ds.updateRecord(task.recordId, fields);
   } catch (err) {
     log.warn('更新记录失败（可能已被删除）：', task.recordId, err.message);
   }
@@ -826,7 +828,7 @@ async function postponeFollowUp(task, reason, what = '读取聊天记录失败')
   await scheduleAfter('short');
 }
 
-/** 客户已经回复：写入最后客户消息；含拒绝词 → 已拒绝 + 黑名单，否则 → 已回复。不发送跟进。 */
+/** 客户已经回复：写入最后客户消息；含拒绝词 → 已拒绝（合作阶段「不感兴趣」，不拉黑），否则 → 已回复。不发送跟进。 */
 async function applyReply(task, replies, settings) {
   const last = replies[replies.length - 1];
   const refusal = replies.map((m) => matchRefusal(m.text, settings.refusalKeywords)).find(Boolean) || '';
@@ -836,16 +838,20 @@ async function applyReply(task, replies, settings) {
     最后回复时间: fmt(Number.isFinite(last?.at) ? last.at : Date.now()),
     下次跟进时间: '',
   };
-  if (refusal) fields.失败原因 = `对方回复了拒绝词「${refusal}」，已加入黑名单`;
-  await safeUpdateRecord(task.recordId, fields);
+  if (refusal) fields.失败原因 = `对方回复了拒绝词「${refusal}」`;
+  const rec = refusal ? await findRecord(task.recordId) : null;
+  if (rec && FLOW_STAGES.includes(String(rec.合作阶段 ?? '').trim())) {
+    await ds.changeStage(rec, COOP.refused, { by: BY.RULE, reason: `回复了拒绝词「${refusal}」`, fields }).catch((err) => log.warn('更新记录失败：', err.message));
+  } else {
+    await safeUpdateRecord(task.recordId, fields);
+  }
   // 跟进前发现的回复：这位客户一定被插件联系过（同一天同一号码只记一次，和实时收到的不重复）
   await logEvent({ type: EVENT.REPLY, phone: task.phone, at: Number.isFinite(last?.at) ? last.at : Date.now(), contacted: true }, { oncePerDay: true });
-  if (refusal) await addToBlacklist(task.phone, `回复了拒绝词「${refusal}」`);
-  log.step(refusal ? '对方回复了拒绝词，标为已拒绝并加入黑名单' : '对方已回复，不再跟进', { phone: task.phone, result: refusal || `${replies.length} 条回复` });
+  log.step(refusal ? '对方回复了拒绝词，标为已拒绝、不再跟进' : '对方已回复，不再跟进', { phone: task.phone, result: refusal || `${replies.length} 条回复` });
   await patchRunState((s) => ({
     current: null,
     recent: withRecent(s.recent, task, refusal ? '已拒绝' : '已回复', refusal ? `拒绝词「${refusal}」` : '跟进前发现已回复，不再发送'),
-    message: refusal ? `${label(task)} 回复了拒绝词，已标为「已拒绝」并加入黑名单。` : `${label(task)} 已经回复了，不再发送跟进。`,
+    message: refusal ? `${label(task)} 回复了拒绝词，已标为「已拒绝」，不再跟进。` : `${label(task)} 已经回复了，不再发送跟进。`,
   }));
 }
 

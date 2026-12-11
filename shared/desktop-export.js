@@ -22,7 +22,7 @@ import { listEvents } from './events.js';
 import { splitKeywords } from './followup.js';
 
 export const EXPORT_FORMAT = 'creator-desk-export';
-export const EXPORT_FORMAT_VERSION = 2; // v0.14.0：去掉意向列、自定义用途、关键词 / 意图描述、回复后跟进和停留提醒的设置
+export const EXPORT_FORMAT_VERSION = 3; // v0.15.0：合作阶段换成固定流程，加回意向列，新增来源、亚马逊主页、合作政策、审核备注、下单时间、收货时间列和 stageAt / receipt，新事件（审核、建档、标记骗子）
 
 /** 不导出的数据表列（只有「城市, 国家」，但按要求整列不导出）。 */
 export const EXCLUDED_COLUMNS = Object.freeze(['收件地址']);
@@ -61,7 +61,7 @@ const imagePath = (dir, id, type) => `${dir}/${String(id).replace(/[^\w.-]/g, '_
 
 /**
  * 生成 zip 里的文件。
- * data：{ records, library, settings, blacklist, events, firstContact, takeover, images: Map(id → { blob, type }), pluginVersion, now }
+ * data：{ records, library, settings, blacklist, events, firstContact, takeover, stageAt, receipt, images: Map(id → { blob, type }), pluginVersion, now }
  * 返回 { files: [{ name, data, store? }], counts }。
  */
 export function buildExport(data) {
@@ -87,7 +87,14 @@ export function buildExport(data) {
   const records = (data.records || []).map(creatorRow);
   const takeover = {};
   for (const [phone, t] of Object.entries(data.takeover || {})) takeover[phone] = { since: Number(t?.since) || 0, until: Number(t?.until) || 0 };
-  const creators = { columns: CREATOR_COLUMNS, excludedColumns: EXCLUDED_COLUMNS, records, takeover };
+  const stageAt = {};
+  for (const [phone, x] of Object.entries(data.stageAt || {})) if (x?.stage) stageAt[phone] = { stage: String(x.stage), at: Number(x.at) || 0 };
+  const receipt = {};
+  for (const [phone, x] of Object.entries(data.receipt || {})) {
+    if (!x) continue;
+    receipt[phone] = { orderedAt: Number(x.orderedAt) || 0, days: (x.days || []).map(Number), sent: Number(x.sent) || 0, next: Number(x.next) || 0, dueAt: Number(x.dueAt) || 0 };
+  }
+  const creators = { columns: CREATOR_COLUMNS, excludedColumns: EXCLUDED_COLUMNS, records, takeover, stageAt, receipt };
 
   // 话术库
   const items = (data.library?.items || []).map((s) => ({ ...s, purposeName: purposeName(s) }));
@@ -185,6 +192,8 @@ export async function collectExportData() {
     events,
     firstContact: contacted?.contacted_phones || {},
     takeover: coop?.takeover || {},
+    stageAt: coop?.stageAt || {},
+    receipt: coop?.receipt || {},
     images,
     pluginVersion: globalThis.chrome?.runtime?.getManifest?.().version || '',
     now: Date.now(),
@@ -211,11 +220,15 @@ export const FORMAT_MD = `# WhatsApp 建联助手 → Creator Desk 导出格式
 ## creators.json（数据表）
 
 \`\`\`json
-{ "columns": [...], "excludedColumns": ["收件地址"], "records": [ { "id": "...", "手机号": "...", ... } ], "takeover": { "号码": { "since": 0, "until": 0 } } }
+{ "columns": [...], "excludedColumns": ["收件地址"], "records": [ { "id": "...", "手机号": "...", ... } ],
+  "takeover": { "号码": { "since": 0, "until": 0 } }, "stageAt": { "号码": { "stage": "资料待审核", "at": 0 } },
+  "receipt": { "号码": { "orderedAt": 0, "days": [3, 6, 10], "sent": 0, "next": 0, "dueAt": 0 } } }
 \`\`\`
 
 - \`records\`：数据表全部记录。每条都有 \`id\`（插件内部编号）和 \`columns\` 里的全部列，值都是字符串，没填是空字符串。**不包括「收件地址」**（完整地址加密存在插件本机，不导出，需要的话请在桌面端重新填写）。
-- \`takeover\`：人工接管（我手动发过消息、转为人工跟进）的号码：\`since\` 开始时间，\`until\` 结束时间（0 = 永久，直到手动恢复）。和数据表「人工跟进」列一致。
+- \`takeover\`：人工接管（我手动发过消息、转为人工跟进）的号码：\`since\` 开始时间，\`until\` 结束时间（0 = 永久，直到手动恢复）。和数据表「人工跟进」列一致。合作阶段「人工讲解」本身就是永久人工，不在这里。
+- \`stageAt\`：最近一次通过插件改合作阶段的阶段和时间（\`stage\` 和记录当前的合作阶段一样时，\`at\` 就是进入这个阶段的时间，算「等了多久」用）。
+- \`receipt\`：下单后问收货的提醒：\`orderedAt\` 下单时间，\`days\` 第几天提醒，\`sent\` 已经提醒了几次，\`next\` 下次提醒时间（0 = 没有了），\`dueAt\` 最近一次提醒的时间（0 = 已经处理）。
 
 | 列 | 含义 |
 |---|---|
@@ -223,6 +236,7 @@ export const FORMAT_MD = `# WhatsApp 建联助手 → Creator Desk 导出格式
 | 客户名 | 达人称呼，话术里的 {客户名} |
 | 公司、国家 | 自由填写 |
 | 话术模板 | 这条记录专用的开场白（有内容时优先用它） |
+| 意向 | 高 / 中 / 低（选项可以自定义，见 settings.json 的 intentOptions）；空 = 未判断 |
 | 状态 | 发送状态：未建联 / 发送中 / 已建联·等待回复 / 主动联系·等待Amazon主页（已回复）/ 号码未注册 / 发送失败 / 跳过 / 待跟进 / 已结束-无回复 / 已拒绝；也可能是用户自己写的其他状态，原样保留 |
 | 阶段 | 销售阶段：已回复 / 已报价 / 已寄样 / 已成交 / 已流失（固定选项；旧数据可能有别的值，原样保留） |
 | 发送时间 | 第 1 轮（开场白）发出的时间 |
@@ -236,11 +250,16 @@ export const FORMAT_MD = `# WhatsApp 建联助手 → Creator Desk 导出格式
 | 合作品牌 | 品牌名称，对应 brands.json 的 \`name\`（不区分大小写） |
 | TK 账号 | TikTok 账号（@用户名或主页链接） |
 | 粉丝数 | 手填 |
-| 合作阶段 | 达人合作阶段（固定）：已建联 → 有意向 → 已确认 → 待寄样 → 已寄样 → 已收货 → 视频已发布 → 已完成；结束状态：不感兴趣（等同已拒绝）、不符合要求 |
+| 合作阶段 | 达人合作流程（v0.15.0 起固定）：已建联 → 收集资料 → 资料待审核 → 待验证视频 → 视频待审核 → 待填报名 → 报名待确认 → 人工讲解 → 已下单 → 已收货；结束状态：不感兴趣（不再跟进，不拉黑）、不符合要求、骗子（进黑名单）。资料待审核、视频待审核、报名待确认是等我审核的关卡；人工讲解只有我来聊。v0.14 以前的旧值已换成新名字：有意向 → 收集资料，已确认 / 待寄样 → 人工讲解，已寄样 → 已下单，视频已发布 / 已完成 → 已收货 |
+| 来源 | 开场白（插件发出开场白建联的）/ 主动联系（达人先发来消息、自动建档的）；空 = v0.15.0 以前的记录 |
+| 亚马逊主页 | 达人的亚马逊店铺或个人主页链接（amazon.*/shop/…、amazon.*/gp/profile/…、amzn.to/…） |
+| 合作政策 | 资料审核通过时我填的合作政策 |
+| 审核备注 | 审核不通过、退回、请对方重录的原因 |
+| 下单时间、收货时间 | 合作阶段改成「已下单」「已收货」时自动填（本地时间文字） |
 | 款式/颜色 | 寄样的款式 |
 | 物流单号 | 寄样物流单号 |
-| 视频链接 | 达人发布的 TikTok 视频链接 |
-| 视频审核结果 | 空 / 通过 / 需修改 |
+| 视频链接 | 达人发布的 TikTok 视频链接（v0.15.0 起流程里不用，保留旧数据） |
+| 视频审核结果 | 空 / 通过 / 需修改（同上） |
 | 人工跟进 | 「人工跟进中（至 MM-DD HH:mm）」或「人工跟进中（永久）」；空 = 没有接管 |
 | 备注 | 自由填写 |
 
@@ -292,9 +311,9 @@ export const FORMAT_MD = `# WhatsApp 建联助手 → Creator Desk 导出格式
 
 | 字段 | 含义 |
 |---|---|
-| phones | 黑名单号码：\`[{ "phone": "14155552671", "at": 毫秒, "reason": "回复了拒绝词「stop」" }]\`。这些号码永不再联系（不发送、不跟进，导入时跳过） |
+| phones | 黑名单号码：\`[{ "phone": "14155552671", "at": 毫秒, "reason": "合作阶段：骗子" }]\`。这些号码永不再联系（不发送、不跟进，导入时跳过）。v0.15.0 起只有标「骗子」的自动加入；以前回复拒绝词、改「不感兴趣」加进来的也还在 |
 | refusalKeywords | 拒绝词原文（逗号或换行分隔） |
-| refusalKeywordList | 拆好的拒绝词（小写）。英文按整词匹配（stop 不匹配 stopped），中文按包含匹配；达人消息命中就改「已拒绝」并加入黑名单 |
+| refusalKeywordList | 拆好的拒绝词（小写）。英文按整词匹配（stop 不匹配 stopped），中文按包含匹配；达人消息命中就改「已拒绝」、合作阶段「不感兴趣」，不再跟进（v0.15.0 起不拉黑） |
 
 ## settings.json（设置）
 
@@ -319,7 +338,9 @@ export const FORMAT_MD = `# WhatsApp 建联助手 → Creator Desk 导出格式
 | followUpWaits | 第 n 轮到第 n+1 轮的等待：\`[{ "value": 48, "unit": "hour" }]\`，unit 为 minute / hour / day |
 | followUpPriority | followup 跟进优先 / new 新建联优先 |
 | followUpPaused | 是否暂停所有跟进 |
-| autoAdvanceEnabled、receivedKeywords | 按消息自动推进合作阶段的开关、「已收货」关键词 |
+| autoCreateInbound | 主动联系的新号码是否自动建档 |
+| receiptAskDays | 下单后第几天提醒问收货（最多 3 个） |
+| intentOptions | 「意向」列的选项，从高到低（「未判断」不在里面，固定最后） |
 | autoReplyOnlyKnown | 收到消息时只处理数据表里的号码 |
 | autoReply*（其他） | 自动回复的节奏和上限，v0.14.0 起插件不自动回复，留给以后的版本 |
 | takeoverHours、takeoverForever | 手动发消息后「人工跟进中」持续的小时数、是否永久 |
@@ -342,9 +363,12 @@ export const FORMAT_MD = `# WhatsApp 建联助手 → Creator Desk 导出格式
 | 跟进发送 | 发出第 \`round\` 轮跟进（2~5）：\`templateId\`，\`driver\` |
 | 收到回复 | 达人发来消息（同一号码同一天只记一次）：\`contacted\` 是否被插件联系过 |
 | 状态变化 | \`from\` → \`to\`（状态列） |
-| 阶段变化 | \`field\` 是「阶段」或「合作阶段」，\`from\` → \`to\` |
+| 阶段变化 | \`field\` 是「意向」「阶段」或「合作阶段」，\`from\` → \`to\`。合作阶段的还带 \`by\`（me 我 / ai / rule 插件规则）、\`reason\` 原因，离开审核关卡的带 \`waitMs\`（在关卡里等了多少毫秒） |
+| 审核 | 「待我审核」里的操作：\`gate\` 关卡，\`result\` 结果（例如「资料审核通过」「请对方重录」），\`reason\` 原因 |
+| 建档 | 主动联系的新号码自动建档：\`to\` 初始合作阶段 |
+| 标记骗子 | 合作阶段改成「骗子」、号码进了黑名单：\`by\` |
 
-旧版本（v0.13.x 及以前）留下的事件还可能有：回复后跟进发送、阶段提醒发送、自动回复（\`templateId\`、\`stage\`、\`driver\`、\`ai\`）、意向变化（\`from\` → \`to\`，意向列）。原样导出。
+v0.14 以前的「阶段变化」里合作阶段是旧名字（有意向、已寄样 …），不会改写。旧版本（v0.13.x 及以前）留下的事件还可能有：回复后跟进发送、阶段提醒发送、自动回复（\`templateId\`、\`stage\`、\`driver\`、\`ai\`）、意向变化（\`from\` → \`to\`，意向列）。原样导出。
 
 其他可能出现的字段：\`stage\`、\`field\`（变化的列名）等，含义见字段名。
 `;
@@ -364,6 +388,8 @@ export function runSelfTests() {
     events: [{ at: 2, type: '跟进发送', phone: '1' }, { at: 1, type: '新建联发送', phone: '1' }],
     firstContact: { 1: 1 },
     takeover: { 15550001111: { since: 3, until: 0, column: true } },
+    stageAt: { 15550001111: { stage: '已下单', at: 7 } },
+    receipt: { 15550001111: { orderedAt: 7, days: [3, 6, 10], sent: 1, next: 9, dueAt: 8, junk: 'x' } },
     images: new Map([['img1', { blob: blob('image/png'), type: 'image/png' }], ['bimg', { blob: blob('image/jpeg'), type: 'image/jpeg' }]]),
     pluginVersion: '0.13.1',
     now: 1000,
@@ -385,7 +411,8 @@ export function runSelfTests() {
   check('清单：版本、时间、记录数、缺失图片', m.pluginVersion === '0.13.1' && m.exportedAtMs === 1000 && m.files['creators.json'].records === 1 && m.files['events.json'].records === 2 && m.files['images/'].files === 1 && m.missingImages.join() === 'gone', m);
   check('事件按时间排序', parse('events.json').events.map((e) => e.at).join() === '1,2' && parse('brands.json').imageFiles.bimg === 'brand-images/bimg.jpg');
   check('计数', out.counts.creators === 1 && out.counts.templates === 2 && out.counts.blacklist === 1 && out.counts.brands === 1 && out.counts.missingImages === 1, out.counts);
-  const total = 8;
+  check('数据表：新列和合作流程状态', ['意向', '来源', '亚马逊主页', '合作政策', '审核备注', '下单时间', '收货时间'].every((col) => c.columns.includes(col) && c.records[0][col] === '') && c.stageAt['15550001111'].stage === '已下单' && c.receipt['15550001111'].days.join() === '3,6,10' && !('junk' in c.receipt['15550001111']) && m.formatVersion === 3, c);
+  const total = 9;
   console.log(`desktop-export.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

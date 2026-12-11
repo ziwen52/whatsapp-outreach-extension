@@ -122,10 +122,16 @@ dialog .confirm { display: flex; gap: 6px; align-items: flex-start; margin: 8px 
 .review { border-top: 1px dashed #ddd6fe; padding: 6px 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .review:first-child { border-top: none; }
 .review-head { display: flex; gap: 8px; align-items: center; }
-.review-head a { margin-left: auto; }
-.review label { display: flex; gap: 6px; align-items: center; }
+.review-head .badge { margin-left: auto; }
+.review-name { font-weight: 600; }
+.review a { word-break: break-all; }
+.review-group { margin-top: 8px; font-size: 12px; font-weight: 600; color: #5b21b6; }
+.review-group:first-child { margin-top: 0; }
+.danger.small-btn { color: #b42318; border-color: #f3b4ad; }
 .small-btn { padding: 4px 10px; font-size: 13px; }
 .contact .takeover { color: #a36200; font-size: 13px; }
 .main-switch { border: 2px solid var(--primary); }
 
 /* AI 建议 */
+
+.gate-title { margin-top: 12px; }

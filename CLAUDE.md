@@ -12,7 +12,7 @@
 
 1. **运行方式**：Manifest V3，原生 JavaScript（ES modules），不使用任何打包工具；以「加载已解压的扩展程序」的方式运行。
 2. **权限最小化**：
-   - `permissions`：只有 `storage`、`unlimitedStorage`、`alarms`、`tabs`、`sidePanel`、`scripting`（阶段 4 加入，用于把 wa-js 注入页面）、`notifications`（v0.11.0 加入：达人发来消息需要我回复、达人发来视频待审核时弹桌面通知）。
+   - `permissions`：只有 `storage`、`unlimitedStorage`、`alarms`、`tabs`、`sidePanel`、`scripting`（阶段 4 加入，用于把 wa-js 注入页面）、`notifications`（v0.11.0 加入：达人发来消息需要我回复、等我审核、该问收货时弹桌面通知）。
    - `host_permissions`：`https://web.whatsapp.com/*` 和 `https://open.feishu.cn/*`（阶段 7 加入，飞书数据源）。
    - `optional_host_permissions`：`https://*/*`、`http://localhost/*`、`http://127.0.0.1/*`（v0.12.0 加入，AI 接口地址由用户自己填）。只在设置页保存 AI 设置时用 `chrome.permissions.request` 申请用户填写的那一个 origin（必须在点击事件里、第一个 await 之前发起），换地址时收回旧的；不开 AI 不申请。
    - 不得擅自新增权限；确需新增时先说明理由。
@@ -26,7 +26,9 @@
    业务代码（background、data、sidepanel、content 等）不能直接访问存储中的数据表。已有 `datasource/local.js`（本地）和 `datasource/feishu-sheet.js`（飞书电子表格），在 `index.js` 的 `IMPLEMENTATIONS` 里登记。
    - 列名和状态常量在 `datasource/schema.js`，通过 `index.js` 再导出（`COLUMNS`、`STATUS`、`STATUS_LIST`）。
    - 辅助接口 `onChange(callback)`：数据变化时回调，用于界面自动刷新；不支持推送的数据源用轮询实现。
-   - 记录结构：`{ id, createdAt, ...27 个固定列 }`，列值一律是字符串；手机号存清洗后的纯数字。
+   - 记录结构：`{ id, createdAt, ...33 个固定列 }`，列值一律是字符串；手机号存清洗后的纯数字。
+   - **合作阶段只能用 `changeStage(record, next, { by, reason, fields })` 改**（v0.15.0），`updateRecord` 收到「合作阶段」直接抛错。`by` 是 `BY.ME` / `BY.AI` / `BY.RULE`，按 `schema.js` 的 `canChangeStage` 校验（`AI_STAGE_TRANSITIONS` / `RULE_STAGE_TRANSITIONS`），不允许抛 `StageChangeError`。附带改动在 `shared/flow.js` 的 `stageEffects`。
+   - `listAll` / `listPending` / `addRecords` 把旧合作阶段名换成新名字（`mapOldStage`），飞书表格还没写回时也按新流程处理。
 4. **选择器集中管理**：WhatsApp 页面元素的定位只写在 `content/selectors.js` 一个文件里。
    - 优先使用 `aria-label`、`data-testid`、`role`、`contenteditable` 等属性，不依赖混淆过的 class 名。
    - 每个元素准备 2~3 个备选选择器，按顺序尝试。
@@ -47,12 +49,14 @@
     - `dom-driver.js`（备用）：页面元素方式，只负责开场白和跟进（含发跟进前读聊天记录），v0.14.0 起**没有新消息监听**。
     - 用到的 WPP 函数必须先对照 vendor 里那个版本核对（类型声明或 `Object.keys(WPP.chat)` 等），并加进 `wajs-bridge.js` 的 `REQUIRED` 列表；缺少时自动切回 DOM。
     - wa-js 初始化失败或连续出错 3 次自动切回 DOM 并提示（`run_state.driverNotice`）。
-    - 选用 wa-js 时监听 `conn.stream_mode_changed`：出现 `TOS_BLOCK` / `SMB_TOS_BLOCK` 立即停止所有发送，记录 `run_state.blocked`，用户解除前不能开始。以后的自动回复（v0.15 的 AI 回复）等功能也必须检查 `blocked`。
+    - 选用 wa-js 时监听 `conn.stream_mode_changed`：出现 `TOS_BLOCK` / `SMB_TOS_BLOCK` 立即停止所有发送，记录 `run_state.blocked`，用户解除前不能开始。以后的自动回复（v0.16 的 AI 回复）等功能也必须检查 `blocked`。
+    - 新消息事件带 `type`（wa-js 的消息类型，识别视频只看它，不下载）；`openChat(phone)` 打开对话（「待我审核」跳转用，不填内容不发送）。
     - 队列、节奏、回写逻辑与驱动无关；任务带 `driver` 字段（开始时按设置决定）。
 12. **收到达人消息**（`background/autoreply.js`，v0.14.0 起**不自动回复**）：
     - 新消息只来自 wa-js 驱动的 `onIncomingMessage`（`WPP.on('chat.new_message')`，所有对话）。只处理对方发来的单聊消息，忽略自己发的、群聊、广播、状态、频道。
-    - 处理顺序固定：去重（`seenIds`）→ 回复识别（记录改「主动联系·等待Amazon主页」，写「最后回复时间」「最后客户消息」；「发送中」的只写时间）→ 拒绝词 / 黑名单（拒绝词把合作阶段改 `COOP.refused`，到此为止）→ `coop.autoAdvance` → 人工接管中只记录 → 否则 `coop.notify` 通知我（同一达人 10 分钟一次；默认只处理数据表里的号码 `autoReplyOnlyKnown`）→ 记进 `autoreply_state.recent`。
-    - 待发队列（`queueReply` / `processDue` / `sendImages`，每小时 / 每人每天上限、随机等待、封禁检查、人工接管检查）**保留但 v0.14.0 没有调用方**，留给 v0.15 的 AI 回复；`autoReplyEnabled` 设置保留，界面上没有开关。状态在 `autoreply_state` 键。
+    - 处理顺序固定：去重（`seenIds`）→ 不在表里的号码建档（`shouldCreateRecord`，设置 `autoCreateInbound`：来源「主动联系」、合作阶段 `COOP.collect`、状态「主动联系·等待Amazon主页」，记「建档」事件）→ 回复识别（记录改「主动联系·等待Amazon主页」，写「最后回复时间」「最后客户消息」；「发送中」的只写时间）→ 拒绝词（「已拒绝」+ 合作阶段 `COOP.refused`，**不拉黑**）/ 黑名单，到此为止 → 识别规则 `applySignals`（`shared/flow.js` 的 `readIncoming`：亚马逊主页 / TK 账号只写空列，不同的新值存进 `contacts[号码].signals.pending` 等我选；收集资料 + 两项齐 → 资料待审核，待验证视频 + 视频消息 → 视频待审核，`by: rule`，通知我）→ 关卡阶段只通知（`gatewait:` 键，10 分钟一次）→ 人工接管中只记录 → 否则 `coop.notify` 通知我（同一达人 10 分钟一次；默认只处理数据表里的号码 `autoReplyOnlyKnown`）→ 记进 `autoreply_state.recent`。
+    - 待发队列（`queueReply` / `processDue` / `sendImages`，每小时 / 每人每天上限、随机等待、封禁检查、人工接管检查）**保留但还没有调用方**，留给 v0.16 的 AI 回复；`autoReplyEnabled` 设置保留，界面上没有开关。状态在 `autoreply_state` 键。
+
 13. **日志与错误**（`shared/logger.js`）：
     - 关键步骤用 `log.step(动作, { phone, result })` 记录；`info/warn/error` 同时持久化（`logs` 键，最近 2000 条），可在侧边栏导出 txt。
     - 号码只保留后四位，文字里的长数字串自动打码；**不记录消息正文、开场白、话术内容和任何凭证**。
@@ -70,35 +74,37 @@
 16. **自动跟进（多轮建联）**（规则在 `shared/followup.js`，调度在 `background/queue.js` 的 `followup_check` 阶段）：
     - 第 1 轮是初次打招呼，第 2~N 轮是跟进；每轮发出后写「跟进轮次」「上次发送时间」「下次跟进时间」，状态「待跟进」；最后一轮发完「已结束-无回复」；总轮数为 1 时保持原来的「已建联·等待回复」。
     - **发送跟进前必须实时读取聊天记录**（驱动的 `hasReplySince`）：已回复 → 改状态、不发送；读取失败 → 推迟 1 小时、不发送。任何新代码都不得绕过这一步，宁可少发。
-    - 拒绝词命中 → 「已拒绝」+ 黑名单（`shared/blacklist.js`）；黑名单号码在发送、跟进、导入时（以后的自动回复也一样）一律跳过。
+    - 拒绝词命中 → 「已拒绝」、合作阶段 `COOP.refused`（v0.15.0 起**不拉黑**）；默认拒绝词只放明确拒绝的说法。只有合作阶段「骗子」自动进黑名单（`shared/blacklist.js`）；黑名单号码在发送、跟进、导入时（以后的自动回复也一样）一律跳过。
     - 同一客户不收重复话术（`followup_history` 记录发过的内容）。会话上限只限新建联；每日上限、时间段、间隔对跟进同样生效。
     - 驱动新增 `getRecentMessages(phone, limit)`、`hasReplySince(phone, since, { lastSentTexts })`；系统消息（加密提示等）不算回复。DOM 驱动读不到准确日期，按「上次发出的消息之后有没有对方消息」判断，判断不了就报错。
     - 飞书表格缺少跟进列时，`updateRecord` 返回 `skippedColumns`，队列据此不安排跟进。
 17. **发送日志、报表**（`shared/events.js`）：
     - 事件按天存在 `events:YYYY-MM-DD`（另有 `events_days` 索引、`contacted_phones` 首次联系时间），保留天数是设置 `eventRetentionDays`（默认 180），后台每天清理。`logEvent` 不抛错，绝不影响发送；**不记录消息正文**。
     - 发送事件由 `queue.js` 的 `markSent` 写（含轮次、话术 ID、驱动）；收到回复由 `autoreply.js` 和跟进前确认写（同号码同一天只记一次，带 `contacted`：插件是否联系过）。
-    - 状态 / 阶段 / 合作阶段变化由 `datasource/index.js` 的 `updateRecord` 统一写（数据源返回 `previous`；阶段类写 `EVENT.STAGE` '阶段变化'，旧日志的 '意向变化' 是 `LEGACY_STAGE`），**业务代码不要自己再写这类事件**。阶段改成已成交 / 已流失时，这里同时清空下次跟进时间、「待跟进」改「已建联·等待回复」；队列另用 `isFollowUpStopped(record)` 兜底。
-    - 报表口径见 `buildReport` 的注释（新增成交 = 阶段改成 `DEAL_STAGE`）；改口径要同步 README 和侧边栏说明。v0.14.0 删除了话术效果统计和意向。
+    - 状态 / 意向 / 阶段 / 合作阶段变化由 `datasource/index.js` 的 `updateRecord` / `changeStage` 统一写（数据源返回 `previous`；阶段类写 `EVENT.STAGE` '阶段变化'，合作阶段的带 `by`、`reason`，离开关卡带 `waitMs`；旧日志的 '意向变化' 是 `LEGACY_STAGE`），**业务代码不要自己再写这类事件**。另有 `EVENT.REVIEW` 审核、`EVENT.CREATED` 建档、`EVENT.SCAM` 标记骗子（v0.15.0）。阶段改成已成交 / 已流失时，这里同时清空下次跟进时间、「待跟进」改「已建联·等待回复」；队列另用 `isFollowUpStopped(record)` 兜底。
+    - 报表口径见 `buildReport` 的注释（新增成交 = 阶段改成 `DEAL_STAGE`）和 `gateStats`（关卡审完个数、平均等待）；改口径要同步 README 和侧边栏说明。v0.14.0 删除了话术效果统计。
 18. **话术库、品牌、达人合作**（v0.10.0，v0.14.0 简化）：
     - 话术库在 `script_library` 键，读写只用 `shared/scripts.js`（`getLibrary` / `updateLibrary`，ID 用 `nextScriptId`，只增不减）。设置里的 `templates` / `followUpTemplates` / `replyRules` / `openers` 等**只用于迁移**，不要再读；第一次运行由后台 `ensureScriptLibrary` 迁移（保留原 ID，`greetingIndex` 换成 `greetingId`）。
     - 用途只有 `PURPOSE.OPENER` / `FOLLOWUP`（带 round 2~5）/ `REFERENCE`（参考素材，插件不发送）；不认识的用途一律按参考素材处理（`normalizeScript`），没有关键词、意图描述字段。下拉框用 `purposeOptions()`，`purposeKey` / `fromPurposeKey` 在 `shared/scripts.js`。
     - 选话术一律用 `chooseOpener` / `followUpCandidates` + `chooseFollowUp`：按记录的「合作品牌」「合作阶段」筛选，用 `renderScript` 替换变量；用了品牌变量却没有品牌配置时返回 error，**不得发送缺字的消息**。任务带 `templateId`。
     - 图片在 IndexedDB（`shared/idb.js` / `shared/images.js`），话术和品牌只存图片 id；超过 1MB 压成 JPG、长边 ≤ 1600；删除后用 `deleteUnusedImages(usedImageIds(...))` 清理。开场白、跟进只发文字。
-    - 合作阶段和销售阶段都是固定的（`datasource/schema.js` 的 `COOP`、`STAGE_LIST` / `STOP_STAGES` / `DEAL_STAGE`），**不能自定义，也不要在别处写死阶段名**，一律从这些常量取。规则在 `datasource/index.js` 的 `updateRecord`：停止跟进的阶段清空下次跟进时间、「待跟进」改「已建联·等待回复」；`COOP.refused` = 已拒绝 + 黑名单；第一次发出后空的合作阶段记为 `COOP.first`。
+    - 合作阶段（v0.15.0 起是固定流程 `FLOW` / `FLOW_END`，每个阶段带 `gate` 关卡、`talker` 'ai' / 'human'、`stopFollowUp`）和销售阶段（`STAGE_LIST` / `STOP_STAGES` / `DEAL_STAGE`）都是固定的，**不能自定义，也不要在别处写死阶段名**，一律从 `datasource/schema.js` 的 `COOP`（collect、profileReview、videoPending …）等常量取。意向选项可以自定义（设置 `intentOptions`，`intentOptions(settings)` 读取，「未判断」固定在最后）。停止跟进的阶段清空下次跟进时间、「待跟进」改「已建联·等待回复」；`COOP.scam` = 黑名单；第一次发出后空的合作阶段记为 `COOP.first`（`by: rule`，「来源」记「开场白」）。
     - 插件面向的是合规的达人寄样合作：不写要求评价、按评价付款、先买后退款、规避平台检测的功能或话术。
     - 收件地址只用 `shared/address.js`：AES-GCM 加密存在 IndexedDB（密钥不可导出），按手机号存；数据表只写「城市, 国家」。**完整地址不得写进数据表、飞书、CSV、日志**。「收件地址」列是可选的，可以为空。
     - .zip 读写用 `shared/zip.js`（浏览器自带的 CompressionStream，不加第三方库）。
-19. **自动推进、视频审核、人工接管**（v0.11.0）：
-    - 在 `background/coop.js`；识别规则在 `shared/coop-detect.js`（纯函数，有自测）；状态在 `shared/coop-state.js`（`coop_state` 键：takeover / actions / pluginSends / notified）。**自动推进只做有把握的三种情况**（视频链接 → `COOP.video`、TK 账号 → `COOP.interested`、收货关键词 → `COOP.received`），每次都要 `addAction`（带 prev，可撤销）。
-    - 人工接管：wa-js 驱动的 `onOutgoingMessage` 报告自己发出的消息；插件发消息前必须 `notePluginSend`（队列在 `beginTask` 里、以后的回复在发送前），对不上的才算手动回复。接管期间收到消息不通知（以后的自动回复也不发）。DOM 驱动 v0.14.0 起不报告发出的消息。
+19. **合作流程、待我审核、人工接管**（v0.15.0，原 v0.11.0 的自动推进和视频审核已删除）：
+    - 纯规则在 `shared/flow.js`（`stageEffects`、`readIncoming`、`shouldCreateRecord`、`planReceipt` / `receiptTick`，有自测）；识别在 `shared/coop-detect.js`（`findAmazonProfile`、`findTikTokProfile`、`isVideoMessage`）。**插件规则只做有把握的几步**（`RULE_STAGE_TRANSITIONS`），每次都 `addAction`（带 prev，可撤销；撤销时阶段后来又变过的拒绝）。
+    - 「待我审核」的操作在 `background/coop.js` 的 `reviewAction`（`REVIEW_ACTIONS`：资料通过必须填合作政策，不通过 / 退回 / 重录必须填原因写进「审核备注」，骗子在页面上确认两次），消息 `coop:review`；页面在 `sidepanel/review.js`。点名字 `coop:openChat`：wa-js 用 `WPP.chat.openChatBottom`，DOM 驱动跳 `/send?phone=`（队列有任务时不跳）。
+    - 问收货：改成「已下单」时 `planReceipt`（设置 `receiptAskDays`，默认 3/6/10，最多 3 次），后台 `wa-outreach:receipt-check` 每 30 分钟 `receiptCheck`，只通知、列进「待我审核」，**不发消息**；已收货、结束状态、离开已下单时取消。状态在 `coop_state.receipt`，进入阶段的时间在 `coop_state.stageAt`。
+    - 人工接管：wa-js 驱动的 `onOutgoingMessage` 报告自己发出的消息；插件发消息前必须 `notePluginSend`（队列在 `beginTask` 里、以后的回复在发送前），对不上的才算手动回复。接管期间收到消息不通知（以后的自动回复也不发）。「人工讲解」阶段（`talker: 'human'`）本身就是永久人工，离开即解除，v0.16 的 AI 必须检查 `stageInfo(stage).talker`。DOM 驱动 v0.14.0 起不报告发出的消息。
     - v0.14.0 删除了停留提醒和回复后跟进：`queue.js` 只有 kind 'new' / 'followup'；升级时残留的 'nudge' / 'replyfollow' 任务按 `LEGACY_KINDS` 收尾，**绝不再发**。
 20. **AI 助手**（默认关闭，v0.14.0 起只保留配置）：
-    - 公共部分（配置 `aiConfig`、`missingConfig`、Key 读写、用量、`parseJsonLoose`）在 `shared/ai.js`，不联网；**所有 AI 请求只在后台发出**（`background/ai.js` 的 `callAi` / `testConnection`，页面通过消息 `ai:test` 调用）。只支持 OpenAI 兼容接口（`fetch`，不用 SDK），接口地址和模型必须由用户填写，没有默认值。v0.15 接入 MiniMax 时在这里扩展。
+    - 公共部分（配置 `aiConfig`、`missingConfig`、Key 读写、用量、`parseJsonLoose`）在 `shared/ai.js`，不联网；**所有 AI 请求只在后台发出**（`background/ai.js` 的 `callAi` / `testConnection`，页面通过消息 `ai:test` 调用）。只支持 OpenAI 兼容接口（`fetch`，不用 SDK），接口地址和模型必须由用户填写，没有默认值。v0.16 接入 MiniMax 时在这里扩展。
     - API Key 只存在 `ai_api_key` 键（不放进设置），只放进请求头；**不写日志、不放进错误信息、不导出**。错误一律转成中文（`httpError`）。每次请求先 `reserveCall`（每日上限 `aiDailyLimit`），有超时。
-    - 以后发给 AI 的内容：**不发手机号、地址和数据表其他列**；AI 的回复在没有我确认前不得自动改阶段。
-21. **升级迁移**（`background/migrate.js`，v0.14.0）：后台每次启动在 `ensureScriptLibrary` 之后运行 `migrateV014`，可重复运行，只在有残留时写入：清掉 `REMOVED_SETTINGS`（`shared/storage.js`）；用过 Anthropic 的关闭 AI、清空地址和模型；话术库改成新用途（不删话术、不改 ID）；清掉 `coop_state` / `ai_state` 的旧字段（`REMOVED_COOP_FIELDS` / `REMOVED_AI_FIELDS`）。以后删设置项也加进这个列表。
+    - 以后发给 AI 的内容：**不发手机号、地址和数据表其他列**；AI 改合作阶段只能经过 `changeStage(…, { by: BY.AI })`，只允许 `AI_STAGE_TRANSITIONS` 里的四种。
+21. **升级迁移**（`background/migrate.js`）：v0.15.0 的 `migrateV015` 在 `migrateV014` 之后运行，同样可重复：旧默认拒绝词换新默认值（改过的不动）、话术「适用阶段」换新名字、`ds.migrateOldStages()` 先把旧合作阶段备份到 `coop_stage_backup_v015`（设置页可导出，只追加）再写回新名字（本地每次检查，飞书只在当前数据源是飞书时，写不进去的下次启动再试；不记阶段事件）。v0.14.0：后台每次启动在 `ensureScriptLibrary` 之后运行 `migrateV014`，可重复运行，只在有残留时写入：清掉 `REMOVED_SETTINGS`（`shared/storage.js`）；用过 Anthropic 的关闭 AI、清空地址和模型；话术库改成新用途（不删话术、不改 ID）；清掉 `coop_state` / `ai_state` 的旧字段（`REMOVED_COOP_FIELDS` / `REMOVED_AI_FIELDS`）。以后删设置项也加进这个列表。
 
-22. **导出到桌面端**（v0.13.1）：格式和 FORMAT.md 在 `shared/desktop-export.js`（`buildExport` 纯函数，有自测），设置页按钮在 `options/desktop-export.js`。只读不改；**不导出收件地址、API Key、飞书凭证**；改了导出字段要同步 FORMAT.md 并把 `EXPORT_FORMAT_VERSION` 加 1（v0.14.0 是 2）。
+22. **导出到桌面端**（v0.13.1）：格式和 FORMAT.md 在 `shared/desktop-export.js`（`buildExport` 纯函数，有自测），设置页按钮在 `options/desktop-export.js`。只读不改；**不导出收件地址、API Key、飞书凭证**；改了导出字段要同步 FORMAT.md 并把 `EXPORT_FORMAT_VERSION` 加 1（v0.15.0 是 3）。
 
 ## 数据表列名与状态
 
@@ -112,6 +118,7 @@
 | 国家 | |
 | 话术模板 | 开场白模板 |
 | 状态 | 见下面的状态说明 |
+| 意向 | 高 / 中 / 低（设置 `intentOptions` 可自定义），空 = 未判断 |
 | 阶段 | 已回复 / 已报价 / 已寄样 / 已成交 / 已流失（固定），可为空 |
 | 发送时间 | |
 | 已发内容 | 实际发送出去的文本 |
@@ -124,12 +131,17 @@
 | 合作品牌 | 品牌名，对应设置 `brands` |
 | TK 账号 | |
 | 粉丝数 | 手填 |
-| 合作阶段 | 已建联 → 有意向 → 已确认 → 待寄样 → 已寄样 → 已收货 → 视频已发布 → 已完成；结束：不感兴趣、不符合要求（固定） |
+| 合作阶段 | 已建联 → 收集资料 → 资料待审核 → 待验证视频 → 视频待审核 → 待填报名 → 报名待确认 → 人工讲解 → 已下单 → 已收货；结束：不感兴趣、不符合要求、骗子（固定流程，只能用 changeStage 改） |
+| 来源 | 开场白 / 主动联系 |
+| 亚马逊主页 | 识别规则自动填（只填空列） |
+| 合作政策 | 资料审核通过时填 |
+| 审核备注 | 不通过、退回、重录的原因 |
+| 下单时间、收货时间 | 改成已下单 / 已收货时自动填 |
 | 款式/颜色 | |
 | 收件地址 | 可选，可为空。只写「城市, 国家」，完整地址加密在本机 |
 | 物流单号 | |
-| 视频链接 | |
-| 视频审核结果 | 通过 / 需修改 / 不通过 或自定义 |
+| 视频链接 | v0.15.0 起流程里不用，保留 |
+| 视频审核结果 | 同上 |
 | 人工跟进 | 「人工跟进中（至 …）」，这段时间不通知；清空即结束 |
 | 备注 | |
 
@@ -146,7 +158,7 @@
 | 跳过 | 手动跳过，或同一号码已经建联过 / 在黑名单里而自动跳过。 | 插件 / 你 |
 | 待跟进 | 已发过，到「下次跟进时间」没回复就发下一轮；手动改成它可重新进入跟进。 | 插件 / 你 |
 | 已结束-无回复 | 所有轮次发完仍没回复。 | 插件 / 你 |
-| 已拒绝 | 客户回复了拒绝词，已进黑名单。 | 插件 |
+| 已拒绝 | 客户回复了拒绝词，不再跟进（v0.15.0 起不进黑名单）。 | 插件 |
 | **其他任意文字** | 你根据聊天内容自己判断的进度，例如「已拿到主页」「已报价」。插件原样保留：**不会发送，也不会被改动**；同号码的其他「未建联」记录会自动跳过。 | 你 |
 
 - 中间的点写成「·」「・」「•」或不写都能识别；旧版本的状态名（待发送、已发送、已回复、失败）会自动换成上面的写法。
@@ -158,15 +170,15 @@
 ```
 manifest.json
 icons/        扩展图标（16 / 32 / 48 / 128，桌面通知也用）
-background/   service-worker.js, queue.js, scheduler.js, injector.js（注入 wa-js）, autoreply.js（收到消息的处理；待发队列留给 v0.15）, coop.js（自动推进、视频审核、人工接管、桌面通知）, ai.js（AI 请求，OpenAI 兼容接口）, migrate.js（v0.14.0 升级迁移）
+background/   service-worker.js, queue.js, scheduler.js, injector.js（注入 wa-js）, autoreply.js（收到消息的处理、识别规则、建档；待发队列留给 v0.16）, coop.js（待我审核、问收货、跳到聊天、人工接管、桌面通知）, ai.js（AI 请求，OpenAI 兼容接口）, migrate.js（v0.14.0 / v0.15.0 升级迁移）
 datasource/   index.js, schema.js, local.js, feishu-sheet.js（飞书电子表格）
 data/         data.html, data.js, data.css（数据表页面）
 content/      selectors.js, content.js
 content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
-sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css, report.js（报表页）, contact.js（当前对话卡片）, actions.js（待审核视频、最近动作）
+sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css, report.js（报表页）, contact.js（当前对话卡片）, actions.js（最近动作）, review.js（待我审核）
 scripts/      scripts.html, scripts.js, scripts.css（话术管理页）
 options/      options.html, options.js, ai-settings.js（AI 接口设置）, desktop-export.js（导出到桌面端）
-shared/       ai.js（AI 配置、Key、用量）, coop-detect.js（识别视频链接、TK 账号、关键词）, coop-state.js（人工接管、最近动作）, phone.js, template.js, csv.js, storage.js, logger.js, followup.js（跟进规则、拒绝词）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）, desktop-export.js（导出到桌面端的格式）
+shared/       ai.js（AI 配置、Key、用量）, coop-detect.js（识别亚马逊主页、TK 账号、视频消息、关键词）, coop-state.js（人工接管、最近动作、进入阶段时间、问收货）, flow.js（合作流程的纯规则）, phone.js, template.js, csv.js, storage.js, logger.js, followup.js（跟进规则、拒绝词）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）, desktop-export.js（导出到桌面端的格式）
 vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS）
 ```
 
@@ -190,6 +202,7 @@ vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PA
   - `node -e "import('./shared/scripts.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/zip.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/coop-detect.js').then(m => m.runSelfTests())"`
+  - `node -e "import('./shared/flow.js').then(m => m.runSelfTests())"`
   - `node -e "import('./datasource/feishu-sheet.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/ai.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/desktop-export.js').then(m => m.runSelfTests())"`

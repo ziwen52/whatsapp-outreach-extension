@@ -1,0 +1,208 @@
+// 侧边栏「待我审核」（v0.15.0）：三个关卡（资料待审核、视频待审核、报名待确认）、人工讲解（下单）、该问收货的、识别到的新值。
+// 按进入阶段的时间排（等得最久的在前），显示等了多久；点名字跳到 WhatsApp 里的对话。
+// 所有操作交给后台（background/coop.js 的 reviewAction 等），合作阶段经过 ds.changeStage，带 by = me。
+import * as ds from '../datasource/index.js';
+import { COOP } from '../datasource/index.js';
+import { KEYS, get, onKeyChanged } from '../shared/storage.js';
+import { getCoopState } from '../shared/coop-state.js';
+import { withTimeout } from '../content/drivers/common.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('侧边栏');
+const $ = (id) => document.getElementById(id);
+
+async function call(type, data) {
+  const res = await withTimeout(chrome.runtime.sendMessage({ type, ...data }), 60_000, '后台没有响应');
+  if (!res?.ok) throw new Error(res?.error || '后台没有响应');
+  return res;
+}
+
+/** 等了多久：「3 分钟」「2 小时」「1 天 4 小时」。 */
+export function waited(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const min = Math.floor(ms / 60_000);
+  if (min < 60) return `${Math.max(1, min)} 分钟`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h} 小时`;
+  return `${Math.floor(h / 24)} 天${h % 24 ? ` ${h % 24} 小时` : ''}`;
+}
+
+const el = (tag, props = {}, ...children) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children.filter((c) => c !== null && c !== undefined && c !== ''));
+  return e;
+};
+
+/** 一个按钮：点了执行 fn，失败弹提示。 */
+function actionButton(text, fn, cls = 'small-btn') {
+  const btn = el('button', { type: 'button', className: cls, textContent: text });
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      await fn();
+    } catch (err) {
+      log.warn(`「${text}」失败`, err.message);
+      alert(`${text}失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  return btn;
+}
+
+const ask = (question, def = '') => {
+  const v = prompt(question, def);
+  return v === null ? null : v.trim();
+};
+
+/** 每个阶段的按钮。r 是记录。 */
+function buttonsFor(gate, r) {
+  const who = r.客户名 || r.手机号;
+  const review = (action, extra = {}) => call('coop:review', { phone: r.手机号, gate, action, ...extra });
+  if (gate === COOP.profileReview) {
+    return [
+      actionButton('通过', async () => {
+        const policy = ask(`给 ${who} 的合作政策（必填，会写进「合作政策」列）：`, r.合作政策 || '');
+        if (policy === null) return;
+        if (!policy) throw new Error('合作政策不能为空');
+        await review('pass', { policy });
+      }, 'primary small-btn'),
+      actionButton('不通过', async () => {
+        const reason = ask(`${who} 不通过的原因（写进「审核备注」，合作阶段改为「${COOP.unqualified}」）：`);
+        if (reason === null) return;
+        await review('reject', { reason });
+      }),
+      actionButton('资料有误，退回', async () => {
+        const reason = ask(`哪里有误？（写进「审核备注」，退回「${COOP.collect}」）`);
+        if (reason === null) return;
+        await review('back', { reason });
+      }),
+    ];
+  }
+  if (gate === COOP.videoReview) {
+    return [
+      actionButton('通过', () => review('pass'), 'primary small-btn'),
+      actionButton('请对方重录', async () => {
+        const reason = ask(`请 ${who} 重录的原因（写进「审核备注」，退回「${COOP.videoPending}」）：`);
+        if (reason === null) return;
+        await review('redo', { reason });
+      }),
+      actionButton('标记骗子', async () => {
+        if (!confirm(`把 ${who} 标记为骗子？\n合作阶段改为「${COOP.scam}」，号码加入黑名单，永不再联系。`)) return;
+        if (!confirm(`再确认一次：${who}（尾号 ${String(r.手机号).slice(-4)}）是骗子？`)) return;
+        await review('scam');
+      }, 'danger small-btn'),
+    ];
+  }
+  if (gate === COOP.signupReview) {
+    return [actionButton('已确认收到', () => review('confirm'), 'primary small-btn'), actionButton('没收到，退回', () => review('back'))];
+  }
+  if (gate === COOP.manual) {
+    return [actionButton('已下单', () => review('ordered'), 'primary small-btn')];
+  }
+  return [];
+}
+
+/** 一条：名字（点了跳到对话）、尾号、等了多久、补充信息、按钮。 */
+function item(r, { wait, badge = wait ? `等了 ${wait}` : '', extra = [], buttons = [] }) {
+  const name = el('a', { href: '#', className: 'review-name', textContent: r.客户名 || r.手机号, title: '在 WhatsApp 里打开对话' });
+  name.addEventListener('click', async (e) => {
+    e.preventDefault();
+    try {
+      await call('coop:openChat', { phone: r.手机号 });
+    } catch (err) {
+      alert(`打开对话失败：${err.message}`);
+    }
+  });
+  const head = el('div', { className: 'review-head' }, name, el('span', { className: 'muted', textContent: `尾号 ${String(r.手机号).slice(-4)}` }), badge ? el('span', { className: 'badge', textContent: badge }) : null);
+  const box = el('div', { className: 'review' }, head, ...extra);
+  if (buttons.length) box.append(el('div', { className: 'row-actions' }, ...buttons));
+  return box;
+}
+
+const safeLink = (url) => (/^https:\/\//i.test(url || '') ? url : '');
+function linkLine(label, url) {
+  const href = safeLink(url);
+  if (!url) return el('div', { className: 'muted', textContent: `${label}：（空）` });
+  if (!href) return el('div', { textContent: `${label}：${url}` });
+  return el('div', {}, `${label}：`, el('a', { href, target: '_blank', rel: 'noopener noreferrer', textContent: url }));
+}
+
+function extraFor(gate, r) {
+  if (gate === COOP.profileReview) {
+    const tk = String(r['TK 账号'] ?? '').trim();
+    const tkUrl = /^@[\w.]+$/.test(tk) ? `https://www.tiktok.com/${tk}` : '';
+    return [linkLine('亚马逊主页', r.亚马逊主页), tkUrl ? el('div', {}, 'TK 账号：', el('a', { href: tkUrl, target: '_blank', rel: 'noopener noreferrer', textContent: tk })) : el('div', { textContent: `TK 账号：${tk || '（空）'}` })];
+  }
+  if (gate === COOP.videoReview) return [el('div', { className: 'muted', textContent: '视频在 WhatsApp 对话里，点名字打开后核对。' })];
+  if (r.审核备注) return [el('div', { className: 'muted', textContent: `审核备注：${r.审核备注}` })];
+  return [];
+}
+
+const SECTIONS = [COOP.profileReview, COOP.videoReview, COOP.signupReview, COOP.manual];
+
+export async function renderReview() {
+  const [records, coop, ar] = await Promise.all([ds.listAll(), getCoopState(), get(KEYS.AUTOREPLY_STATE, null)]);
+  const now = Date.now();
+  const list = $('reviewList');
+  list.replaceChildren();
+  let count = 0;
+  const enteredAt = (r) => {
+    const s = coop.stageAt[r.手机号];
+    return s && s.stage === r.合作阶段 ? s.at : null;
+  };
+  for (const gate of SECTIONS) {
+    const rows = records
+      .filter((r) => r.合作阶段 === gate)
+      .map((r) => ({ r, at: enteredAt(r) }))
+      .sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
+    if (!rows.length) continue;
+    count += gate === COOP.manual ? 0 : rows.length;
+    list.append(el('div', { className: 'review-group', textContent: `${gate}（${rows.length}）` }));
+    for (const { r, at } of rows.slice(0, 20)) list.append(item(r, { wait: at ? waited(now - at) : '', extra: extraFor(gate, r), buttons: buttonsFor(gate, r) }));
+  }
+  // 该问收货的
+  const due = Object.entries(coop.receipt).filter(([, e]) => e.dueAt);
+  if (due.length) {
+    list.append(el('div', { className: 'review-group', textContent: `该问是否收到了（${due.length}）` }));
+    for (const [phone, e] of due.sort((a, b) => a[1].dueAt - b[1].dueAt)) {
+      const r = records.find((x) => x.手机号 === phone) || { 手机号: phone };
+      count += 1;
+      list.append(
+        item(r, {
+          badge: `下单 ${waited(now - e.orderedAt)}`,
+          extra: [el('div', { className: 'muted', textContent: `下单后第 ${e.days[e.sent - 1]} 天的提醒（第 ${e.sent}/${e.days.length} 次）。收到了就把合作阶段改成「${COOP.received}」。` })],
+          buttons: [actionButton('已问过', () => call('coop:receiptAsked', { phone }))],
+        }),
+      );
+    }
+  }
+  // 识别到的新值（表里已经有，对方又发来不一样的）
+  const pendings = Object.entries(ar?.contacts || {}).flatMap(([phone, c]) => Object.entries(c.signals?.pending || {}).map(([column, p]) => ({ phone, column, ...p })));
+  if (pendings.length) {
+    list.append(el('div', { className: 'review-group', textContent: `识别到新值（${pendings.length}）` }));
+    for (const p of pendings.sort((a, b) => a.at - b.at)) {
+      const r = records.find((x) => x.手机号 === p.phone);
+      if (!r) continue;
+      count += 1;
+      list.append(
+        item(r, {
+          extra: [el('div', { className: 'muted', textContent: `${p.column}：表里是 ${r[p.column] || '（空）'}` }), linkLine('新发来', p.value)],
+          buttons: [actionButton('用新值', () => call('coop:chooseValue', { phone: p.phone, column: p.column, use: true }), 'primary small-btn'), actionButton('忽略', () => call('coop:chooseValue', { phone: p.phone, column: p.column, use: false }))],
+        }),
+      );
+    }
+  }
+  $('reviewCount').textContent = count ? `（${count}）` : '';
+  $('reviewEmpty').hidden = list.childElementCount > 0;
+}
+
+function refresh() {
+  renderReview().catch((err) => log.error('显示「待我审核」失败', err));
+}
+
+onKeyChanged(KEYS.COOP_STATE, refresh);
+onKeyChanged(KEYS.AUTOREPLY_STATE, refresh);
+ds.onChange(refresh);
+refresh();
+setInterval(refresh, 60_000); // 等待时间每分钟更新

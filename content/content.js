@@ -125,6 +125,15 @@
       case 'wa:sendImage':
         sendImageReply(msg).then(sendResponse);
         return true;
+      case 'wa:openChat': // 「待我审核」点一条：wa-js 直接打开对话（不刷新页面）
+        loadDriver('wajs')
+          .then(async (w) => {
+            if ((await w.isReady().catch(() => false)) !== true) throw new Error('wa-js 还没准备好');
+            await w.openChat(msg.phone);
+            sendResponse({ ok: true });
+          })
+          .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+        return true;
       case 'wa:currentChat':
         currentChat(msg).then(sendResponse);
         return true;

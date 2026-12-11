@@ -23,6 +23,7 @@
     .grid { display: grid; grid-template-columns: 130px 1fr; gap: 8px 12px; align-items: center; }
     .grid input { font: inherit; width: 72px; padding: 4px 6px; border: 1px solid #d9dde3; border-radius: 6px; }
     .grid input[type="time"] { width: 110px; }
+    input.short { width: 56px; }
     .error { color: #c0392b; margin: 8px 0 0; }
     .feishu { border-top: 1px dashed #d9dde3; margin-top: 12px; padding-top: 4px; }
     .grid.wide input[type="text"], .grid.wide input[type="password"] { width: 100%; max-width: none; padding: 6px 8px; }
@@ -192,10 +193,13 @@
   <fieldset>
     <legend>收到达人消息</legend>
     <p class="hint">
-      插件不会自动回复。达人发来消息时只做这些：数据表里标「已回复」并写「最后回复时间」；命中拒绝词 → 已拒绝 + 黑名单；按消息自动推进合作阶段；你手动回复过就标「人工跟进中」；弹桌面通知提醒你去回复。<br>
+      插件不会自动回复。达人发来消息时只做这些：数据表里标「已回复」并写「最后回复时间」；命中拒绝词 → 已拒绝、合作阶段「不感兴趣」（不拉黑）；
+      按合作流程识别亚马逊主页、TK 账号和视频（见下面）；你手动回复过就标「人工跟进中」；弹桌面通知提醒你去回复。<br>
       需要 wa-js 驱动（DOM 驱动收不到新消息）。WhatsApp Web 标签页要一直开着、已登录。
     </p>
     <label><input id="autoReplyOnlyKnown" type="checkbox"> 只处理数据表里有记录的号码（推荐）</label>
+    <label><input id="autoCreateInbound" type="checkbox"> 自动给主动联系的号码建档（推荐）</label>
+    <p class="hint">不在数据表里的号码主动发来消息：新建一条记录，来源「主动联系」、合作阶段「收集资料」、状态「主动联系·等待Amazon主页」。群聊、广播、频道和黑名单里的号码不建。</p>
 
     <h3>人工接管</h3>
     <p class="hint">你在某个对话里手动发过一条消息（插件发的不算），数据表「人工跟进」列写「人工跟进中」，这段时间收到这位达人的消息不再弹通知。在侧边栏「当前对话」或数据表里点「结束」、或清空这一列即可结束。</p>
@@ -204,14 +208,21 @@
       <span><input id="takeoverHours" type="number" min="1" step="1"> 小时 <label class="inline"><input id="takeoverForever" type="checkbox"> 永久（直到手动结束）</label></span>
     </div>
 
-    <h3>按消息自动推进合作阶段</h3>
-    <label><input id="autoAdvanceEnabled" type="checkbox"> 开启（每次都可以在侧边栏「最近动作」里撤销）</label>
+    <h3>合作流程</h3>
     <p class="hint">
-      只做有把握的情况：发来 TikTok 视频链接 → 写「视频链接」、阶段改为「视频已发布」并通知你审核；在「已建联」时发来 TikTok 主页链接或 @用户名 → 写「TK 账号」、阶段改为「有意向」；在「已寄样」时消息里有下面的收货关键词 → 阶段改为「已收货」。
+      合作阶段是固定流程：已建联 → 收集资料 → 资料待审核 → 待验证视频 → 视频待审核 → 待填报名 → 报名待确认 → 人工讲解 → 已下单 → 已收货；结束：不感兴趣、不符合要求、骗子（进黑名单）。<br>
+      插件只做有把握的识别（每次都能在侧边栏「最近动作」里撤销）：发来亚马逊主页链接 → 填「亚马逊主页」，发来 TikTok 主页或 @用户名 → 填「TK 账号」（已有不同的值时不覆盖，在「待我审核」里让你选）；
+      「收集资料」时两项都齐了 → 「资料待审核」；「待验证视频」时发来视频 → 「视频待审核」。三个审核关卡都在侧边栏「待我审核」里处理，关卡里达人再发消息只通知你。
     </p>
-    <label>收货关键词（逗号分隔，英文按整词匹配）
-      <textarea id="receivedKeywords" rows="2" spellcheck="false"></textarea>
-    </label>
+    <div class="grid">
+      <span>下单后问收货</span>
+      <span>第 <input id="receiptDay1" type="number" min="1" step="1" class="short"> 、<input id="receiptDay2" type="number" min="1" step="1" class="short"> 、<input id="receiptDay3" type="number" min="1" step="1" class="short"> 天提醒我（空着的不提醒，全空 = 不提醒）</span>
+    </div>
+    <p class="hint">合作阶段改成「已下单」后，到这几天弹通知「该问 XX 是否收到了」并列在「待我审核」里（插件不会替你发消息）。改成「已收货」或结束状态时取消。</p>
+
+    <h3>意向选项</h3>
+    <textarea id="intentOptions" rows="3" spellcheck="false" placeholder="高&#10;中&#10;低"></textarea>
+    <p class="hint">「意向」列的下拉选项，每行一个，从高到低（数据表按这个顺序排序）。「未判断」固定在最后，不用写。改名不会改动表格里已经填的值。</p>
     <p class="hint">收到客户消息后都会把数据表里这个号码的状态改为「主动联系·等待Amazon主页」，并写入「最后回复时间」（你手动填的自定义状态不会被改）。</p>
   </fieldset>
 
@@ -244,10 +255,14 @@
     </div>
     <h3>拒绝词</h3>
     <textarea id="refusalKeywords" rows="2" spellcheck="false"></textarea>
-    <p class="hint">用逗号或换行分隔，不区分大小写（英文按整词匹配，stop 不会匹配 stopped）。客户消息里出现任何一个，状态改为「已拒绝」，号码加入黑名单，永不再联系。</p>
+    <p class="hint">用逗号或换行分隔，不区分大小写（英文按整词匹配，stop 不会匹配 stopped）。<strong>只放明确拒绝的说法</strong>（no thanks、not interested 这类常常只是客气话，不要放）。客户消息里出现任何一个：状态改为「已拒绝」、合作阶段改为「不感兴趣」，不再跟进；不加黑名单。</p>
     <h3>黑名单 <span id="blacklistCount" class="hint"></span></h3>
     <textarea id="blacklistText" rows="4" spellcheck="false" placeholder="每行一个号码"></textarea>
-    <p class="hint">黑名单里的号码不会被发送或跟进，导入时也会自动跳过。每行一个号码，可以手动增删。</p>
+    <p class="hint">黑名单里的号码不会被发送或跟进，导入时也会自动跳过。每行一个号码，可以手动增删。合作阶段标「骗子」的会自动加进来。<br>
+      v0.15.0 以前「不感兴趣」和拒绝词也会拉黑；想再联系这些人，在这里删掉他们的号码再保存。</p>
+    <h3>v0.15.0 迁移备份</h3>
+    <p class="hint">升级到 v0.15.0 时，旧的合作阶段（有意向、已确认、待寄样、已寄样、视频已发布、已完成）换成了新流程里的名字，换之前的值备份在本机。<span id="stageBackupInfo"></span></p>
+    <button id="btnStageBackup" type="button" class="secondary">导出迁移备份（JSON）</button>
   </fieldset>
 
   <fieldset id="aiSection">

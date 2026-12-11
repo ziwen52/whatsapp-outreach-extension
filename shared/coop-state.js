@@ -4,10 +4,12 @@
 //   actions:    [最近动作：{ id, at, phone, name, kind: 'stage' | 'reply' | 'takeover' | 'review', label, prev, next, undone }]
 //   pluginSends:{ 号码: [{ text, kind: 'text' | 'image', at }] }  —— 插件刚发出（或正要发出）的消息，用来区分「我手动发的」
 //   notified:   { 通知 key: 时间 }  —— 桌面通知去重
+//   stageAt:    { 号码: { stage, at } }  —— 最近一次通过插件改合作阶段的时间（「待我审核」的等待时间、报表的平均等待）（v0.15.0）
+//   receipt:    { 号码: { orderedAt, days, sent, next, dueAt } }  —— 下单后问收货的提醒（shared/flow.js 的 planReceipt / receiptTick）
 // }
 import { KEYS, get, update } from './storage.js';
 
-const DEFAULT = Object.freeze({ takeover: {}, actions: [], pluginSends: {}, notified: {} });
+const DEFAULT = Object.freeze({ takeover: {}, actions: [], pluginSends: {}, notified: {}, stageAt: {}, receipt: {} });
 /** v0.14.0 删掉的字段（停留提醒、回复后跟进），升级时清掉（background/migrate.js）。 */
 export const REMOVED_COOP_FIELDS = Object.freeze(['stageSince', 'lastOut', 'replyFollow']);
 export const ACTIONS_LIMIT = 40;
@@ -78,4 +80,28 @@ export function takeoverText(until) {
   if (!until) return '人工跟进中（永久）';
   const d = new Date(until);
   return `人工跟进中（至 ${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}）`;
+}
+
+/** 记下这个号码进入某个合作阶段的时间，返回之前的记录（{ stage, at } 或 null）。 */
+export function noteStageEntered(phone, stage, at = Date.now()) {
+  if (!phone) return Promise.resolve(null);
+  return patchCoopState((s) => {
+    const prev = s.stageAt[phone] || null;
+    const stageAt = { ...s.stageAt };
+    if (stage) stageAt[phone] = { stage, at };
+    else delete stageAt[phone];
+    return { stageAt, result: prev };
+  });
+}
+
+/** 设置或取消（entry 为 null）一个号码的问收货提醒。 */
+export function setReceipt(phone, entry) {
+  if (!phone) return Promise.resolve();
+  return patchCoopState((s) => {
+    const receipt = { ...s.receipt };
+    if (entry) receipt[phone] = entry;
+    else if (receipt[phone]) delete receipt[phone];
+    else return {};
+    return { receipt };
+  });
 }
