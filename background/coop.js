@@ -108,6 +108,11 @@ export const REVIEW_ACTIONS = Object.freeze({
     redo: { to: COOP.videoPending, label: '请对方重录', need: 'reason' },
     scam: { to: COOP.scam, label: '标记骗子' },
   },
+  // 待填报名：报名完全由我人工确认（AI 不能推进）。确认了直接进人工讲解；要稍后去后台核对的先放进「报名待确认」
+  [COOP.signup]: {
+    confirm: { to: COOP.manual, label: '已确认报名' },
+    filled: { to: COOP.signupReview, label: '标记已填写，稍后核对' },
+  },
   [COOP.signupReview]: {
     confirm: { to: COOP.manual, label: '已确认收到报名' },
     back: { to: COOP.signup, label: '报名没收到，退回' },

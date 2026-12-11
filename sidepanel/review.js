@@ -5,7 +5,7 @@ import * as ds from '../datasource/index.js';
 import { COOP } from '../datasource/index.js';
 import { KEYS, get, onKeyChanged } from '../shared/storage.js';
 import { getCoopState } from '../shared/coop-state.js';
-import { prefixOf, linkOf, REVIEW_PREFIX, CHECK_PREFIX, PRODUCT_PREFIX } from '../shared/coop-detect.js';
+import { prefixOf, linkOf, findLinks, REVIEW_PREFIX, CHECK_PREFIX, PRODUCT_PREFIX } from '../shared/coop-detect.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -95,6 +95,12 @@ function buttonsFor(gate, r) {
       }, 'danger small-btn'),
     ];
   }
+  if (gate === COOP.signup) {
+    return [
+      actionButton('已确认报名', () => review('confirm'), 'primary small-btn'),
+      actionButton('标记已填写，稍后核对', () => review('filled')),
+    ];
+  }
   if (gate === COOP.signupReview) {
     return [actionButton('已确认收到', () => review('confirm'), 'primary small-btn'), actionButton('没收到，退回', () => review('back'))];
   }
@@ -149,33 +155,72 @@ const MEDIA = { image: '[图片]', video: '[视频]', ptv: '[视频]', audio: '[
 const recentCache = new Map();
 const RECENT_TTL = 2 * 60_000;
 const RECENT_SHOW = 5;
+/** 这个号码最近的聊天（双方的都有，从旧到新）：{ at, items } 或 { at, error }。2 分钟内、没有新消息时用缓存。 */
+function readChat(phone, lastIncomingAt = 0) {
+  const cached = recentCache.get(phone);
+  if (cached && Date.now() - cached.at < RECENT_TTL && cached.at >= lastIncomingAt) return { cached };
+  const promise = call('coop:recentMessages', { phone, limit: 30 })
+    .then((res) => (res.error ? { at: Date.now(), error: res.error } : { at: Date.now(), items: res.messages || [] }))
+    .catch((err) => ({ at: Date.now(), error: err.message }))
+    .then((c) => {
+      recentCache.set(phone, c);
+      return c;
+    });
+  return { promise };
+}
+
 function recentBox(phone, lastIncomingAt = 0) {
   const box = el('div', { className: 'review-msgs' });
   const paint = (c) => {
     if (c.error) return box.replaceChildren(el('div', { className: 'muted', textContent: `读不到最近消息：${c.error}` }));
-    if (!c.items.length) return box.replaceChildren(el('div', { className: 'muted', textContent: '对方最近没有消息' }));
+    if (!c.items.some((m) => !m.fromMe)) return box.replaceChildren(el('div', { className: 'muted', textContent: '对方最近没有消息' }));
     box.replaceChildren(
       el('div', { className: 'muted', textContent: '对方最近的消息：' }),
-      ...c.items.map((m) => el('div', { className: 'review-msg' }, el('span', { className: 'muted', textContent: `${fmtTime(m.at)} ` }), String(m.text || '').slice(0, 300) || MEDIA[m.type] || `[${m.type || '消息'}]`)),
+      ...c.items.filter((m) => !m.fromMe).slice(-RECENT_SHOW).map((m) => el('div', { className: 'review-msg' }, el('span', { className: 'muted', textContent: `${fmtTime(m.at)} ` }), String(m.text || '').slice(0, 300) || MEDIA[m.type] || `[${m.type || '消息'}]`)),
     );
   };
-  const cached = recentCache.get(phone);
-  if (cached && Date.now() - cached.at < RECENT_TTL && cached.at >= lastIncomingAt) {
+  const { cached, promise } = readChat(phone, lastIncomingAt);
+  if (cached) {
     paint(cached);
     return box;
   }
   box.append(el('div', { className: 'muted', textContent: '正在读取对方最近的消息…' }));
-  call('coop:recentMessages', { phone, limit: 30 })
-    .then((res) => (res.error ? { at: Date.now(), error: res.error } : { at: Date.now(), items: (res.messages || []).filter((m) => !m.fromMe).slice(-RECENT_SHOW) }))
-    .catch((err) => ({ at: Date.now(), error: err.message }))
-    .then((c) => {
-      recentCache.set(phone, c);
-      paint(c);
-    });
+  promise.then(paint);
   return box;
 }
 
-function extraFor(gate, r, contact) {
+/**
+ * 待填报名：报名链接发了没有（按聊天记录判断：进入待填报名之后，我发出的消息里有没有链接；插件没有单独记报名链接）、
+ * 对方最近一条消息的时间（后台记的，不用读页面）。
+ */
+function signupBox(phone, since, lastIncomingAt = 0) {
+  const box = el('div', {});
+  const last = el('div', { className: 'muted', textContent: `对方最近消息：${lastIncomingAt ? fmtTime(lastIncomingAt) : '还没有'}${lastIncomingAt && since && lastIncomingAt > since ? '（进入待填报名之后发的，可以去后台核对）' : ''}` });
+  const sent = el('div', { className: 'muted', textContent: '报名链接：正在读取聊天记录…' });
+  box.append(sent, last);
+  const paint = (c) => {
+    if (c.error) {
+      sent.textContent = `报名链接：读不到聊天记录（${c.error}）`;
+      return;
+    }
+    const mine = c.items.filter((m) => m.fromMe && (!since || !Number.isFinite(m.at) || m.at >= since) && findLinks(m.text).length);
+    if (mine.length) {
+      const m = mine[mine.length - 1];
+      sent.className = 'muted';
+      sent.textContent = `报名链接：已发（${fmtTime(m.at)} 我发过链接，按聊天记录判断）`;
+    } else {
+      sent.className = 'review-warn';
+      sent.textContent = since ? '报名链接：进入待填报名之后还没看到我发过链接' : '报名链接：最近的聊天里没看到我发过链接';
+    }
+  };
+  const { cached, promise } = readChat(phone, lastIncomingAt);
+  if (cached) paint(cached);
+  else promise.then(paint);
+  return box;
+}
+
+function extraFor(gate, r, contact, enteredAt = null) {
+  if (gate === COOP.signup) return [signupBox(r.手机号, enteredAt, contact?.lastIncomingAt || 0)];
   if (gate === COOP.profileReview) {
     const missing = [!String(r['TK 账号'] ?? '').trim() && '缺 TK 账号', !String(r.亚马逊主页 ?? '').trim() && '缺亚马逊链接'].filter(Boolean);
     const links = contact?.signals?.links || [];
@@ -194,7 +239,7 @@ function extraFor(gate, r, contact) {
   return [];
 }
 
-const SECTIONS = [COOP.profileReview, COOP.videoReview, COOP.signupReview, COOP.manual];
+const SECTIONS = [COOP.profileReview, COOP.videoReview, COOP.signup, COOP.signupReview, COOP.manual];
 
 export async function renderReview() {
   const [records, coop, ar] = await Promise.all([ds.listAll(), getCoopState(), get(KEYS.AUTOREPLY_STATE, null)]);
@@ -214,7 +259,7 @@ export async function renderReview() {
     if (!rows.length) continue;
     count += gate === COOP.manual ? 0 : rows.length;
     list.append(el('div', { className: 'review-group', textContent: `${gate}（${rows.length}）` }));
-    for (const { r, at } of rows.slice(0, 20)) list.append(item(r, { wait: at ? waited(now - at) : '', extra: extraFor(gate, r, ar?.contacts?.[r.手机号]), buttons: buttonsFor(gate, r) }));
+    for (const { r, at } of rows.slice(0, 20)) list.append(item(r, { wait: at ? waited(now - at) : '', extra: extraFor(gate, r, ar?.contacts?.[r.手机号], at), buttons: buttonsFor(gate, r) }));
   }
   // 该问收货的
   const due = Object.entries(coop.receipt).filter(([, e]) => e.dueAt);

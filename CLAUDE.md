@@ -97,14 +97,14 @@
     - .zip 读写用 `shared/zip.js`（浏览器自带的 CompressionStream，不加第三方库）。
 19. **合作流程、待我审核、人工接管**（v0.15.0，原 v0.11.0 的自动推进和视频审核已删除）：
     - 纯规则在 `shared/flow.js`（`stageEffects`、`readIncoming`、`shouldCreateRecord`、`planReceipt` / `receiptTick`，有自测）；识别在 `shared/coop-detect.js`（`findLinks`、`classifyLink`、`findAmazonProfile`、`findTikTokProfile`、`isVideoMessage`）。列里的值用前缀标类型：`REVIEW_PREFIX`「[评论] 」、`CHECK_PREFIX`「[待核对] 」、`PRODUCT_PREFIX`「[商品] 」（`prefixOf` / `linkOf`），可信程度 `linkRank`：主页 3 > 评论 2 > 待核对 / 商品 1，低的不替换高的；重复发同一个值不重复待选，只发链接的重复消息（`onlyLinks`）不提示。资料卡片里对方最近的消息用 `coop:recentMessages` 实时读（读不到返回 error，不弹错误提示），**不存、不写日志**。**插件规则只做有把握的几步**（`RULE_STAGE_TRANSITIONS`），每次都 `addAction`（带 prev，可撤销；撤销时阶段后来又变过的拒绝）。
-    - 「待我审核」的操作在 `background/coop.js` 的 `reviewAction`（`REVIEW_ACTIONS`：资料通过必须填合作政策，不通过 / 退回 / 重录必须填原因写进「审核备注」，骗子在页面上确认两次），消息 `coop:review`；页面在 `sidepanel/review.js`。点名字 `coop:openChat`：wa-js 用 `WPP.chat.openChatBottom`，DOM 驱动跳 `/send?phone=`（队列有任务时不跳）。
+    - 「待我审核」的操作在 `background/coop.js` 的 `reviewAction`（`REVIEW_ACTIONS`：待填报名可「已确认报名」直接进人工讲解，或「标记已填写，稍后核对」进报名待确认；待填报名阶段收到消息通知我去核对（`signup:` 键，10 分钟一次）；资料通过必须填合作政策，不通过 / 退回 / 重录必须填原因写进「审核备注」，骗子在页面上确认两次），消息 `coop:review`；页面在 `sidepanel/review.js`。点名字 `coop:openChat`：wa-js 用 `WPP.chat.openChatBottom`，DOM 驱动跳 `/send?phone=`（队列有任务时不跳）。
     - 问收货：改成「已下单」时 `planReceipt`（设置 `receiptAskDays`，默认 3/6/10，最多 3 次），后台 `wa-outreach:receipt-check` 每 30 分钟 `receiptCheck`，只通知、列进「待我审核」，**不发消息**；已收货、结束状态、离开已下单时取消。状态在 `coop_state.receipt`，进入阶段的时间在 `coop_state.stageAt`。
     - 人工接管：wa-js 驱动的 `onOutgoingMessage` 报告自己发出的消息；插件发消息前必须 `notePluginSend`（队列在 `beginTask` 里、以后的回复在发送前），对不上的才算手动回复。接管期间收到消息不通知（以后的自动回复也不发）。「人工讲解」阶段（`talker: 'human'`）本身就是永久人工，离开即解除，v0.16 的 AI 必须检查 `stageInfo(stage).talker`。DOM 驱动 v0.14.0 起不报告发出的消息。
     - v0.14.0 删除了停留提醒和回复后跟进：`queue.js` 只有 kind 'new' / 'followup'；升级时残留的 'nudge' / 'replyfollow' 任务按 `LEGACY_KINDS` 收尾，**绝不再发**。
 20. **AI 助手**（默认关闭，v0.14.0 起只保留配置）：
     - 公共部分（配置 `aiConfig`、`missingConfig`、Key 读写、用量、`parseJsonLoose`）在 `shared/ai.js`，不联网；**所有 AI 请求只在后台发出**（`background/ai.js` 的 `callAi` / `testConnection`，页面通过消息 `ai:test` 调用）。只支持 OpenAI 兼容接口（`fetch`，不用 SDK），接口地址和模型必须由用户填写，没有默认值。v0.16 接入 MiniMax 时在这里扩展。
     - API Key 只存在 `ai_api_key` 键（不放进设置），只放进请求头；**不写日志、不放进错误信息、不导出**。错误一律转成中文（`httpError`）。每次请求先 `reserveCall`（每日上限 `aiDailyLimit`），有超时。
-    - 以后发给 AI 的内容：**不发手机号、地址和数据表其他列**；AI 改合作阶段只能经过 `changeStage(…, { by: BY.AI })`，只允许 `AI_STAGE_TRANSITIONS` 里的四种。
+    - 以后发给 AI 的内容：**不发手机号、地址和数据表其他列**；AI 改合作阶段只能经过 `changeStage(…, { by: BY.AI })`，只允许 `AI_STAGE_TRANSITIONS` 里的三种（已建联→收集资料、已下单→已收货、任意推进中阶段→不感兴趣；报名完全由我人工确认）。
 21. **升级迁移**（`background/migrate.js`）：v0.15.0 的 `migrateV015` 在 `migrateV014` 之后运行，同样可重复：旧默认拒绝词换新默认值（改过的不动）、话术「适用阶段」换新名字、`ds.migrateOldStages()` 先把旧合作阶段备份到 `coop_stage_backup_v015`（设置页可导出，只追加）再写回新名字（本地每次检查，飞书只在当前数据源是飞书时，写不进去的下次启动再试；不记阶段事件）。v0.14.0：后台每次启动在 `ensureScriptLibrary` 之后运行 `migrateV014`，可重复运行，只在有残留时写入：清掉 `REMOVED_SETTINGS`（`shared/storage.js`）；用过 Anthropic 的关闭 AI、清空地址和模型；话术库改成新用途（不删话术、不改 ID）；清掉 `coop_state` / `ai_state` 的旧字段（`REMOVED_COOP_FIELDS` / `REMOVED_AI_FIELDS`）。以后删设置项也加进这个列表。
 
 22. **导出到桌面端**（v0.13.1）：格式和 FORMAT.md 在 `shared/desktop-export.js`（`buildExport` 纯函数，有自测），设置页按钮在 `options/desktop-export.js`。只读不改；**不导出收件地址、API Key、飞书凭证**；改了导出字段要同步 FORMAT.md 并把 `EXPORT_FORMAT_VERSION` 加 1（v0.15.0 是 3）。

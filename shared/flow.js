@@ -113,12 +113,12 @@ export function runSelfTests() {
     if (JSON.stringify(got) !== JSON.stringify(want)) failures.push({ name, want, got });
   };
   const ok = (from, to, by) => canChangeStage(from, to, by).ok;
-  check('AI 只能做规定的四种变化', [
+  check('AI 只能做规定的三种变化', [
     ok('已建联', '收集资料', BY.AI),
-    ok('待填报名', '报名待确认', BY.AI),
     ok('已下单', '已收货', BY.AI),
     ok('视频待审核', '不感兴趣', BY.AI),
-  ], [true, true, true, true]);
+  ], [true, true, true]);
+  check('报名完全由我确认：AI 不能推进报名', [ok('待填报名', '报名待确认', BY.AI), ok('待填报名', '人工讲解', BY.AI), ok('待填报名', '人工讲解', BY.ME), ok('待填报名', '报名待确认', BY.ME)], [false, false, true, true]);
   check('AI 不能过关卡、不能改结束状态', [
     ok('收集资料', '资料待审核', BY.AI),
     ok('资料待审核', '待验证视频', BY.AI),
@@ -130,7 +130,7 @@ export function runSelfTests() {
     ok('骗子', '不感兴趣', BY.AI),
     ok('', '收集资料', BY.AI),
   ], [false, false, false, false, false, false, false, false, false]);
-  check('AI 的变化清单就是四条', AI_STAGE_TRANSITIONS.length, 4);
+  check('AI 的变化清单就是三条', AI_STAGE_TRANSITIONS.length, 3);
   check('规则：开场白、建档、发链接、视频、拒绝词', [
     ok('', '已建联', BY.RULE),
     ok('', '收集资料', BY.RULE),

@@ -20,7 +20,7 @@
 //                         signals: { amazon: { value, at }, tk: { value, at }, video: { at }, pending: { 列名: { value, at } }, links: [{ url, at }] } } },
 //     pending: [待发送的回复], sentLog: [最近一小时的发送时间], recent: [最近 10 条记录], seenIds: [] }
 import * as ds from '../datasource/index.js';
-import { STATUS, REPLY_UPDATABLE, COOP, SOURCE, BY, FLOW_STAGES, stageInfo } from '../datasource/index.js';
+import { STATUS, REPLY_UPDATABLE, COOP, SOURCE, BY, FLOW_STAGES, stageInfo, mapOldStage } from '../datasource/index.js';
 import { readIncoming, shouldCreateRecord, formatTime } from '../shared/flow.js';
 import { onlyLinks } from '../shared/coop-detect.js';
 import { matchRefusal, lastMessageText, parseDateTime } from '../shared/followup.js';
@@ -474,6 +474,13 @@ async function handleIncoming(msg) {
     if (record && stageInfo(record.合作阶段)?.gate) {
       await coop.notify(`gatewait:${phone}`, `${name || phone} 又发来消息（${record.合作阶段}，等你审核）`, String(text).slice(0, 80), { throttleMs: NOTIFY_MS, group: phone, mergeMs: MERGE_MS });
       await note(`${record.合作阶段}，已通知我`);
+      return {};
+    }
+
+    // 待填报名：报名完全由我确认。对方发来消息时通知我去后台核对（同一人 10 分钟一次，人工接管中也通知）
+    if (record && mapOldStage(record.合作阶段) === COOP.signup) {
+      await coop.notify(`signup:${phone}`, `${name || phone} 发来消息（${COOP.signup}）`, '可能已经填好报名，去后台核对后在侧边栏「待我审核」里确认。', { throttleMs: NOTIFY_MS, group: phone, mergeMs: MERGE_MS });
+      await note(`${COOP.signup}，已通知我去核对报名`);
       return {};
     }
 

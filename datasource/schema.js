@@ -152,7 +152,7 @@ const ACTIVE = '*'; // 任意推进中阶段
 /** v0.16 的 AI 只能做这些阶段变化（from → to；'*' = 任意推进中阶段）。 */
 export const AI_STAGE_TRANSITIONS = Object.freeze([
   ['已建联', '收集资料'],
-  ['待填报名', '报名待确认'],
+  // 待填报名 → 报名待确认 不给 AI：报名完全由我人工确认（v0.15.0）
   ['已下单', '已收货'],
   [ACTIVE, '不感兴趣'],
 ].map(Object.freeze));
