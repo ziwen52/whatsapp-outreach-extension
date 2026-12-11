@@ -26,6 +26,7 @@ import { onlyLinks } from '../shared/coop-detect.js';
 import { matchRefusal, lastMessageText, parseDateTime } from '../shared/followup.js';
 import { logEvent, firstContactAt, EVENT } from '../shared/events.js';
 import { blacklistSet } from '../shared/blacklist.js';
+import { cleanPhone, validatePhone } from '../shared/phone.js';
 import { KEYS, get, update, withLock, getSettings } from '../shared/storage.js';
 import { getImage } from '../shared/images.js';
 import { notePluginSend, addAction, noteStageEntered } from '../shared/coop-state.js';
@@ -50,7 +51,20 @@ const DOM_BUSY_RETRY_MS = 60_000;
 const DOM_BUSY_MAX_TRIES = 10;
 const WA_URL_PATTERN = 'https://web.whatsapp.com/*';
 
-const DEFAULT_STATE = Object.freeze({ contacts: {}, pending: [], sentLog: [], recent: [], seenIds: [] });
+const DEFAULT_STATE = Object.freeze({
+  contacts: {},
+  pending: [],
+  sentLog: [],
+  recent: [],
+  seenIds: [],
+  unknown: [], // 认不出号码的 @lid 对话：[{ chatId, name, text（截断 200 字）, msgType, at, id }]，等我在「待我审核」里关联
+  listen: { startedAt: 0, lastEventAt: 0, warning: 0 }, // 新消息监听：开始时间、最近一次收到事件、疑似收不到的提醒时间
+  lidBackfillAt: 0, // 上次补查 lid 的时间（一小时最多一次）
+});
+const UNKNOWN_MAX = 20;
+const LID_MAP_MAX = 5000;
+const LID_BACKFILL_MAX = 20; // 补查最近联系过的多少个号码
+const VIA_TEXT = { 'c.us': '', page: '本页面查号码时记下的 lid', getPnLidEntry: 'WhatsApp 的 lid 缓存', contact: '联系人资料', lid_map: '插件记下的 lid 对照表' };
 
 const serial = (fn) => withLock(LOCK, fn);
 
@@ -283,6 +297,100 @@ export function chooseValue({ phone, column, use }) {
   });
 }
 
+// ---------- @lid 对话 → 号码 ----------
+
+/** lid_map 里这个 @lid 对话对应的号码，没有返回空。 */
+export async function lidLookup(chatId) {
+  if (!/@lid$/.test(String(chatId))) return '';
+  return (await get(KEYS.LID_MAP, {}))[chatId]?.phone || '';
+}
+
+async function saveLids(pairs) {
+  if (!pairs.length) return;
+  await update(KEYS.LID_MAP, {}, (map) => {
+    const next = { ...(map || {}) };
+    for (const { lid, phone } of pairs) next[lid] = { phone, at: Date.now() };
+    const entries = Object.entries(next);
+    const value = entries.length > LID_MAP_MAX ? Object.fromEntries(entries.sort((a, b) => b[1].at - a[1].at).slice(0, LID_MAP_MAX)) : next;
+    return { value, result: null };
+  });
+}
+
+/** 内容脚本报告：发开场白 / 跟进 / 查号码时 queryExists 有没有返回 lid。拿到就存进 lid_map。日志不记号码。 */
+export async function onLid(tabId, { phone = '', lid = '', exists = false } = {}) {
+  if (!/^\d{6,15}$/.test(String(phone))) return {};
+  if (lid && /@lid$/.test(lid)) {
+    await saveLids([{ lid, phone: String(phone) }]);
+    log.step('查号码时拿到了 lid', { result: '已记进 lid 对照表，以后能认出这个人的 @lid 对话' });
+  } else {
+    log.step('查号码时没有拿到 lid', { result: exists ? 'queryExists 没有返回 lid' : '号码未注册 WhatsApp' });
+  }
+  return {};
+}
+
+/**
+ * 补查 lid：@lid 对话认不出号码时，对最近联系过（数据表里有发送时间）、lid 对照表里还没有的号码各查一次（最多 20 个，一小时最多一次）。
+ * 返回查到了几个 lid。
+ */
+async function backfillLids() {
+  const state = await getAutoReplyState();
+  if (Date.now() - (state.lidBackfillAt || 0) < HOUR_MS) return 0;
+  await patchState(() => ({ lidBackfillAt: Date.now() }));
+  const tab = await findWhatsAppTab();
+  if (!tab) return 0;
+  const known = new Set(Object.values(await get(KEYS.LID_MAP, {})).map((e) => e.phone));
+  const sentAt = (r) => Math.max(...[r.上次发送时间, r.发送时间].map(parseDateTime).filter(Number.isFinite), 0);
+  const phones = [...new Set((await ds.listAll()).filter((r) => sentAt(r) > 0 && !known.has(r.手机号)).sort((a, b) => sentAt(b) - sentAt(a)).map((r) => r.手机号))].slice(0, LID_BACKFILL_MAX);
+  if (!phones.length) return 0;
+  try {
+    const res = await withTimeout(chrome.tabs.sendMessage(tab.id, { type: 'wa:resolveLids', phones }), 150_000, 'WhatsApp 页面没有响应');
+    if (!res?.ok) throw new Error(res?.error || '页面没有返回结果');
+    const found = (res.items || []).filter((i) => /@lid$/.test(i.lid || ''));
+    await saveLids(found);
+    log.step('补查 lid', { result: `查了 ${res.items.length} 个最近联系过的号码，${found.length} 个拿到了 lid` });
+    return found.length;
+  } catch (err) {
+    log.warn('补查 lid 失败', err.message);
+    return 0;
+  }
+}
+
+/** 认不出号码的消息放进「未识别号码」，等我关联（同一个对话只留最新一条）。 */
+async function addUnknown({ chatId, name, text, type, at, id }) {
+  await patchState((s) => ({
+    unknown: [{ chatId, name: String(name || '').slice(0, 60), text: String(text || '').slice(0, 200), msgType: type, at, id }, ...s.unknown.filter((u) => u.chatId !== chatId)].slice(0, UNKNOWN_MAX),
+    recent: withRecent(s.recent, { phone: chatId || '未知', result: '未处理', detail: '无法识别对方号码，等我在「待我审核」里关联' }),
+  }));
+}
+
+/** 「待我审核」里手动关联：这个 @lid 对话就是这个号码。记进 lid 对照表，再把存着的那条消息按这个号码处理一遍。 */
+export async function linkLid({ chatId = '', phone = '' } = {}) {
+  if (!/@lid$/.test(chatId)) throw new Error('不是 @lid 对话');
+  const p = cleanPhone(phone);
+  const bad = validatePhone(p);
+  if (bad) throw new Error(bad);
+  await saveLids([{ lid: chatId, phone: p }]);
+  const u = (await getAutoReplyState()).unknown.find((x) => x.chatId === chatId);
+  await patchState((s) => ({ unknown: s.unknown.filter((x) => x.chatId !== chatId) }));
+  log.step('手动关联了号码', { phone: p, result: '以后这个 @lid 对话按这个号码处理' });
+  if (u) await serial(() => handleIncoming({ id: `${u.id || chatId}#linked`, phone: p, via: 'lid_map', chatId, text: u.text, msgType: u.msgType, at: u.at, driver: 'wajs' }));
+  return {};
+}
+
+/** 「未识别号码」里点忽略。 */
+export async function ignoreUnknown({ chatId = '' } = {}) {
+  await patchState((s) => ({ unknown: s.unknown.filter((x) => x.chatId !== chatId) }));
+  return {};
+}
+
+/** 内容脚本报告新消息监听的状态：started（开始监听）/ suspect（10 分钟没收到事件、但未读数在增加）。 */
+export async function onListen(tabId, { state = '' } = {}) {
+  const now = Date.now();
+  if (state === 'started') await patchState((s) => ({ listen: { ...s.listen, startedAt: now, warning: 0 } }));
+  if (state === 'suspect') await patchState((s) => ({ listen: { ...s.listen, warning: s.listen.lastEventAt > s.listen.startedAt ? 0 : now } }));
+  return {};
+}
+
 /** 内容脚本报告的新消息（只有对方发来的）。 */
 export async function onIncoming(tabId, msg) {
   await serial(() => handleIncoming(msg));
@@ -291,14 +399,34 @@ export async function onIncoming(tabId, msg) {
 
 async function handleIncoming(msg) {
   {
-    const { id = '', phone = '', chatId = '', text = '', type = '', at = Date.now() } = msg;
+    // msgType：WhatsApp 的消息类型（chat / image / video …）；msg.type 是消息名 'content:incoming'
+    const { id = '', chatId = '', text = '', msgType: type = '', at = Date.now() } = msg;
+    let { phone = '', via = '' } = msg;
     const state = await getAutoReplyState();
     if (id && state.seenIds.includes(id)) return {};
-    await patchState((s) => ({ seenIds: id ? [id, ...s.seenIds].slice(0, SEEN_LIMIT) : s.seenIds }));
+    await patchState((s) => ({
+      seenIds: id ? [id, ...s.seenIds].slice(0, SEEN_LIMIT) : s.seenIds,
+      listen: { ...s.listen, lastEventAt: Date.now(), warning: 0 },
+    }));
 
-    log.step('收到新消息', { phone: phone || chatId, result: `驱动 ${msg.driver || '?'}` });
+    if (!phone && /@lid$/.test(chatId)) {
+      phone = await lidLookup(chatId);
+      if (phone) via = 'lid_map';
+    }
+    const from = VIA_TEXT[via] ? `，号码来自${VIA_TEXT[via]}` : '';
+    log.step('收到新消息', { phone: phone || chatId, result: `驱动 ${msg.driver || '?'}${from}` });
+    if (!phone && /@lid$/.test(chatId) && (await backfillLids())) {
+      phone = await lidLookup(chatId);
+      if (phone) log.step('补查到对方号码', { phone, result: '来自 lid 对照表' });
+    }
     if (!phone) {
-      await patchState((s) => ({ recent: withRecent(s.recent, { phone: chatId || '未知', result: '未处理', detail: '无法识别对方号码' }) }));
+      log.step('无法识别对方号码', { phone: chatId, result: /@lid$/.test(chatId) ? '已放进「未识别号码」，等我在侧边栏关联' : '对话 ID 不对' });
+      if (/@lid$/.test(chatId)) {
+        await addUnknown({ chatId, name: msg.name, text, type, at, id });
+        await coop.notify(`unknown:${chatId}`, `${msg.name || '有人'}发来消息，但认不出号码`, '在侧边栏「待我审核」→「未识别号码」里关联号码。', { throttleMs: NOTIFY_MS });
+      } else {
+        await patchState((s) => ({ recent: withRecent(s.recent, { phone: chatId || '未知', result: '未处理', detail: '无法识别对方号码' }) }));
+      }
       return {};
     }
 
@@ -417,8 +545,10 @@ export function queueReply({ phone, chatId = '', name = '', ruleId = '', ruleLab
 }
 
 /** 内容脚本报告的「自己发出的消息」：我手动发的 → 人工接管，取消这个达人待发的自动回复。 */
-export function onOutgoing(tabId, msg) {
+export function onOutgoing(tabId, raw) {
   return serial(async () => {
+    const msg = raw?.phone ? raw : { ...raw, phone: await lidLookup(raw?.chatId) };
+    await patchState((s) => ({ listen: { ...s.listen, lastEventAt: Date.now(), warning: 0 } }));
     const res = await coop.onOutgoing(msg);
     if (res.takeover) {
       const s = await getAutoReplyState();

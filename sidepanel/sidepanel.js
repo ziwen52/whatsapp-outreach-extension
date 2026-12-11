@@ -260,6 +260,7 @@ function renderAutoReply() {
   const ar = lastAutoReply;
   if (!s) return;
   $('domReplyHint').hidden = s.sendDriver === 'wajs';
+  $('listenWarn').hidden = !(s.sendDriver === 'wajs' && ar?.listen?.warning);
   const ul = $('autoReplyRecent');
   ul.replaceChildren();
   for (const item of (ar?.recent || []).slice(0, 5)) {
@@ -334,6 +335,20 @@ async function checkPage() {
         if (!f.ok && !f.optional) problems += 1;
         add(`${f.ok ? '✔' : f.optional ? '·' : '✘'} ${f.name}${f.ok ? '' : f.optional ? '：没有（可选，@lid 对话查不到号码）' : '：没有找到'}`, f.ok ? 'ok' : f.optional ? 'na' : 'bad');
       }
+      // 新消息监听：页面上有没有启动，最近一次收到消息事件（页面和后台记的取较新的）
+      const lis = res.listen || {};
+      let ar = null;
+      try {
+        ar = await call('autoreply:getState');
+      } catch {
+        ar = null;
+      }
+      const last = Math.max(lis.lastEventAt || 0, ar?.listen?.lastEventAt || 0);
+      if (!lis.started) problems += 1;
+      add(
+        `${lis.started ? '✔' : '✘'} 新消息监听：${lis.started ? `已启动（${formatTime(new Date(lis.startedAt))}）` : '没有启动，请刷新 WhatsApp 页面'}；最近一次收到事件：${last ? formatTime(new Date(last)) : '还没收到过'}`,
+        lis.started ? 'ok' : 'bad',
+      );
     }
   }
   add(sendDriver === 'wajs' ? '页面元素（DOM 驱动用；wa-js 发送不依赖它们）' : '页面元素', 'head');

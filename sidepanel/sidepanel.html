@@ -22,6 +22,7 @@
   <section class="autoreply card">
     <div class="label">收到的消息 <span class="muted">（回复识别、拒绝词、阶段推进；不会自动回复）</span></div>
     <p id="domReplyHint" class="banner warn small" hidden>当前是 DOM 驱动：收不到达人的新消息（只能发开场白和跟进）。请在设置里切到 wa-js 驱动（推荐）。</p>
+    <p id="listenWarn" class="banner warn small" hidden>可能收不到新消息：监听启动 10 分钟没收到任何消息，但 WhatsApp 的未读数在增加。请点「检查页面元素」做页面自检，或刷新 WhatsApp 页面。</p>
     <ul id="autoReplyRecent" class="recent"></ul>
   </section>
   <section id="contactCard" class="card contact">

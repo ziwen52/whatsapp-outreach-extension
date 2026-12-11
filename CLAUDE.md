@@ -51,6 +51,9 @@
     - wa-js 初始化失败或连续出错 3 次自动切回 DOM 并提示（`run_state.driverNotice`）。
     - 选用 wa-js 时监听 `conn.stream_mode_changed`：出现 `TOS_BLOCK` / `SMB_TOS_BLOCK` 立即停止所有发送，记录 `run_state.blocked`，用户解除前不能开始。以后的自动回复（v0.16 的 AI 回复）等功能也必须检查 `blocked`。
     - 新消息事件带 `type`（wa-js 的消息类型，识别视频只看它，不下载）；`openChat(phone)` 打开对话（「待我审核」跳转用，不填内容不发送）。
+    - **内容脚本转发页面事件给后台一律用 `toBackground(消息名, 事件)`**：事件自己的 `type` 改名 `msgType`，消息名 `type` 放最后。不能写 `{ type: 'content:xxx', ...事件 }`——事件里的 `type` 会覆盖消息名，后台不认识就悄悄丢掉（v0.15.0 修过：新消息和手动回复都因此没到后台）。
+    - @lid 对话认号码（`wajs-bridge.js` 的 `phoneOf`）：本页面 `resolveTarget` 记下的 lid → `WPP.contact.getPnLidEntry` → `WPP.contact.get(id).phoneNumber`（都是可选函数，每步最多 3 秒）；还认不出的由后台按 `lid_map` 键（`KEYS.LID_MAP`，`resolveTarget` 每次查号码都发 `lid` 事件存进去）、补查（`resolveLids`，最近联系过的 20 个，一小时一次）、最后「未识别号码」（`autoreply_state.unknown`，我手动关联 `coop:linkLid`）。日志只记有没有拿到 lid，不记号码。
+    - 新消息监听的排查：内容脚本开始监听时写日志「开始监听新消息」，页面自检显示 `listen`（启动时间、最近一次事件）；10 分钟没有事件但标题里的未读数在涨时发 `content:listen` suspect，侧边栏提示做自检（`autoreply_state.listen`）。
     - 队列、节奏、回写逻辑与驱动无关；任务带 `driver` 字段（开始时按设置决定）。
 12. **收到达人消息**（`background/autoreply.js`，v0.14.0 起**不自动回复**）：
     - 新消息只来自 wa-js 驱动的 `onIncomingMessage`（`WPP.on('chat.new_message')`，所有对话）。只处理对方发来的单聊消息，忽略自己发的、群聊、广播、状态、频道。

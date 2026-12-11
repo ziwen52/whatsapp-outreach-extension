@@ -42,7 +42,10 @@
   // WPP.chat.getActiveChat：侧边栏显示当前对话的客户（已对照 4.8.5 核对：ChatStore.findFirst(e => e.active)）
   // WPP.chat.sendFileMessage：自动回复发图片（已对照 4.8.5 核对：sendFileMessage(chatId, 文件, { type: 'image', caption, mimetype, filename })，
   //   文件可以是 Blob；会先检查大小上限）。缺少时只发文字。
-  const OPTIONAL = { contact: ['getPnLidEntry'], chat: ['getActiveChat', 'sendFileMessage'] };
+  // WPP.contact.get：@lid 对话查不到号码时，看联系人的 phoneNumber（已对照 4.8.5 核对：get(id) 返回 ContactStore.get(wid)）
+  const OPTIONAL = { contact: ['getPnLidEntry', 'get'], chat: ['getActiveChat', 'sendFileMessage'] };
+  const LOOKUP_TIMEOUT_MS = 3000;
+  const within = (p) => Promise.race([Promise.resolve(p), sleep(LOOKUP_TIMEOUT_MS).then(() => null)]);
 
   /** 逐项检查用到的 WPP 函数：[{ name, ok, optional }]。 */
   function checkFunctions() {
@@ -118,16 +121,33 @@
     return /@(c\.us|lid)$/.test(chatId);
   }
 
-  /** 对话 ID → 手机号。@lid 对话（隐藏号码）用 WPP.contact.getPnLidEntry 查对应号码，查不到返回空。 */
+  // 这个页面里发过开场白 / 跟进 / 查过号码的：lid → 号码（resolveTarget 记下；扩展另外在 lid_map 里长期保存）
+  const lidToPhone = new Map();
+
+  /**
+   * 对话 ID → { phone, via }。@c.us 直接取；@lid 对话（隐藏号码）依次试：
+   * 本页面查号码时记下的 lid → WPP.contact.getPnLidEntry（WhatsApp 自己的 lid↔号码缓存）→ 联系人的 phoneNumber。
+   * 都查不到返回空号码，由扩展再查 lid_map、补查、或让我手动关联。每一步最多等 3 秒。
+   */
   async function phoneOf(chatId) {
-    if (chatId.endsWith('@c.us')) return chatId.split('@')[0];
+    if (chatId.endsWith('@c.us')) return { phone: chatId.split('@')[0], via: 'c.us' };
+    if (lidToPhone.has(chatId)) return { phone: lidToPhone.get(chatId), via: 'page' };
+    const digits = (x) => idString(x).split('@')[0].replace(/\D/g, '');
     try {
-      const entry = await WPP().contact.getPnLidEntry?.(chatId);
-      const pn = idString(entry?.phoneNumber);
-      return pn ? pn.split('@')[0] : '';
+      const entry = await within(WPP().contact.getPnLidEntry?.(chatId));
+      const pn = digits(entry?.phoneNumber);
+      if (pn) return { phone: pn, via: 'getPnLidEntry' };
     } catch {
-      return '';
+      // 查不到就试下一种
     }
+    try {
+      const contact = await within(WPP().contact.get?.(chatId));
+      const pn = digits(contact?.phoneNumber || contact?.attributes?.phoneNumber);
+      if (pn) return { phone: pn, via: 'contact' };
+    } catch {
+      // 查不到就交给扩展
+    }
+    return { phone: '', via: '' };
   }
 
   async function forwardIncomingMessage(msg) {
@@ -135,8 +155,10 @@
     if (!isPersonalChat(chatId)) return;
     const type = String(msg.type || '');
     const text = String(msg.body ?? msg.caption ?? '') || (type ? `[${type}]` : '');
-    // type：消息类型（chat / image / video / ptv / document …），扩展据此识别「发来了视频」，不下载内容
-    emit('incoming', { id: idString(msg.id), chatId, phone: await phoneOf(chatId), text, type, at: Date.now() });
+    const { phone, via } = await phoneOf(chatId);
+    // type：消息类型（chat / image / video / ptv / document …），扩展据此识别「发来了视频」，不下载内容。
+    // name：对方在 WhatsApp 里的昵称，号码查不到时让我认人用
+    emit('incoming', { id: idString(msg.id), chatId, phone, via, name: String(msg.notifyName || ''), text, type, at: Date.now() });
   }
 
   /** 自己发出的单聊消息（插件发的和手动发的都有，由扩展按「插件刚发过的内容」区分）。 */
@@ -145,7 +167,8 @@
     if (!isPersonalChat(chatId)) return;
     const type = String(msg.type || '');
     const text = String(type === 'chat' ? msg.body ?? '' : msg.caption ?? '');
-    emit('outgoing', { id: idString(msg.id), chatId, phone: await phoneOf(chatId), text, type, at: Date.now() });
+    const { phone } = await phoneOf(chatId);
+    emit('outgoing', { id: idString(msg.id), chatId, phone, text, type, at: Date.now() });
   }
 
   // ---------- 号码 → 对话 ID ----------
@@ -160,6 +183,10 @@
       ? { exists: true, id: idString(res.wid) || fallbackId, ids: [fallbackId, idString(res.wid), idString(res.lid)].filter(Boolean) }
       : { exists: false, id: fallbackId, ids: [fallbackId] };
     targets.set(phone, target);
+    // 记下 lid ↔ 号码：以后这个人从 @lid 对话发来消息时能认出号码（扩展存进 lid_map）
+    const lid = idString(res?.lid);
+    if (lid) lidToPhone.set(lid, phone);
+    emit('lid', { phone, lid, exists: Boolean(res) });
     return target;
   }
 
@@ -351,6 +378,23 @@
       const w = waits.get(reqId);
       if (w) w.cancelled = true;
       return true;
+    },
+
+    /** 补查 lid：对这些号码查一次（已查过的用缓存），返回 [{ phone, lid }]（没有 lid 的 lid 为空）。每个之间停 1 秒。 */
+    async resolveLids({ phones = [] }) {
+      const out = [];
+      for (const phone of phones.slice(0, 30)) {
+        if (!/^\d{6,15}$/.test(String(phone))) continue;
+        const known = targets.has(phone);
+        try {
+          const target = await resolveTarget(String(phone));
+          out.push({ phone, lid: target.ids.find((id) => id.endsWith('@lid')) || '' });
+        } catch {
+          out.push({ phone, lid: '' });
+        }
+        if (!known) await sleep(1000);
+      }
+      return out;
     },
 
     subscribeIncoming() {

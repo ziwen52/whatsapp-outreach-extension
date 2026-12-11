@@ -14,7 +14,7 @@ const CALL_TIMEOUT_MS = 30_000;
 
 let seq = 0;
 const pending = new Map(); // 请求 id → { resolve, reject, timer }
-const listeners = { stream_mode: new Set(), incoming: new Set(), outgoing: new Set(), ready: new Set() };
+const listeners = { stream_mode: new Set(), incoming: new Set(), outgoing: new Set(), ready: new Set(), lid: new Set() };
 
 window.addEventListener('message', (event) => {
   if (event.source !== window) return;
@@ -181,6 +181,17 @@ export async function sendImage(phone, image, caption = '', { signal, chatId } =
     if (err.code === 'NOT_REGISTERED') throw new DriverError(REASON.NOT_REGISTERED);
     throw new DriverError(err.message || '发送图片失败', { possiblySent: err.possiblySent !== false, driverError: err.code !== 'NO_IMAGE_API' });
   }
+}
+
+/** 查号码时拿到的 lid（{ phone, lid, exists }，lid 可能为空）：扩展存进 lid_map，以后 @lid 对话据此认出号码。 */
+export function onLid(callback) {
+  listeners.lid.add(callback);
+  return () => listeners.lid.delete(callback);
+}
+
+/** 补查一批号码的 lid：返回 [{ phone, lid }]。每个号码之间停 1 秒，最多 30 个。 */
+export async function resolveLids(phones) {
+  return call('resolveLids', { phones }, { timeout: 120_000 });
 }
 
 export function onIncomingMessage(callback) {

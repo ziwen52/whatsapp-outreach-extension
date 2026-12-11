@@ -248,6 +248,33 @@ export async function renderReview() {
       );
     }
   }
+  // 认不出号码的 @lid 对话：我手动关联号码（关联后那条消息按这个号码重新处理）
+  const unknown = ar?.unknown || [];
+  if (unknown.length) {
+    list.append(el('div', { className: 'review-group', textContent: `未识别号码（${unknown.length}）` }));
+    for (const u of unknown) {
+      count += 1;
+      const head = el('div', { className: 'review-head' }, el('span', { className: 'review-name', textContent: u.name || '（没有昵称）' }), el('span', { className: 'badge', textContent: fmtTime(u.at) }));
+      const box = el(
+        'div',
+        { className: 'review' },
+        head,
+        el('div', { className: 'muted', textContent: 'WhatsApp 隐藏了这个人的号码（@lid 对话），插件查不到。在 WhatsApp 里认出是谁后，填上号码关联。' }),
+        el('div', { className: 'review-msg', textContent: u.text || `[${u.msgType || '消息'}]` }),
+        el(
+          'div',
+          { className: 'row-actions' },
+          actionButton('关联号码', async () => {
+            const phone = ask(`「${u.name || '这个人'}」的手机号（带国家区号，只填数字）：`);
+            if (!phone) return;
+            await call('coop:linkLid', { chatId: u.chatId, phone });
+          }, 'primary small-btn'),
+          actionButton('忽略', () => call('coop:ignoreUnknown', { chatId: u.chatId })),
+        ),
+      );
+      list.append(box);
+    }
+  }
   $('reviewCount').textContent = count ? `（${count}）` : '';
   $('reviewEmpty').hidden = list.childElementCount > 0;
 }

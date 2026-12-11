@@ -59,6 +59,35 @@
     controller = null;
   }
 
+  // 新消息监听的状态（页面自检显示；10 分钟没收到任何事件、但未读数在涨时提醒后台）
+  const listen = { startedAt: 0, lastEventAt: 0, unreadAtStart: 0, warned: false };
+  const LISTEN_QUIET_MS = 10 * 60_000;
+  /** WhatsApp 标签页标题里的未读数：「(3) WhatsApp」→ 3。 */
+  const unreadCount = () => Number(/^\((\d+)\)/.exec(document.title || '')?.[1] || 0);
+
+  function startListenWatch() {
+    listen.startedAt = Date.now();
+    listen.unreadAtStart = unreadCount();
+    report('info', '开始监听新消息', 'wa-js 驱动：所有对话');
+    send({ type: 'content:listen', state: 'started' });
+    const timer = setInterval(() => {
+      if (listen.lastEventAt || listen.warned) return clearInterval(timer);
+      if (Date.now() - listen.startedAt < LISTEN_QUIET_MS) return;
+      if (unreadCount() > listen.unreadAtStart) {
+        listen.warned = true;
+        report('warn', '可能收不到新消息', '监听启动 10 分钟没收到任何消息事件，但未读数在增加');
+        send({ type: 'content:listen', state: 'suspect' });
+        clearInterval(timer);
+      }
+    }, 60_000);
+  }
+
+  /** 页面事件 → 发给后台的消息：消息名 type 一定在最后，不会被事件里的字段覆盖。 */
+  function toBackground(type, event) {
+    const { type: msgType = '', ...rest } = event || {};
+    return { ...rest, msgType: String(msgType), driver: 'wajs', type };
+  }
+
   /** wa-js：开始监听连接状态（封禁检测）和所有对话的新消息，只做一次。 */
   async function watchStreamMode() {
     if (streamWatch) return streamWatch;
@@ -71,8 +100,18 @@
         await send({ type: 'content:driverInitFailed', reason: res.reason });
         return res;
       }
-      wajs.onIncomingMessage((m) => send({ type: 'content:incoming', driver: 'wajs', ...m }));
-      wajs.onOutgoingMessage((m) => send({ type: 'content:outgoing', driver: 'wajs', ...m }));
+      // 注意：消息自己的类型（chat / image / video …）放在 msgType 里，不能用 type——type 是发给后台的消息名，
+      // 被覆盖后后台不认识，会悄悄丢掉（v0.15.0 之前的 bug：新消息和手动回复都没到后台）。
+      wajs.onIncomingMessage((m) => {
+        listen.lastEventAt = Date.now();
+        send(toBackground('content:incoming', m));
+      });
+      wajs.onOutgoingMessage((m) => {
+        listen.lastEventAt = Date.now();
+        send(toBackground('content:outgoing', m));
+      });
+      wajs.onLid((m) => send(toBackground('content:lid', m)));
+      startListenWatch();
       return res;
     })();
     return streamWatch;
@@ -140,6 +179,15 @@
       case 'wa:recentMessages':
         readRecent(msg).then(sendResponse);
         return true;
+      case 'wa:resolveLids': // 后台补查 lid（@lid 对话认不出号码时，对最近联系过的号码查一次）
+        loadDriver('wajs')
+          .then(async (w) => {
+            const init = await w.init();
+            if (!init.ok) throw new Error(init.reason);
+            sendResponse({ ok: true, items: await w.resolveLids(msg.phones || []) });
+          })
+          .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+        return true;
       case 'wa:cancel':
         cancelCurrent();
         sendResponse({ ok: true });
@@ -161,6 +209,7 @@
       const wajs = await loadDriver('wajs');
       await watchStreamMode();
       result.wajs = await wajs.getStatus();
+      result.listen = { started: Boolean(listen.startedAt), startedAt: listen.startedAt, lastEventAt: listen.lastEventAt };
     }
     return result;
   }

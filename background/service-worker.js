@@ -112,6 +112,10 @@ const handlers = {
   },
   'content:incoming': (msg, sender) => autoreply.onIncoming(sender.tab?.id, msg),
   'content:outgoing': (msg, sender) => autoreply.onOutgoing(sender.tab?.id, msg),
+  'content:lid': (msg, sender) => autoreply.onLid(sender.tab?.id, msg),
+  'content:listen': (msg, sender) => autoreply.onListen(sender.tab?.id, msg),
+  'coop:linkLid': (msg) => autoreply.linkLid(msg),
+  'coop:ignoreUnknown': (msg) => autoreply.ignoreUnknown(msg),
   // 侧边栏 / 数据表：撤销最近动作、待我审核、问收货、选新值、跳到聊天、结束人工跟进
   'coop:undo': (msg) => coop.undoAction(msg.id),
   'coop:review': (msg) => coop.reviewAction({ phone: msg.phone, gate: msg.gate, action: msg.action, reason: msg.reason, policy: msg.policy }),

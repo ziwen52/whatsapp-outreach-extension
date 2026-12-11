@@ -20,6 +20,7 @@ export const KEYS = Object.freeze({
   SCRIPTS: 'script_library', // 话术库（shared/scripts.js），v0.10.0 起替代设置里的开场白、跟进话术和自动回复规则
   AI_KEY: 'ai_api_key', // AI 服务商的 API Key（只存在本机，和设置分开存，绝不写日志）
   AI_STATE: 'ai_state', // AI 调用次数和 token 用量（shared/ai.js）
+  LID_MAP: 'lid_map', // @lid 对话 ID → { phone, at }：wa-js 查号码时拿到的 lid，或我手动关联的（background/autoreply.js）
   STAGE_BACKUP: 'coop_stage_backup_v015', // v0.15.0 迁移前的旧合作阶段（datasource/index.js 的 migrateOldStages，设置页可导出）
   // 发送日志在 events:YYYY-MM-DD、events_days、contacted_phones 键，由 shared/events.js 独占维护
 });

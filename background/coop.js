@@ -260,7 +260,7 @@ export async function resumeTakeover(phone, { reason = '手动结束' } = {}) {
 export async function onOutgoing(msg) {
   const phone = String(msg.phone || '');
   if (!phone) return { takeover: false };
-  if (await consumePluginEcho(phone, msg.text, msg.type)) return { takeover: false };
+  if (await consumePluginEcho(phone, msg.text, msg.msgType)) return { takeover: false };
   const settings = await getSettings();
   const record = await recordByPhone(phone);
   if (settings.autoReplyOnlyKnown && !record) return { takeover: false };
