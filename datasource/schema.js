@@ -161,7 +161,8 @@ export const AI_STAGE_TRANSITIONS = Object.freeze([
 export const RULE_STAGE_TRANSITIONS = Object.freeze([
   ['', '已建联'], // 第一次发出开场白
   ['', '收集资料'], // 主动联系的新号码（建档时直接写入，这里兜底）
-  ['收集资料', '资料待审核'], // 亚马逊主页和 TK 账号都有了
+  ['已建联', '资料待审核'], // 发来链接（v0.15.0：发了链接就交给我审核）
+  ['收集资料', '资料待审核'], // 发来链接
   ['待验证视频', '视频待审核'], // 收到视频消息
   [ACTIVE, '不感兴趣'], // 回复了拒绝词
 ].map(Object.freeze));

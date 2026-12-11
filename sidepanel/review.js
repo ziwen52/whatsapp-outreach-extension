@@ -5,7 +5,7 @@ import * as ds from '../datasource/index.js';
 import { COOP } from '../datasource/index.js';
 import { KEYS, get, onKeyChanged } from '../shared/storage.js';
 import { getCoopState } from '../shared/coop-state.js';
-import { isAmazonReview, amazonLinkOf } from '../shared/coop-detect.js';
+import { prefixOf, linkOf, REVIEW_PREFIX, CHECK_PREFIX, PRODUCT_PREFIX } from '../shared/coop-detect.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -121,24 +121,73 @@ function item(r, { wait, badge = wait ? `等了 ${wait}` : '', extra = [], butto
   return box;
 }
 
-const safeLink = (url) => (/^https:\/\//i.test(url || '') ? url : '');
+const safeLink = (url) => (/^https?:\/\/[^\s]+$/i.test(url || '') ? url : '');
+const anchor = (url, text = url) => el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', textContent: text });
+const PREFIX_NOTE = {
+  [REVIEW_PREFIX]: '评论链接，点开后进评论者主页核对',
+  [CHECK_PREFIX]: '短链接或认不出类型，点开核对',
+  [PRODUCT_PREFIX]: '商品链接，达人可能发错了',
+};
+/** 一列的值：去掉前缀后是链接就可以点开；@用户名链到 TikTok 主页；有前缀的注明是什么。 */
 function linkLine(label, value) {
-  const review = isAmazonReview(value);
-  const url = review ? amazonLinkOf(value) : value;
-  const href = safeLink(url);
-  if (!url) return el('div', { className: 'muted', textContent: `${label}：（空）` });
-  if (review && href) {
-    return el('div', {}, `${label}：`, el('a', { href, target: '_blank', rel: 'noopener noreferrer', textContent: url }), el('div', { className: 'muted', textContent: '评论链接，点开后进评论者主页核对' }));
-  }
-  if (!href) return el('div', { textContent: `${label}：${url}` });
-  return el('div', {}, `${label}：`, el('a', { href, target: '_blank', rel: 'noopener noreferrer', textContent: url }));
+  const prefix = prefixOf(value);
+  const raw = linkOf(value);
+  if (!raw) return el('div', { className: 'muted', textContent: `${label}：（空）` });
+  const href = safeLink(raw) || (/^@[\w.]+$/.test(raw) ? `https://www.tiktok.com/${raw}` : '');
+  const line = href ? el('div', {}, `${label}：`, anchor(href, raw)) : el('div', { textContent: `${label}：${raw}` });
+  if (prefix) line.append(el('div', { className: 'muted', textContent: PREFIX_NOTE[prefix] }));
+  return line;
 }
 
-function extraFor(gate, r) {
+const fmtTime = (at) => {
+  const d = new Date(at);
+  return Number.isFinite(at) ? `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : '';
+};
+const MEDIA = { image: '[图片]', video: '[视频]', ptv: '[视频]', audio: '[语音]', ptt: '[语音]', document: '[文件]', sticker: '[贴纸]' };
+
+// 对方最近几条消息：从 WhatsApp 页面实时读（chat:recent），只在这里显示，不存、不写日志。同一个号码 2 分钟内不重读（有新消息时重读）。
+const recentCache = new Map();
+const RECENT_TTL = 2 * 60_000;
+const RECENT_SHOW = 5;
+function recentBox(phone, lastIncomingAt = 0) {
+  const box = el('div', { className: 'review-msgs' });
+  const paint = (c) => {
+    if (c.error) return box.replaceChildren(el('div', { className: 'muted', textContent: `读不到最近消息：${c.error}` }));
+    if (!c.items.length) return box.replaceChildren(el('div', { className: 'muted', textContent: '对方最近没有消息' }));
+    box.replaceChildren(
+      el('div', { className: 'muted', textContent: '对方最近的消息：' }),
+      ...c.items.map((m) => el('div', { className: 'review-msg' }, el('span', { className: 'muted', textContent: `${fmtTime(m.at)} ` }), String(m.text || '').slice(0, 300) || MEDIA[m.type] || `[${m.type || '消息'}]`)),
+    );
+  };
+  const cached = recentCache.get(phone);
+  if (cached && Date.now() - cached.at < RECENT_TTL && cached.at >= lastIncomingAt) {
+    paint(cached);
+    return box;
+  }
+  box.append(el('div', { className: 'muted', textContent: '正在读取对方最近的消息…' }));
+  call('coop:recentMessages', { phone, limit: 30 })
+    .then((res) => (res.error ? { at: Date.now(), error: res.error } : { at: Date.now(), items: (res.messages || []).filter((m) => !m.fromMe).slice(-RECENT_SHOW) }))
+    .catch((err) => ({ at: Date.now(), error: err.message }))
+    .then((c) => {
+      recentCache.set(phone, c);
+      paint(c);
+    });
+  return box;
+}
+
+function extraFor(gate, r, contact) {
   if (gate === COOP.profileReview) {
-    const tk = String(r['TK 账号'] ?? '').trim();
-    const tkUrl = /^@[\w.]+$/.test(tk) ? `https://www.tiktok.com/${tk}` : '';
-    return [linkLine('亚马逊主页', r.亚马逊主页), tkUrl ? el('div', {}, 'TK 账号：', el('a', { href: tkUrl, target: '_blank', rel: 'noopener noreferrer', textContent: tk })) : el('div', { textContent: `TK 账号：${tk || '（空）'}` })];
+    const missing = [!String(r['TK 账号'] ?? '').trim() && '缺 TK 账号', !String(r.亚马逊主页 ?? '').trim() && '缺亚马逊链接'].filter(Boolean);
+    const links = contact?.signals?.links || [];
+    return [
+      missing.length ? el('div', { className: 'review-warn', textContent: `${missing.join(' · ')}（可以照样通过）` }) : null,
+      linkLine('亚马逊主页', r.亚马逊主页),
+      linkLine('TK 账号', r['TK 账号']),
+      links.length
+        ? el('div', {}, el('div', { className: 'muted', textContent: `对方发来的链接（${links.length}）：` }), ...links.map((l) => el('div', { className: 'review-link' }, el('span', { className: 'muted', textContent: `${fmtTime(l.at)} ` }), safeLink(l.url) ? anchor(l.url) : l.url)))
+        : null,
+      recentBox(r.手机号, contact?.lastIncomingAt || 0),
+    ].filter(Boolean);
   }
   if (gate === COOP.videoReview) return [el('div', { className: 'muted', textContent: '视频在 WhatsApp 对话里，点名字打开后核对。' })];
   if (r.审核备注) return [el('div', { className: 'muted', textContent: `审核备注：${r.审核备注}` })];
@@ -165,7 +214,7 @@ export async function renderReview() {
     if (!rows.length) continue;
     count += gate === COOP.manual ? 0 : rows.length;
     list.append(el('div', { className: 'review-group', textContent: `${gate}（${rows.length}）` }));
-    for (const { r, at } of rows.slice(0, 20)) list.append(item(r, { wait: at ? waited(now - at) : '', extra: extraFor(gate, r), buttons: buttonsFor(gate, r) }));
+    for (const { r, at } of rows.slice(0, 20)) list.append(item(r, { wait: at ? waited(now - at) : '', extra: extraFor(gate, r, ar?.contacts?.[r.手机号]), buttons: buttonsFor(gate, r) }));
   }
   // 该问收货的
   const due = Object.entries(coop.receipt).filter(([, e]) => e.dueAt);

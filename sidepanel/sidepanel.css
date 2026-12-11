@@ -125,6 +125,9 @@ dialog .confirm { display: flex; gap: 6px; align-items: flex-start; margin: 8px 
 .review-head .badge { margin-left: auto; }
 .review-name { font-weight: 600; }
 .review a { word-break: break-all; }
+.review-warn { background: #fef3c7; color: #92400e; border-radius: 4px; padding: 2px 6px; font-size: 12px; align-self: flex-start; }
+.review-msgs { background: #fff; border: 1px solid #ede9fe; border-radius: 4px; padding: 4px 6px; display: flex; flex-direction: column; gap: 2px; }
+.review-msg { white-space: pre-wrap; word-break: break-word; }
 .review-group { margin-top: 8px; font-size: 12px; font-weight: 600; color: #5b21b6; }
 .review-group:first-child { margin-top: 0; }
 .danger.small-btn { color: #b42318; border-color: #f3b4ad; }

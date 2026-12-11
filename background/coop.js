@@ -22,19 +22,24 @@ const NOTIFY_PREFIX = 'wa-outreach:';
 
 /**
  * 弹一条桌面通知。key 相同的通知在 throttleMs 内只弹一次。没有通知权限（或在测试环境）时只记日志。
+ * group（一般是号码）：同一组的通知共用一个通知 id，后来的替换前面的；mergeMs 内（2 分钟连着发的几条）只弹一次，
+ * important 的（进了审核关卡）不受 mergeMs 限制，直接替换前面那条。
  */
-export async function notify(key, title, message, { throttleMs = 0 } = {}) {
+export async function notify(key, title, message, { throttleMs = 0, group = '', mergeMs = 0, important = false } = {}) {
   const now = Date.now();
+  const groupKey = group ? `group:${group}` : '';
   const allowed = await patchCoopState((s) => {
     if (throttleMs && now - (s.notified[key] || 0) < throttleMs) return { result: false };
-    const notified = Object.fromEntries(Object.entries({ ...s.notified, [key]: now }).filter(([, t]) => now - t < 7 * 86_400_000));
+    if (groupKey && mergeMs && !important && now - (s.notified[groupKey] || 0) < mergeMs) return { result: false };
+    const stamp = groupKey ? { [key]: now, [groupKey]: now } : { [key]: now };
+    const notified = Object.fromEntries(Object.entries({ ...s.notified, ...stamp }).filter(([, t]) => now - t < 7 * 86_400_000));
     return { notified, result: true };
   });
   if (!allowed) return false;
   log.step('桌面通知', { result: title });
   if (!globalThis.chrome?.notifications?.create) return true;
   try {
-    await chrome.notifications.create(`${NOTIFY_PREFIX}${key}:${now}`, {
+    await chrome.notifications.create(groupKey ? `${NOTIFY_PREFIX}${groupKey}` : `${NOTIFY_PREFIX}${key}:${now}`, {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
       title,

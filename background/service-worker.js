@@ -151,6 +151,14 @@ const handlers = {
     if (!res?.ok) throw new Error(res?.error || '读取聊天记录失败');
     return { messages: res.messages, driver: sendDriver };
   },
+  // 「待我审核」资料卡片：对方最近的消息（实时读，不缓存、不写日志）。读不到时返回 error，不当成错误提示
+  'coop:recentMessages': async (msg) => {
+    try {
+      return await handlers['chat:recent'](msg);
+    } catch (err) {
+      return { messages: [], error: err.message };
+    }
+  },
   'content:opened': (msg, sender) => queue.onContentOpened(sender.tab?.id, msg),
   'content:sent': (msg, sender) => queue.onContentSent(sender.tab?.id, msg),
   'content:failed': (msg, sender) => queue.onContentFailed(sender.tab?.id, msg),
