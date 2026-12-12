@@ -64,7 +64,7 @@
 13. **日志与错误**（`shared/logger.js`）：
     - 关键步骤用 `log.step(动作, { phone, result })` 记录；`info/warn/error` 同时持久化（`logs` 键，最近 2000 条），可在侧边栏导出 txt。
     - 号码只保留后四位，文字里的长数字串自动打码；**不记录消息正文、开场白、话术内容和任何凭证**。带号码的日志一律用 `log.step(…, { phone })`（`info/warn/error` 的数据对象在控制台不打码）。
-    - **AI 日志（`ai_log`，v0.16.0）是例外**：为了复盘回复质量单独保存达人消息摘要（200 字）、AI 写的回复和最终回复，只存在本机，号码只存后四位；可以导出 CSV（防公式注入）、清空，不进桌面端导出。
+    - **AI 日志（`ai_log`，v0.16.0）是例外**：为了复盘回复质量单独保存达人消息摘要（200 字）、AI 写的回复和最终回复，只存在本机，号码只存后四位；可以导出 CSV（防公式注入）、清空。
     - 每个扩展页面和 service worker 都调用 `installGlobalErrorHandlers(模块名)`；error 级别写入 `last_alert`，侧边栏醒目提示。不能静默吞掉错误，`catch` 里要么处理、要么记日志。
     - 内容脚本不能直接写存储，用消息 `log:add` 交给后台写入。
 14. **所有等待都要有超时**：循环等待要有截止时间；跨页面消息用 `withTimeout`（`content/drivers/common.js`）；`withLock` 等锁超过 3 分钟抛错；人工确认等用户按回车最多 30 分钟（超时停止，记录保持「发送中」待核对）。
@@ -116,8 +116,6 @@
     - API Key 只存在 `ai_api_key` 键（不放进设置），只放进请求头；**不写日志、不放进错误信息、不导出**。错误一律转成中文（`httpError`）。每次请求先 `reserveCall`（每日上限 `aiDailyLimit`），有超时。
     - 发给 AI 的内容（`buildMaterial`）：**不发手机号（聊天里 8 位以上数字 `maskNumbers` 换成「[号码]」）、收件地址、API Key、占位符的值和数据表其他列**；AI 改合作阶段只能经过 `changeStage(…, { by: BY.AI })`，只允许 `AI_STAGE_TRANSITIONS` 里的三种（已建联→收集资料、已下单→已收货、任意推进中阶段→不感兴趣；报名完全由我人工确认）。
 21. **升级迁移**（`background/migrate.js`）：v0.15.0 的 `migrateV015` 在 `migrateV014` 之后运行，同样可重复：旧默认拒绝词换新默认值（改过的不动）、话术「适用阶段」换新名字、`ds.migrateOldStages()` 先把旧合作阶段备份到 `coop_stage_backup_v015`（设置页可导出，只追加）再写回新名字（本地每次检查，飞书只在当前数据源是飞书时，写不进去的下次启动再试；不记阶段事件）。v0.14.0：后台每次启动在 `ensureScriptLibrary` 之后运行 `migrateV014`，可重复运行，只在有残留时写入：清掉 `REMOVED_SETTINGS`（`shared/storage.js`）；用过 Anthropic 的关闭 AI、清空地址和模型；话术库改成新用途（不删话术、不改 ID）；清掉 `coop_state` / `ai_state` 的旧字段（`REMOVED_COOP_FIELDS` / `REMOVED_AI_FIELDS`）。以后删设置项也加进这个列表。
-
-22. **导出到桌面端**（v0.13.1）：格式和 FORMAT.md 在 `shared/desktop-export.js`（`buildExport` 纯函数，有自测），设置页按钮在 `options/desktop-export.js`。只读不改；**不导出收件地址、API Key、飞书凭证**；改了导出字段要同步 FORMAT.md 并把 `EXPORT_FORMAT_VERSION` 加 1（v0.15.0 是 3，v0.16.0 是 4：品牌 signupLink、AI 设置项；v0.17.0 是 5：`aiShadowMode` 换成 `aiMode`；AI 日志、AI 规则、测试用例、AI 草稿、回访提醒不导出）。
 
 ## 数据表列名与状态
 
@@ -190,8 +188,8 @@ content/      selectors.js, content.js
 content/drivers/  common.js（接口说明与公共部分）, dom-driver.js, wajs-driver.js, wajs-bridge.js（MAIN world）
 sidepanel/    sidepanel.html, sidepanel.js, sidepanel.css, report.js（报表页）, layout.js（状态条、标签页、折叠、⋯ 菜单）, contact.js（「对话」页）, actions.js（最近动作）, review.js（「待办」里的审核、收货、回访等分组）, drafts.js（AI 草稿）
 scripts/      scripts.html, scripts.js, scripts.css（话术管理页）
-options/      options.html, options.js, ai-settings.js（AI 接口设置）, ai-rules.js（AI 规则、测试对话框、测试用例、AI 日志）, desktop-export.js（导出到桌面端）
-shared/       ai.js（AI 配置、Key、用量、MiniMax 参数）, ai-reply.js（AI 提示词、材料、输出校验的纯函数）, ai-drafts.js（AI 草稿、建议、回访的纯规则）, ai-rules.js（AI 规则和版本）, coop-detect.js（识别亚马逊主页、TK 账号、视频消息、关键词）, coop-state.js（人工接管、最近动作、进入阶段时间、问收货）, flow.js（合作流程的纯规则）, phone.js, template.js, csv.js, storage.js, logger.js, followup.js（跟进规则、拒绝词）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）, desktop-export.js（导出到桌面端的格式）
+options/      options.html, options.js, ai-settings.js（AI 接口设置）, ai-rules.js（AI 规则、测试对话框、测试用例、AI 日志）
+shared/       ai.js（AI 配置、Key、用量、MiniMax 参数）, ai-reply.js（AI 提示词、材料、输出校验的纯函数）, ai-drafts.js（AI 草稿、建议、回访的纯规则）, ai-rules.js（AI 规则和版本）, coop-detect.js（识别亚马逊主页、TK 账号、视频消息、关键词）, coop-state.js（人工接管、最近动作、进入阶段时间、问收货）, flow.js（合作流程的纯规则）, phone.js, template.js, csv.js, storage.js, logger.js, followup.js（跟进规则、拒绝词）, blacklist.js（黑名单）, events.js（发送日志与报表统计）, scripts.js（话术库与品牌）, images.js（图片）, idb.js（IndexedDB）, address.js（加密收件地址）, zip.js（.zip 读写）
 vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PARTY_NOTICES.md：SheetJS、WPPConnect/WA-JS）
 ```
 
@@ -221,7 +219,6 @@ vendor/       第三方库（随插件打包，见 vendor/README.md 和 THIRD_PA
   - `node -e "import('./shared/ai-reply.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/ai-rules.js').then(m => m.runSelfTests())"`
   - `node -e "import('./shared/ai-drafts.js').then(m => m.runSelfTests())"`
-  - `node -e "import('./shared/desktop-export.js').then(m => m.runSelfTests())"`
   - `node -e "import('./background/migrate.js').then(m => m.runSelfTests())"`
 - 第三方库只能放进 `vendor/` 随插件打包，不能运行时从网上加载（MV3 禁止远程代码）；同时更新 `vendor/README.md`（版本、来源、校验值）和 `THIRD_PARTY_NOTICES.md`（许可证）。
 

@@ -27,7 +27,6 @@
 - [发送日志与每日报表](#发送日志与每日报表)
 - [收到达人消息](#收到达人消息)
 - [AI 助手](#ai-助手)
-- [导出到桌面端](#导出到桌面端)
 - [日志与页面自检](#日志与页面自检)
 - [常见错误排查](#常见错误排查)
 - [权限与隐私](#权限与隐私)
@@ -535,18 +534,6 @@ AI 只能做三种阶段变化：已建联 → 收集资料、已下单 → 已�
 
 设置页「AI 规则」最下面，最近 1000 条：时间、号码后四位、客户名、阶段、达人最新消息摘要、AI 的判断（意向 / 阶段 / action / 理由）、最终回复、校验结果、来源（测试 / 影子 / 草稿）、规则版本、耗时、token。草稿还记下最终结果：已发送·原样、已发送·编辑后、只应用建议、作废（原因）、过时被替换、重新生成被替换、人工接管作废、不再符合条件、转人工、不回复；编辑后发送的同时保存 AI 原文和你实际发出的文字。可以按 action、阶段、来源、校验失败、「只看我改过的」筛选，导出 CSV（含「AI 原文」「我实际发出的」两列），清空。**为了复盘回复质量，AI 日志保存消息摘要和回复文字，只存在本机**；调试日志仍然不记消息内容。
 
-## 导出到桌面端
-
-把插件的数据打包，迁移到桌面应用 Creator Desk：
-
-1. 打开设置页，点最上方的 **导出到桌面端**。
-2. 弹窗里显示每类数据各有多少条（数据表记录、话术、话术图片、品牌、品牌示意图、黑名单号码、拒绝词、设置项、发送日志事件），核对后点 **确认导出**，下载 `CreatorDesk-导出-日期.zip`。
-3. 在 Creator Desk 里选择这个 .zip 导入。
-
-zip 里有：`creators.json`（数据表全部记录和人工接管）、`templates.json` + `images/`（话术库，保留原编号）、`brands.json` + `brand-images/`（品牌和示意图）、`blacklist.json`（黑名单和拒绝词）、`settings.json`（节奏、跟进规则等设置）、`events.json`（发送日志全部事件）、`manifest.json`（插件版本、导出时间、每个文件的记录数），以及说明每个字段的 `FORMAT.md`。
-
-**不导出**：收件地址（整列都不导出，完整地址本来就只加密存在本机）、AI 的 API Key、飞书 App ID / App Secret / 表格链接。导出只读数据，不改动插件里的任何东西。文件里有达人手机号和聊天摘要，请妥善保管。
-
 ## 日志与页面自检
 
 - **页面自检**（侧边栏底部「⋯」）：逐项检查 WhatsApp 页面上的元素能否找到（✔ 找到 / ✘ 没找到 / · 只在特定情况下出现）；使用 wa-js 驱动时，再逐项检查用到的 WPP 函数是否存在。WhatsApp 改版后先做一次自检。
@@ -626,7 +613,6 @@ node -e "import('./shared/coop-detect.js').then(m => m.runSelfTests())"
 node -e "import('./shared/flow.js').then(m => m.runSelfTests())"
 node -e "import('./shared/events.js').then(m => m.runSelfTests())"
 node -e "import('./shared/ai.js').then(m => m.runSelfTests())"
-node -e "import('./shared/desktop-export.js').then(m => m.runSelfTests())"
 node -e "import('./background/migrate.js').then(m => m.runSelfTests())"
 node -e "import('./datasource/feishu-sheet.js').then(m => m.runSelfTests())"
 node -e "import('./background/scheduler.js').then(m => m.runSelfTests())"
