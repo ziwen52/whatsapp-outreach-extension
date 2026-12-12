@@ -146,6 +146,7 @@ const handlers = {
   'ai:getLog': async () => ({ items: await aiReply.getAiLog() }),
   'ai:clearLog': () => aiReply.clearAiLog(),
   'ai:latest': async (msg) => ({ latest: await aiReply.latestFor(asPhone(msg.phone)) }),
+  'ai:status': async (msg) => ({ status: await aiReply.statusFor(asPhone(msg.phone), msg.record || null) }),
   'ai:getTests': async () => ({ items: await aiReply.getTests() }),
   'ai:saveTest': async (msg) => ({ item: await aiReply.saveTest(msg.test) }),
   'ai:deleteTest': (msg) => aiReply.deleteTest(String(msg.id || '')),

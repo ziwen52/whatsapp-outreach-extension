@@ -352,19 +352,35 @@ export const MERGE_WAIT_MS = 2 * 60_000;
  * 真实消息要不要交给 AI（调用前把关）。c：{ aiEnabled, consent, inTable, blacklisted, takeover, blocked, stage }
  * 返回 { ok, reason }（reason 是中文，不含号码）。影子模式开没开由调用方再判断。
  */
+/** AI 不处理的原因（日志、侧边栏「最近」和「当前对话」都用这些文字）。 */
+export const AI_SKIP = Object.freeze({
+  DISABLED: 'AI 未开启',
+  CONSENT: '没有同意新的数据说明',
+  NOT_IN_TABLE: '不在数据表',
+  BLACKLIST: '黑名单',
+  TAKEOVER: '人工跟进中',
+  BLOCKED: '账号异常',
+  SHADOW_OFF: '影子模式没开',
+  GATE: '等我审核',
+  REPEAT: '重复链接',
+});
+export const stageNotAi = (stage) => `当前阶段「${stage || '空'}」不由 AI 负责`;
+
 export function aiEligibility(c) {
-  if (!c.aiEnabled) return { ok: false, reason: 'AI 助手没有开启' };
-  if (!c.consent) return { ok: false, reason: '还没有同意把达人消息发给 AI 服务商' };
-  if (!c.inTable) return { ok: false, reason: '号码不在数据表里' };
-  if (c.blacklisted) return { ok: false, reason: '在黑名单里' };
-  if (c.blocked) return { ok: false, reason: 'WhatsApp 账号被限制' };
-  if (c.takeover) return { ok: false, reason: '人工跟进中' };
+  if (!c.aiEnabled) return { ok: false, reason: AI_SKIP.DISABLED };
+  if (!c.consent) return { ok: false, reason: AI_SKIP.CONSENT };
+  if (!c.inTable) return { ok: false, reason: AI_SKIP.NOT_IN_TABLE };
+  if (c.blacklisted) return { ok: false, reason: AI_SKIP.BLACKLIST };
+  if (c.takeover) return { ok: false, reason: AI_SKIP.TAKEOVER };
+  if (c.blocked) return { ok: false, reason: AI_SKIP.BLOCKED };
   const info = stageInfo(c.stage);
-  if (!info) return { ok: false, reason: `合作阶段「${c.stage || '空'}」不由 AI 处理` };
-  if (info.gate) return { ok: false, reason: `审核关卡「${c.stage}」` };
-  if (info.end) return { ok: false, reason: `结束状态「${c.stage}」` };
-  if (info.talker !== 'ai') return { ok: false, reason: `「${c.stage}」由我来聊` };
+  if (!info || info.gate || info.end || info.talker !== 'ai') return { ok: false, reason: stageNotAi(c.stage) };
   return { ok: true, reason: '' };
+}
+
+/** 侧边栏「最近」里的 AI 状态：排进等待 →「AI 2 分钟后判断」，否则「AI 不处理：原因」。 */
+export function aiStatusText({ scheduled, reason } = {}) {
+  return scheduled ? `AI ${Math.round(MERGE_WAIT_MS / 60_000)} 分钟后判断` : `AI 不处理：${reason || '未知原因'}`;
 }
 
 /** 合并等待：最后一条消息之后 2 分钟没有新消息才调用。 */
@@ -485,7 +501,19 @@ export function runSelfTests() {
     aiEligibility({ ...base, stage: '不感兴趣' }).ok,
     aiEligibility({ ...base, stage: '' }).ok,
   ], [false, false, false, false, false, false, false, false, false, false]);
-  check('关卡和人工讲解的原因', [aiEligibility({ ...base, stage: '报名待确认' }).reason, aiEligibility({ ...base, stage: '人工讲解' }).reason], ['审核关卡「报名待确认」', '「人工讲解」由我来聊']);
+  check('每种原因的文字', [
+    aiEligibility({ ...base, aiEnabled: false }).reason,
+    aiEligibility({ ...base, consent: false }).reason,
+    aiEligibility({ ...base, inTable: false }).reason,
+    aiEligibility({ ...base, blacklisted: true }).reason,
+    aiEligibility({ ...base, takeover: true }).reason,
+    aiEligibility({ ...base, blocked: true }).reason,
+    aiEligibility({ ...base, stage: '报名待确认' }).reason,
+    aiEligibility({ ...base, stage: '人工讲解' }).reason,
+    aiEligibility({ ...base, stage: '不感兴趣' }).reason,
+    aiEligibility({ ...base, stage: '' }).reason,
+  ], ['AI 未开启', '没有同意新的数据说明', '不在数据表', '黑名单', '人工跟进中', '账号异常', '当前阶段「报名待确认」不由 AI 负责', '当前阶段「人工讲解」不由 AI 负责', '当前阶段「不感兴趣」不由 AI 负责', '当前阶段「空」不由 AI 负责']);
+  check('「最近」里的 AI 状态', [aiStatusText({ scheduled: true }), aiStatusText({ reason: AI_SKIP.TAKEOVER }), aiStatusText({ reason: AI_SKIP.GATE }), aiStatusText({ reason: AI_SKIP.REPEAT }), aiStatusText({ reason: AI_SKIP.SHADOW_OFF })], ['AI 2 分钟后判断', 'AI 不处理：人工跟进中', 'AI 不处理：等我审核', 'AI 不处理：重复链接', 'AI 不处理：影子模式没开']);
   check('合并等待 2 分钟', mergeDue(1000), 121000);
   check('意向选项没定', [intentsUnset({}), intentsUnset({ intentOptions: ['高', '中', '低'] }), intentsUnset({ intentOptions: ['高', '中', '低', '想要其他产品'] })], [true, true, false]);
 

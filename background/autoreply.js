@@ -34,6 +34,7 @@ import { withTimeout } from '../content/drivers/common.js';
 import { getRunState, runExclusive } from './queue.js';
 import * as coop from './coop.js';
 import * as aiReply from './ai-reply.js';
+import { AI_SKIP, aiStatusText, stageNotAi } from '../shared/ai-reply.js';
 import * as scheduler from './scheduler.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -451,10 +452,12 @@ async function handleIncoming(msg) {
     await patchState((s) => ({
       contacts: contactWith(s, phone, (c) => ({ ...c, firstReplyAt: c.firstReplyAt || at, lastIncomingAt: at })),
     }));
-    const note = (detail) => patchState((s) => ({ recent: withRecent(s.recent, { phone, name, result: '已识别', detail }) }));
+    let aiNote = ''; // 侧边栏「最近」里的 AI 状态（AI 开着时才有）：「AI 2 分钟后判断」或「AI 不处理：原因」
+    const note = (detail) => patchState((s) => ({ recent: withRecent(s.recent, { phone, name, result: '已识别', detail: aiNote ? `${detail}；${aiNote}` : detail }) }));
 
     // 回复了拒绝词（markReplied 已改成已拒绝 / 不感兴趣）或在黑名单里的号码：不再处理
     if (refusal || blacklisted) {
+      aiNote = aiReply.skipEarly(phone, blacklisted ? AI_SKIP.BLACKLIST : stageNotAi(COOP.refused), settings);
       await note(refusal ? '回复了拒绝词，不再跟进' : '黑名单，不再联系');
       return {};
     }
@@ -463,23 +466,27 @@ async function handleIncoming(msg) {
     const sig = await applySignals(record, phone, text, type, at);
     record = sig.record;
     if (sig.advanced) {
+      aiNote = aiReply.skipEarly(phone, AI_SKIP.GATE, settings);
       await note(`已推进到「${sig.advanced}」，等我审核`);
       return {};
     }
     // 只是把已经识别过的链接又发了一遍（对方常连发两次）：不再提示
     if (sig.repeat) {
+      aiNote = aiReply.skipEarly(phone, AI_SKIP.REPEAT, settings);
       await note('重复发来已识别的链接，不再提示');
       return {};
     }
     // 关卡阶段（等我审核）：只通知，不推进
     if (record && stageInfo(record.合作阶段)?.gate) {
+      aiNote = aiReply.skipEarly(phone, AI_SKIP.GATE, settings);
       await coop.notify(`gatewait:${phone}`, `${name || phone} 又发来消息（${record.合作阶段}，等你审核）`, String(text).slice(0, 80), { throttleMs: NOTIFY_MS, group: phone, mergeMs: MERGE_MS });
       await note(`${record.合作阶段}，已通知我`);
       return {};
     }
 
     // AI 判断（v0.16.0）：符合条件就排进 2 分钟合并等待；只有影子模式会真正调用，结果只写 AI 日志，不发送、不改表。下面的通知照常
-    if (record) await aiReply.onIncoming(phone, record, at);
+    const ai = await aiReply.onIncoming(phone, record, at);
+    if (ai.aiEnabled) aiNote = aiStatusText(ai);
 
     // 待填报名：报名完全由我确认。对方发来消息时通知我去后台核对（同一人 10 分钟一次，人工接管中也通知）
     if (record && mapOldStage(record.合作阶段) === COOP.signup) {

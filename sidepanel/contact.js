@@ -158,8 +158,24 @@ $('contactCoop').addEventListener('change', (e) => {
   }
   save('合作阶段', e.target.value).then(() => e.target.blur());
 });
+/** 这位达人现在能不能被 AI 处理（AI 开着时显示；条件和真实消息一样，由后台判断）。 */
+async function renderAiStatus() {
+  const box = $('contactAiStatus');
+  const phone = record?.手机号 || '';
+  let st = null;
+  if (phone) {
+    const res = await withTimeout(chrome.runtime.sendMessage({ type: 'ai:status', phone, record }), 10_000, '后台没有响应').catch(() => null);
+    st = res?.ok ? res.status : null;
+  }
+  box.hidden = !st?.aiEnabled;
+  if (box.hidden) return;
+  box.classList.toggle('no', !st.ok);
+  box.textContent = st.ok ? `AI：可以处理${st.shadow ? '（影子模式开着：对方停 2 分钟后判断，只写 AI 日志）' : '（影子模式没开，不会调用）'}` : `AI 不处理：${st.reason}`;
+}
+
 /** 这位达人最近一次 AI 判断（影子模式，v0.16.0）：只是给我对照，插件没有发送也没有改表。 */
 async function renderAi() {
+  await renderAiStatus();
   const box = $('contactAi');
   const phone = record?.手机号 || '';
   const a = phone ? (await get(KEYS.AI_STATE, {}))?.latest?.[phone] : null;

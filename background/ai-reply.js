@@ -13,7 +13,7 @@ import { mapOldStage, intentOptions, normalizeIntent } from '../datasource/index
 import { KEYS, get, update, withLock, getSettings } from '../shared/storage.js';
 import { patchAiState } from '../shared/ai.js';
 import { getRules } from '../shared/ai-rules.js';
-import { buildSystem, buildMaterial, validateOutput, aiTargets, placeholderValues, checkOptions, assetsFromLibrary, aiEligibility, mergeDue, MERGE_WAIT_MS } from '../shared/ai-reply.js';
+import { buildSystem, buildMaterial, validateOutput, aiTargets, placeholderValues, checkOptions, assetsFromLibrary, aiEligibility, mergeDue, MERGE_WAIT_MS, AI_SKIP, aiStatusText } from '../shared/ai-reply.js';
 import { brandOf, getLibrary } from '../shared/scripts.js';
 import { blacklistSet } from '../shared/blacklist.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -199,7 +199,30 @@ async function eligibility(phone, record, settings) {
   });
 }
 
-const notedAt = new Map(); // 「影子模式没开」的日志每人 2 分钟写一次（只是调试日志，不需要持久）
+const notedAt = new Map(); // 「影子模式没开」「AI 不处理」的日志每人 2 分钟写一次（只是调试日志，不需要持久）
+function noteOnce(phone, action, result = '') {
+  const key = `${action}|${phone}`;
+  if (Date.now() - (notedAt.get(key) || 0) <= MERGE_WAIT_MS) return;
+  notedAt.set(key, Date.now());
+  log.step(action, { phone, result });
+}
+
+/**
+ * autoreply.js 提前返回（等我审核、重复链接）时：影子模式开着就写「AI 不处理」，AI 开着就返回给「最近」用的文字（否则空）。
+ */
+export function skipEarly(phone, reason, settings) {
+  if (settings?.aiShadowMode) noteOnce(phone, 'AI 不处理', reason);
+  return settings?.aiEnabled ? aiStatusText({ reason }) : '';
+}
+
+/** 侧边栏「当前对话」：这位达人现在能不能被 AI 处理（和真实消息用同一套条件）。 */
+export async function statusFor(phone, given = null) {
+  const settings = await getSettings();
+  // 侧边栏已经读过记录（飞书数据源时不用每次轮询都再读整张表）
+  const record = given && given.手机号 === phone ? given : phone ? (await ds.listAll()).find((r) => r.手机号 === phone) || null : null;
+  const e = await eligibility(phone, record, settings);
+  return { aiEnabled: Boolean(settings.aiEnabled), shadow: Boolean(settings.aiShadowMode), ok: e.ok, reason: e.reason };
+}
 
 async function scheduleAlarm() {
   const pending = await get(KEYS.AI_PENDING, {});
@@ -208,26 +231,31 @@ async function scheduleAlarm() {
   chrome.alarms.create(ALARM_AI, { when: Math.max(Date.now() + 1000, Math.min(...dues)) });
 }
 
-/** 收到达人消息（autoreply.js 在识别规则之后调用）：符合条件就排进 2 分钟合并等待。返回 { scheduled, reason }。 */
+/**
+ * 收到达人消息（autoreply.js 在识别规则之后调用）：符合条件就排进 2 分钟合并等待。
+ * 返回 { scheduled, reason, aiEnabled }（reason 是 AI_SKIP 里的中文，侧边栏「最近」显示）。
+ * 影子模式开着却没排进等待时写一行「AI 不处理」（每人 2 分钟最多一次，只记后四位和原因）。
+ */
 export async function onIncoming(phone, record, at = Date.now()) {
   try {
     const settings = await getSettings();
+    const aiEnabled = Boolean(settings.aiEnabled);
     const e = await eligibility(phone, record, settings);
-    if (!e.ok) return { scheduled: false, reason: e.reason };
+    if (!e.ok) {
+      if (settings.aiShadowMode) noteOnce(phone, 'AI 不处理', e.reason);
+      return { scheduled: false, reason: e.reason, aiEnabled };
+    }
     if (!settings.aiShadowMode) {
-      if (Date.now() - (notedAt.get(phone) || 0) > MERGE_WAIT_MS) {
-        notedAt.set(phone, Date.now());
-        log.step('符合 AI 处理条件，但影子模式没开', { phone });
-      }
-      return { scheduled: false, reason: '影子模式没开' };
+      noteOnce(phone, '符合 AI 处理条件，但影子模式没开');
+      return { scheduled: false, reason: AI_SKIP.SHADOW_OFF, aiEnabled };
     }
     const due = mergeDue(Math.max(at, Date.now()));
     await update(KEYS.AI_PENDING, {}, (p) => ({ value: { ...(p || {}), [phone]: { due, at } }, result: null }));
     await scheduleAlarm();
-    return { scheduled: true, due };
+    return { scheduled: true, due, aiEnabled };
   } catch (err) {
     log.step('安排 AI 判断失败', { phone, result: err.message, level: 'error' });
-    return { scheduled: false, reason: err.message };
+    return { scheduled: false, reason: `出错：${err.message}`, aiEnabled: true };
   }
 }
 
