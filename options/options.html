@@ -94,6 +94,38 @@
     table.export-counts { border-collapse: collapse; margin: 8px 0; font-size: 13px; min-width: 320px; }
     table.export-counts td { padding: 4px 10px; border-bottom: 1px solid #eef0f3; }
     table.export-counts td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+    .ai-custom[hidden], .ai-mm[hidden] { display: none; }
+    #aiFields select, #aiRulesSection select { font: inherit; padding: 4px 6px; border: 1px solid #d9dde3; border-radius: 6px; }
+    textarea.ai-rules-text { min-height: 160px; font-size: 13px; }
+    textarea.ai-rules-text.tall { min-height: 300px; }
+    textarea.small-text { min-height: 70px; font-size: 13px; }
+    textarea.tallish { min-height: 140px; }
+    .ai-reply-wrap { display: grid; grid-template-columns: 1fr 150px; gap: 8px; }
+    .ai-coverage { font-size: 12px; line-height: 1.9; }
+    .ai-coverage .ok { color: #0f766a; }
+    .ai-coverage .miss { background: #fef3c7; color: #92400e; padding: 0 4px; border-radius: 4px; }
+    .ai-coverage .unknown { color: #6b7280; }
+    .ai-fixed { color: #9ca3af; font-size: 12px; margin: 8px 0; }
+    .ai-fixed ol { margin: 4px 0; padding-left: 20px; }
+    .ai-checks { margin: 8px 0; }
+    .ai-checks summary { cursor: pointer; color: #128c7e; }
+    input.inline-num { width: 70px; font: inherit; padding: 2px 4px; border: 1px solid #d9dde3; border-radius: 6px; }
+    label.inline { display: inline-flex; gap: 4px; align-items: center; margin: 0; }
+    .banner-warn { background: #fef3c7; color: #92400e; border-radius: 6px; padding: 6px 10px; }
+    .ai-box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px 10px; margin: 8px 0; font-size: 13px; }
+    .ai-box pre { white-space: pre-wrap; word-break: break-word; background: #f6f8fa; padding: 6px 8px; border-radius: 6px; margin: 4px 0; max-height: 320px; overflow: auto; }
+    .ai-box .bad { color: #c0392b; }
+    .ai-box .good { color: #0f766a; }
+    .ai-box .final { background: #ecfdf5; border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; }
+    .ai-thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; margin-right: 6px; border: 1px solid #e5e7eb; }
+    table.ai-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    table.ai-table th { text-align: left; color: #6b7280; font-weight: 600; padding: 4px; border-bottom: 1px solid #e5e7eb; }
+    table.ai-table td { padding: 4px; border-bottom: 1px solid #f1f2f4; vertical-align: top; }
+    .ai-log { max-height: 520px; overflow: auto; }
+    .ai-log .entry { border-bottom: 1px solid #f1f2f4; padding: 6px 0; font-size: 13px; }
+    .ai-log .meta { color: #6b7280; font-size: 12px; }
+    .ai-log .tag { display: inline-block; padding: 0 6px; border-radius: 4px; background: #eef2f7; margin-right: 4px; font-size: 12px; }
+    .ai-log .tag.bad { background: #fdecea; color: #c0392b; }
   </style>
 </head>
 <body>
@@ -185,7 +217,7 @@
 
   <fieldset>
     <legend>品牌</legend>
-    <p class="hint">每个品牌的官方账号、默认标签、视频要求等。话术里的 <code>{品牌名}</code> <code>{品牌账号}</code> <code>{品牌标签}</code> <code>{视频要求}</code> <code>{品牌链接}</code> <code>{合作标注}</code> 按达人的「合作品牌」列替换（名称不区分大小写）。话术用了品牌变量、达人却没填合作品牌或品牌没配置时，这条不会发送。</p>
+    <p class="hint">每个品牌的官方账号、默认标签、视频要求等。话术里的 <code>{品牌名}</code> <code>{品牌账号}</code> <code>{品牌标签}</code> <code>{视频要求}</code> <code>{品牌链接}</code> <code>{合作标注}</code> <code>{报名链接}</code> 按达人的「合作品牌」列替换（名称不区分大小写）。话术用了品牌变量、达人却没填合作品牌或品牌没配置时，这条不会发送。</p>
     <div id="brandList"></div>
     <button id="btnAddBrand" type="button" class="secondary">＋ 添加品牌</button>
   </fieldset>
@@ -267,24 +299,39 @@
 
   <fieldset id="aiSection">
     <legend>AI 助手</legend>
-    <p class="hint">目前只保存接口配置、测试连接（为以后接入 AI 回复做准备），不会调用 AI 处理达人消息。支持 OpenAI 兼容接口（OpenAI、DeepSeek、通义千问、Kimi、本机模型等），接口地址和模型名称必须填写。</p>
+    <p class="hint">v0.16.0：AI 根据下面「AI 规则」判断达人的意向和下一步、写回复文字，<b>只在测试对话框和影子模式里运行，不会给达人发送任何消息，也不改数据表</b>。AI 永远不直接发消息、不直接改表格、不拉黑。</p>
     <label><input id="aiEnabled" type="checkbox"> 开启 AI 助手</label>
+    <p id="aiConsentNeeded" class="error" hidden>这一版会把达人的消息发给 AI 服务商，需要重新同意：取消勾选再勾选「开启 AI 助手」，看完说明后同意。</p>
     <div id="aiFields">
       <div class="grid wide">
-        <span>接口地址</span>
-        <span><input id="aiEndpoint" type="text" spellcheck="false" placeholder="例如：https://api.example.com/v1/chat/completions"></span>
+        <span>服务商</span>
+        <span><select id="aiPreset"><option value="minimax">MiniMax 国际版</option><option value="custom">自定义 OpenAI 兼容接口</option></select></span>
+        <span class="ai-custom">接口地址</span>
+        <span class="ai-custom"><input id="aiEndpoint" type="text" spellcheck="false" placeholder="例如：https://api.example.com/v1/chat/completions"></span>
         <span>模型名称</span>
-        <span><input id="aiModel" type="text" spellcheck="false"></span>
+        <span><input id="aiModel" type="text" spellcheck="false" list="aiModelList"><datalist id="aiModelList"></datalist></span>
+        <span class="ai-mm">思考深度</span>
+        <span class="ai-mm"><select id="aiReasoningEffort">
+          <option value="low">low（最快，推荐）</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+          <option value="xhigh">xhigh</option>
+          <option value="max">max（最慢，MiniMax 的默认值）</option>
+          <option value="off">关闭思考（只有 MiniMax-M3 支持）</option>
+          <option value="">不传（用服务商默认）</option>
+        </select></span>
         <span>API Key</span>
         <span class="secret"><input id="aiApiKey" type="password" autocomplete="off" spellcheck="false"><button id="btnShowAiKey" type="button" class="small secondary">显示</button><button id="btnClearAiKey" type="button" class="small remove">清除</button></span>
       </div>
+      <p id="aiPresetHint" class="hint"></p>
       <p class="hint">API Key 只保存在本机浏览器里（chrome.storage.local），不会写进日志、不会导出。保存时浏览器会请你允许插件访问接口地址（只申请这一个网站）。</p>
       <div class="grid">
         <span>每天最多调用</span>
         <span><input id="aiDailyLimit" type="number" min="1" max="5000" step="1"> 次</span>
         <span>请求超时</span>
-        <span><input id="aiTimeoutSec" type="number" min="5" max="120" step="1"> 秒</span>
+        <span><input id="aiTimeoutSec" type="number" min="5" max="120" step="1"> 秒（失败或超时重试 1 次，仍失败按「转人工」处理）</span>
       </div>
+      <label><input id="aiShadowMode" type="checkbox"> 影子模式：真实收到的达人消息也交给 AI 判断（对方停 2 分钟后），结果只写进下面的「AI 日志」，<b>不发送、不改阶段和意向</b></label>
       <div class="ai-row">
         <button id="btnAiSave" type="button">保存 AI 设置</button>
         <button id="btnAiTest" type="button" class="secondary">测试连接</button>
@@ -297,13 +344,88 @@
 
   <dialog id="aiConsentDialog" class="consent">
     <h3>开启 AI 助手</h3>
-    <p>这一版开启后只保存接口配置，「测试连接」会向你填写的接口地址发一条测试请求（不含任何达人数据）。以后接入 AI 回复时会另外说明要发送哪些内容。</p>
-    <p class="hint">请确认你选择的服务商的数据政策符合你和达人的要求。</p>
+    <p>开启后，<b>达人的消息会发给你选择的 AI 服务商</b>（默认 MiniMax）：测试对话框里你粘贴或载入的对话；打开影子模式后，真实收到的消息和最近 20 条聊天。</p>
+    <p>同时发送：你写的 AI 规则、合作阶段、意向、客户名、有没有 TK 账号 / 亚马逊链接、合作品牌、下单时间、品牌信息、素材的名称和说明。<b>不发送</b>手机号（聊天里 8 位以上的数字会换成「[号码]」）、收件地址、API Key、报名链接等占位符的值。</p>
+    <p class="hint">这一版只测试和影子运行，不会给达人发消息。请确认服务商的数据政策符合你和达人的要求。</p>
     <div class="actions">
       <button id="btnAiConsentCancel" type="button" class="secondary">取消</button>
-      <button id="btnAiConsentOk" type="button">我知道了，开启</button>
+      <button id="btnAiConsentOk" type="button">我同意，开启</button>
     </div>
   </dialog>
+
+  <fieldset id="aiRulesSection">
+    <legend>AI 规则</legend>
+    <p class="hint">两份规则随时可以改，每次保存记版本号和时间（保留最近 10 个版本，可以回退）。回复规则用 <code>## 通用</code> 和 <code>## 合作阶段名</code> 分节，调用时只把「通用」和达人当前阶段那一节发给 AI。回复内容由你在规则里约束。</p>
+    <h3>判断规则</h3>
+    <textarea id="aiJudgeRules" spellcheck="false" class="ai-rules-text"></textarea>
+    <h3>回复规则</h3>
+    <div class="ai-reply-wrap">
+      <textarea id="aiReplyRules" spellcheck="false" class="ai-rules-text tall"></textarea>
+      <div id="aiCoverage" class="ai-coverage"></div>
+    </div>
+    <div class="ai-fixed">
+      <div>插件自动追加的固定规则（改不掉）：</div>
+      <ol id="aiFixedRules"></ol>
+    </div>
+    <details class="ai-checks">
+      <summary>回复内容校验（默认只开「拦截网址」）</summary>
+      <p class="hint">下面任何一项不通过，这次结果就改成「转人工」。结构校验（JSON、字段、意向选项、允许的阶段、素材编号、未知占位符、缺少配置）一直开着。</p>
+      <label><input id="aiBlockUrls" type="checkbox"> 拦截 AI 自己写的网址（只允许 <code>{报名链接}</code> <code>{品牌链接}</code> 替换出来的链接）</label>
+      <label><input id="aiCheckBanned" type="checkbox"> 禁用词（一行一个，忽略大小写）</label>
+      <textarea id="aiBannedWords" spellcheck="false" class="small-text" placeholder="一行一个"></textarea>
+      <label><input id="aiCheckMoney" type="checkbox"> 不能有金额（$、USD、元、美元 加数字）</label>
+      <label><input id="aiCheckLength" type="checkbox"> 回复长度上限 <input id="aiMaxReplyChars" type="number" min="20" max="5000" step="10" class="inline-num"> 字符</label>
+    </details>
+    <div class="ai-row">
+      <button id="btnRulesSave" type="button">保存规则</button>
+      <span id="aiRulesVersion" class="hint"></span>
+      <select id="aiRulesHistory"></select>
+      <button id="btnRulesRestore" type="button" class="secondary small">回退到这个版本</button>
+    </div>
+    <div id="aiRulesResult" class="result" hidden></div>
+
+    <h3>测试对话框</h3>
+    <p id="aiIntentWarn" class="banner-warn" hidden>意向可选项还是默认的「高 / 中 / 低」：先到上面「收到达人消息」里定好意向选项（例如加上「想要其他产品」），AI 只能从里面选。</p>
+    <div class="grid">
+      <span>合作阶段</span><span><select id="aiTestStage"></select></span>
+      <span>当前意向</span><span><select id="aiTestIntent"></select></span>
+      <span>合作品牌</span><span><select id="aiTestBrand"></select></span>
+    </div>
+    <p class="hint">粘贴对话：每行以「我:」或「达人:」开头，最后一条是达人发的；或者载入 WhatsApp 里正在打开的对话（wa-js，只读）。测试计入每日上限和 token，不写数据表、不发消息。</p>
+    <textarea id="aiTestConv" spellcheck="false" class="small-text tallish" placeholder="我: Hi! Would you like to try our wigs for free?&#10;达人: sure, what do I need to do?"></textarea>
+    <div class="ai-row">
+      <button id="btnAiRun" type="button">运行</button>
+      <button id="btnAiLoadChat" type="button" class="secondary">载入当前 WhatsApp 对话</button>
+      <span id="aiRunStatus" class="hint"></span>
+    </div>
+    <div id="aiRunResult" hidden></div>
+
+    <h3>测试用例</h3>
+    <div class="ai-row">
+      <input id="aiCaseName" type="text" placeholder="用例名称">
+      <span>期望</span>
+      <select id="aiCaseAction"><option value="">action 不限</option><option value="reply">reply</option><option value="handoff">handoff</option><option value="wait">wait</option></select>
+      <select id="aiCaseIntent"></select>
+      <button id="btnCaseSave" type="button" class="secondary small">把上面的对话存成用例</button>
+    </div>
+    <div class="ai-row">
+      <button id="btnCaseRunAll" type="button" class="secondary small">全部重跑</button>
+      <span id="aiCaseStatus" class="hint"></span>
+    </div>
+    <table class="ai-table"><thead><tr><th>用例</th><th>阶段</th><th>期望</th><th>上次结果</th><th></th></tr></thead><tbody id="aiCaseList"></tbody></table>
+
+    <h3>AI 日志</h3>
+    <p class="hint">测试和影子模式的每次判断（最近 1000 条）。<b>为了复盘回复质量，这里保存达人消息摘要和回复文字，只存在本机</b>；调试日志仍然不记消息内容。</p>
+    <div class="ai-row">
+      <select id="aiLogAction"><option value="">全部 action</option><option value="reply">reply</option><option value="handoff">handoff</option><option value="wait">wait</option></select>
+      <select id="aiLogStage"><option value="">全部阶段</option></select>
+      <label class="inline"><input id="aiLogBad" type="checkbox"> 只看校验失败</label>
+      <button id="btnAiLogExport" type="button" class="secondary small">导出 CSV</button>
+      <button id="btnAiLogClear" type="button" class="remove">清空</button>
+      <span id="aiLogCount" class="hint"></span>
+    </div>
+    <div id="aiLogList" class="ai-log"></div>
+  </fieldset>
 
   <fieldset>
     <legend>发送日志与报表</legend>
@@ -341,5 +463,6 @@
   <button id="btnSave" type="button">保存</button><span id="savedMsg" hidden>已保存</span>
   <script type="module" src="options.js"></script>
   <script type="module" src="desktop-export.js"></script>
+  <script type="module" src="ai-rules.js"></script>
 </body>
 </html>

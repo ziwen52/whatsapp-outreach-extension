@@ -266,6 +266,7 @@ function addBrandRow(brand) {
     brandField('合作标注（提醒达人标明是品牌合作）', 'b-disclosure', b.disclosure, { placeholder: '#ad #gifted' }),
     imgs,
     brandField('亚马逊店铺或产品链接（可选）', 'b-link', b.link, { placeholder: 'https://www.amazon.com/…' }),
+    brandField('报名链接（可选，AI 回复里的 {报名链接}）', 'b-signup', b.signupLink, { placeholder: 'https://…' }),
   );
   $('brandList').append(box);
   renderBrandImages(box);
@@ -301,6 +302,7 @@ async function readBrands() {
         tags: box.querySelector('.b-tags').value,
         videoReq: box.querySelector('.b-video').value,
         link: box.querySelector('.b-link').value,
+        signupLink: box.querySelector('.b-signup').value,
         disclosure: box.querySelector('.b-disclosure').value,
         images: ids,
       }),

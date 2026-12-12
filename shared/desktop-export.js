@@ -22,7 +22,7 @@ import { listEvents } from './events.js';
 import { splitKeywords } from './followup.js';
 
 export const EXPORT_FORMAT = 'creator-desk-export';
-export const EXPORT_FORMAT_VERSION = 3; // v0.15.0：合作阶段换成固定流程，加回意向列，新增来源、亚马逊主页、合作政策、审核备注、下单时间、收货时间列和 stageAt / receipt，新事件（审核、建档、标记骗子）
+export const EXPORT_FORMAT_VERSION = 4; // v0.16.0：品牌新增 signupLink（报名链接），设置里新增 AI 相关项（aiPreset、aiReasoningEffort、aiShadowMode、内容校验开关）。v3 = v0.15.0：合作阶段换成固定流程，加回意向列，新增来源、亚马逊主页、合作政策、审核备注、下单时间、收货时间列和 stageAt / receipt，新事件（审核、建档、标记骗子）
 
 /** 不导出的数据表列（只有「城市, 国家」，但按要求整列不导出）。 */
 export const EXCLUDED_COLUMNS = Object.freeze(['收件地址']);
@@ -304,7 +304,8 @@ export const FORMAT_MD = `# WhatsApp 建联助手 → Creator Desk 导出格式
 | tags | 默认标签，{品牌标签} |
 | videoReq | 视频要求，{视频要求} |
 | images | 示意图编号数组，文件见 \`imageFiles\` |
-| link | 店铺链接 |
+| link | 店铺链接，{品牌链接} |
+| signupLink | 报名链接，{报名链接}（v0.16.0，格式版本 4 起） |
 | disclosure | 合作标注文字（例如 #ad #gifted），{合作标注} |
 
 ## blacklist.json（黑名单和拒绝词）
@@ -411,7 +412,7 @@ export function runSelfTests() {
   check('清单：版本、时间、记录数、缺失图片', m.pluginVersion === '0.13.1' && m.exportedAtMs === 1000 && m.files['creators.json'].records === 1 && m.files['events.json'].records === 2 && m.files['images/'].files === 1 && m.missingImages.join() === 'gone', m);
   check('事件按时间排序', parse('events.json').events.map((e) => e.at).join() === '1,2' && parse('brands.json').imageFiles.bimg === 'brand-images/bimg.jpg');
   check('计数', out.counts.creators === 1 && out.counts.templates === 2 && out.counts.blacklist === 1 && out.counts.brands === 1 && out.counts.missingImages === 1, out.counts);
-  check('数据表：新列和合作流程状态', ['意向', '来源', '亚马逊主页', '合作政策', '审核备注', '下单时间', '收货时间'].every((col) => c.columns.includes(col) && c.records[0][col] === '') && c.stageAt['15550001111'].stage === '已下单' && c.receipt['15550001111'].days.join() === '3,6,10' && !('junk' in c.receipt['15550001111']) && m.formatVersion === 3, c);
+  check('数据表：新列和合作流程状态', ['意向', '来源', '亚马逊主页', '合作政策', '审核备注', '下单时间', '收货时间'].every((col) => c.columns.includes(col) && c.records[0][col] === '') && c.stageAt['15550001111'].stage === '已下单' && c.receipt['15550001111'].days.join() === '3,6,10' && !('junk' in c.receipt['15550001111']) && m.formatVersion === 4, c);
   const total = 9;
   console.log(`desktop-export.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));

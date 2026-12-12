@@ -33,6 +33,7 @@ import { notePluginSend, addAction, noteStageEntered } from '../shared/coop-stat
 import { withTimeout } from '../content/drivers/common.js';
 import { getRunState, runExclusive } from './queue.js';
 import * as coop from './coop.js';
+import * as aiReply from './ai-reply.js';
 import * as scheduler from './scheduler.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -476,6 +477,9 @@ async function handleIncoming(msg) {
       await note(`${record.合作阶段}，已通知我`);
       return {};
     }
+
+    // AI 判断（v0.16.0）：符合条件就排进 2 分钟合并等待；只有影子模式会真正调用，结果只写 AI 日志，不发送、不改表。下面的通知照常
+    if (record) await aiReply.onIncoming(phone, record, at);
 
     // 待填报名：报名完全由我确认。对方发来消息时通知我去后台核对（同一人 10 分钟一次，人工接管中也通知）
     if (record && mapOldStage(record.合作阶段) === COOP.signup) {

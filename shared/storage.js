@@ -21,6 +21,10 @@ export const KEYS = Object.freeze({
   AI_KEY: 'ai_api_key', // AI 服务商的 API Key（只存在本机，和设置分开存，绝不写日志）
   AI_STATE: 'ai_state', // AI 调用次数和 token 用量（shared/ai.js）
   LID_MAP: 'lid_map', // @lid 对话 ID → { phone, at }：wa-js 查号码时拿到的 lid，或我手动关联的（background/autoreply.js）
+  AI_RULES: 'ai_rules', // AI 判断规则和回复规则（当前版本 + 最近 10 个版本，shared/ai-rules.js）
+  AI_LOG: 'ai_log', // AI 日志：测试和影子模式的每次判断（最近 1000 条，含消息摘要和回复文字，只存在本机，background/ai-reply.js）
+  AI_TESTS: 'ai_tests', // 设置页 AI 测试用例（名称、阶段、对话、期望）
+  AI_PENDING: 'ai_pending', // 等对方停 2 分钟再调用 AI：号码 → { due, chatId }（background/ai-reply.js）
   STAGE_BACKUP: 'coop_stage_backup_v015', // v0.15.0 迁移前的旧合作阶段（datasource/index.js 的 migrateOldStages，设置页可导出）
   // 发送日志在 events:YYYY-MM-DD、events_days、contacted_phones 键，由 shared/events.js 独占维护
 });
@@ -59,8 +63,19 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // AI 助手（v0.12.0，shared/ai.js、background/ai.js）。API Key 不在设置里，存在 ai_api_key 键
   aiEnabled: false, // 总开关；第一次开启要同意「达人消息会发给 AI 服务商」
   aiConsentAt: 0, // 同意的时间
-  aiEndpoint: '', // OpenAI 兼容接口地址（必填，例如 https://api.example.com/v1）
-  aiModel: '', // 模型名称（必填）
+  aiDataConsentAt: 0, // v0.16.0：同意「达人的消息会发给 AI 服务商」的时间（之前的同意只针对测试连接，不算）
+  aiPreset: '', // 服务商预设（v0.16.0）：minimax（MiniMax 国际版）/ custom（自定义 OpenAI 兼容接口）；空 = 按接口地址判断
+  aiEndpoint: '', // 自定义接口地址（完整的 Chat Completions 地址，例如 https://api.example.com/v1/chat/completions）；MiniMax 预设不用
+  aiModel: '', // 模型名称；MiniMax 预设留空时用 MINIMAX_DEFAULT_MODEL
+  aiReasoningEffort: 'low', // 思考深度（只对 MiniMax 模型传）：low / medium / high / xhigh / max / off（只有 MiniMax-M3 能关）/ ''（不传）
+  aiShadowMode: false, // 影子模式（v0.16.0）：真实消息也调用 AI，结果只写 AI 日志，不发送、不改数据表
+  // AI 回复的内容校验（v0.16.0）：内容由我在「回复规则」里约束，下面这些默认关闭
+  aiCheckBanned: false, // 禁用词
+  aiBannedWords: '', // 禁用词，一行一个（忽略大小写）
+  aiCheckMoney: false, // 金额（$、USD、元、美元 加数字）
+  aiCheckLength: false, // 回复长度上限
+  aiMaxReplyChars: 600,
+  aiBlockUrls: true, // 拦截 AI 自己写的网址（只允许 {报名链接}、{品牌链接} 替换出来的），默认开
   aiDailyLimit: 200, // 每天最多调用次数
   aiTimeoutSec: 30, // 每次请求的超时（秒）
   // 达人合作流程（v0.15.0）

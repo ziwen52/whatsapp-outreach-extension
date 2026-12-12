@@ -7,6 +7,7 @@ import { injectWajs } from './injector.js';
 import * as autoreply from './autoreply.js';
 import * as coop from './coop.js';
 import * as ai from './ai.js';
+import * as aiReply from './ai-reply.js';
 import { migrateV014, migrateV015 } from './migrate.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
 import { KEYS, update, getSettings, saveSettings, DEFAULT_SETTINGS } from '../shared/storage.js';
@@ -84,6 +85,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   else if (alarm.name === ALARM_FOLLOWUP) queue.followUpCheck().catch((err) => log.error(err));
   else if (alarm.name === ALARM_PRUNE) pruneBySettings().catch((err) => log.error(err));
   else if (alarm.name === coop.ALARM_RECEIPT) coop.receiptCheck().catch((err) => log.error(err));
+  else if (alarm.name === aiReply.ALARM_AI) aiReply.runDue().catch((err) => log.error(err));
 });
 
 const handlers = {
@@ -126,6 +128,27 @@ const handlers = {
   'coop:resume': (msg) => coop.resumeTakeover(msg.phone),
   // AI（所有 AI 请求只在后台发出）：设置页测试连接
   'ai:test': () => ai.testConnection(),
+  // 设置页「AI 规则」：测试对话框、测试用例、AI 日志（v0.16.0）。测试里的配置问题返回 error，不当成插件出错
+  'ai:runTest': async (msg) => {
+    try {
+      return { result: await aiReply.runTest(msg) };
+    } catch (err) {
+      return { error: err.message };
+    }
+  },
+  'ai:loadCurrentChat': async () => {
+    try {
+      return { chat: await aiReply.loadCurrentChat() };
+    } catch (err) {
+      return { error: err.message };
+    }
+  },
+  'ai:getLog': async () => ({ items: await aiReply.getAiLog() }),
+  'ai:clearLog': () => aiReply.clearAiLog(),
+  'ai:latest': async (msg) => ({ latest: await aiReply.latestFor(asPhone(msg.phone)) }),
+  'ai:getTests': async () => ({ items: await aiReply.getTests() }),
+  'ai:saveTest': async (msg) => ({ item: await aiReply.saveTest(msg.test) }),
+  'ai:deleteTest': (msg) => aiReply.deleteTest(String(msg.id || '')),
   // WhatsApp 页面的日志（内容脚本不能直接写存储，交给后台写入）
   'log:add': (msg) => {
     appendEntries((msg.entries || []).slice(0, 50).map((e) => ({ ...e, scope: `页面:${e.scope || ''}` })));

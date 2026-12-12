@@ -37,7 +37,7 @@ export const MAX_SCRIPT_IMAGES = 5;
 export const MAX_BRAND_IMAGES = 3;
 /** 话术「适用阶段」可选的合作阶段。 */
 export const coopStageList = () => COOP.all;
-export const BRAND_VARS = Object.freeze(['品牌名', '品牌账号', '品牌标签', '视频要求', '品牌链接', '合作标注']);
+export const BRAND_VARS = Object.freeze(['品牌名', '品牌账号', '品牌标签', '视频要求', '品牌链接', '合作标注', '报名链接']);
 /** 合作标注的默认值：达人发合作视频时需要标明是合作（例如 TikTok 的「品牌合作内容」开关 + #ad）。 */
 export const DEFAULT_DISCLOSURE = '#ad #gifted';
 
@@ -163,6 +163,7 @@ export function normalizeBrand(b) {
     videoReq: String(b?.videoReq ?? '').trim(),
     images: (Array.isArray(b?.images) ? b.images : []).filter(Boolean).slice(0, MAX_BRAND_IMAGES),
     link: String(b?.link ?? '').trim(),
+    signupLink: String(b?.signupLink ?? '').trim(), // 报名链接（v0.16.0，占位符 {报名链接}）
     disclosure: b?.disclosure === undefined ? DEFAULT_DISCLOSURE : String(b.disclosure).trim(),
   };
 }
@@ -192,8 +193,8 @@ export function renderScript(script, record, settings = {}) {
     const name = String(record?.合作品牌 ?? '').trim();
     return { error: name ? `找不到品牌「${name}」的配置（话术 ${script.id} 用了品牌变量），请在设置页「品牌」里添加` : `这位达人没有填「合作品牌」，话术 ${script.id} 用了品牌变量，不能发送` };
   }
-  const values = { 品牌名: brand?.name, 品牌账号: brand?.account, 品牌标签: brand?.tags, 视频要求: brand?.videoReq, 品牌链接: brand?.link, 合作标注: brand?.disclosure };
-  const withBrand = raw.replace(/\{(品牌名|品牌账号|品牌标签|视频要求|品牌链接|合作标注)\}/g, (_, k) => values[k] || '');
+  const values = { 品牌名: brand?.name, 品牌账号: brand?.account, 品牌标签: brand?.tags, 视频要求: brand?.videoReq, 品牌链接: brand?.link, 合作标注: brand?.disclosure, 报名链接: brand?.signupLink };
+  const withBrand = raw.replace(/\{(品牌名|品牌账号|品牌标签|视频要求|品牌链接|合作标注|报名链接)\}/g, (_, k) => values[k] || '');
   return { text: renderTemplate(withBrand, record, { defaultName: settings.defaultName || '' }).trim() };
 }
 

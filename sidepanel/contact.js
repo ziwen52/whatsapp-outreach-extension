@@ -2,7 +2,7 @@
 // 按号码匹配数据表；DOM 驱动认不出号码时（对话标题是联系人名字），按「客户名」唯一匹配。
 import * as ds from '../datasource/index.js';
 import { STATUS, normalizeStage, STAGE_LIST, STOP_STAGES, COOP, BY, intentOptions, INTENT_UNKNOWN } from '../datasource/index.js';
-import { getSettings } from '../shared/storage.js';
+import { KEYS, get, getSettings } from '../shared/storage.js';
 import { getCoopState, takeoverText } from '../shared/coop-state.js';
 import { normalizePhone, asPhone } from '../shared/phone.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -101,6 +101,7 @@ async function refresh() {
     record = match.record;
     await render(match);
     await renderTakeover();
+    await renderAi();
   } catch (err) {
     $('contactHint').textContent = `读取当前对话失败：${err.message}`;
   }
@@ -157,6 +158,26 @@ $('contactCoop').addEventListener('change', (e) => {
   }
   save('合作阶段', e.target.value).then(() => e.target.blur());
 });
+/** 这位达人最近一次 AI 判断（影子模式，v0.16.0）：只是给我对照，插件没有发送也没有改表。 */
+async function renderAi() {
+  const box = $('contactAi');
+  const phone = record?.手机号 || '';
+  const a = phone ? (await get(KEYS.AI_STATE, {}))?.latest?.[phone] : null;
+  box.hidden = !a;
+  if (!a) return;
+  const d = new Date(a.at);
+  const when = `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const head = document.createElement('div');
+  head.className = 'ai-head';
+  head.textContent = `AI 判断（影子模式，${when}，没有发送）：${a.action}${a.ok ? '' : '（校验没通过）'}`;
+  const detail = document.createElement('div');
+  detail.textContent = `意向 ${a.intent || '空'} · 阶段 ${a.stageOut || '不变'}${a.reason ? ` · ${a.reason}` : ''}`;
+  const parts = [head, detail];
+  if (!a.ok && a.errors?.length) parts.push(Object.assign(document.createElement('div'), { className: 'ai-bad', textContent: a.errors.join('；') }));
+  if (a.reply) parts.push(Object.assign(document.createElement('div'), { className: 'ai-reply', textContent: `${a.ok ? '会回复' : 'AI 写的'}：${a.reply}` }));
+  box.replaceChildren(...parts);
+}
+
 /** 人工跟进中：显示到什么时候，可以一键结束。 */
 async function renderTakeover() {
   const box = $('contactTakeover');

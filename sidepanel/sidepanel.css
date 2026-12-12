@@ -133,6 +133,10 @@ dialog .confirm { display: flex; gap: 6px; align-items: flex-start; margin: 8px 
 .danger.small-btn { color: #b42318; border-color: #f3b4ad; }
 .small-btn { padding: 4px 10px; font-size: 13px; }
 .contact .takeover { color: #a36200; font-size: 13px; }
+.contact-ai { margin-top: 6px; padding: 6px 8px; background: #f5f3ff; border-radius: 6px; font-size: 12px; line-height: 1.6; }
+.contact-ai .ai-head { color: #6d28d9; font-weight: 600; }
+.contact-ai .ai-bad { color: #c0392b; }
+.contact-ai .ai-reply { white-space: pre-wrap; color: #374151; }
 .main-switch { border: 2px solid var(--primary); }
 
 /* AI 建议 */

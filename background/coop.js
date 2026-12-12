@@ -10,6 +10,7 @@ import * as ds from '../datasource/index.js';
 import { COOP, BY, mapOldStage } from '../datasource/index.js';
 import { getSettings } from '../shared/storage.js';
 import { asPhone } from '../shared/phone.js';
+import * as aiReply from './ai-reply.js';
 import { getCoopState, patchCoopState, addAction, consumePluginEcho, takeoverText, setReceipt } from '../shared/coop-state.js';
 import { receiptTick } from '../shared/flow.js';
 import { logEvent, EVENT } from '../shared/events.js';
@@ -267,6 +268,7 @@ export async function onOutgoing(msg) {
   const phone = asPhone(msg.phone);
   if (!phone) return { takeover: false };
   if (await consumePluginEcho(phone, msg.text, msg.msgType)) return { takeover: false };
+  await aiReply.cancelPending(phone); // 我手动回复了：取消等着的 AI 判断
   const settings = await getSettings();
   const record = await recordByPhone(phone);
   if (settings.autoReplyOnlyKnown && !record) return { takeover: false };
