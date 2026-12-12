@@ -1,11 +1,10 @@
-// 侧边栏「AI 草稿」（v0.17.0，草稿确认模式）：AI 写好的回复放在这里，我确认后才发送；AI 建议的意向、阶段、收货时间、回访也由我勾选后才写表。
-// 同一份草稿在「AI 草稿」列表和「当前对话」卡片里都显示，编辑内容（文字、去掉的图片、勾选）共用一份（edits），切换不会丢。
+// 侧边栏「待办」→「AI 草稿」「需要你处理」（v0.17.0，草稿确认模式）：AI 写好的回复放在这里，我确认后才发送；AI 建议的意向、阶段、收货时间、回访也由我勾选后才写表。
+// 同一份草稿在「待办」和「对话」页里都显示，编辑内容（文字、去掉的图片、勾选）共用一份（edits），切换不会丢。
 // 对方最新的消息实时从页面读（review.js 的 recentBox），不另存。所有操作交给后台（background/ai-reply.js）。
 import * as ds from '../datasource/index.js';
-import { KEYS, onKeyChanged, getSettings } from '../shared/storage.js';
+import { KEYS, onKeyChanged } from '../shared/storage.js';
 import { getImage } from '../shared/images.js';
 import { isOld, DRAFT_KIND, DRAFT_STATUS } from '../shared/ai-drafts.js';
-import { aiModeOf, AI_MODE } from '../shared/ai-reply.js';
 import { el, item, actionButton, recentBox, call, waited } from './review.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -174,16 +173,19 @@ function flushRefresh() {
 }
 
 export async function renderDrafts() {
-  const card = $('draftCard');
-  const settings = await getSettings();
   const res = await call('ai:drafts', {});
   drafts = res.drafts || [];
   for (const id of [...edits.keys()]) if (!drafts.some((d) => d.id === id)) edits.delete(id);
-  card.hidden = !drafts.length && aiModeOf(settings) !== AI_MODE.DRAFT;
-  const list = $('draftList');
-  list.replaceChildren(...drafts.map((d) => draftCard(d)));
-  $('draftCount').textContent = drafts.length ? `（${drafts.length}）` : '';
-  $('draftEmpty').hidden = drafts.length > 0;
+  // 「待办」里两个分组：回复草稿、需要你处理（没有内容的整个隐藏）
+  for (const [key, kind] of [['draft', DRAFT_KIND.REPLY], ['handoff', DRAFT_KIND.HANDOFF]]) {
+    const list = drafts.filter((d) => d.kind === kind);
+    const card = $(`${key}Card`);
+    card.hidden = !list.length;
+    card.dataset.n = String(list.length);
+    $(`${key}List`).replaceChildren(...list.map((d) => draftCard(d)));
+    $(`${key}Count`).textContent = list.length ? `（${list.length}）` : '';
+  }
+  document.dispatchEvent(new CustomEvent('wa-todo-changed'));
   document.dispatchEvent(new CustomEvent('wa-drafts-changed'));
 }
 

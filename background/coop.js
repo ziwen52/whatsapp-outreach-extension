@@ -9,7 +9,7 @@
 import { revisitTick, OUTCOME } from '../shared/ai-drafts.js';
 import * as ds from '../datasource/index.js';
 import { COOP, BY, mapOldStage } from '../datasource/index.js';
-import { getSettings } from '../shared/storage.js';
+import { getSettings, set, KEYS } from '../shared/storage.js';
 import { asPhone } from '../shared/phone.js';
 import * as aiReply from './ai-reply.js';
 import { getCoopState, patchCoopState, addAction, consumePluginEcho, takeoverText, setReceipt } from '../shared/coop-state.js';
@@ -71,6 +71,8 @@ export async function onNotificationClicked(id) {
       (err) => log.step('点通知没能打开侧边栏', { result: err?.message || String(err) }),
     );
   }
+  // 侧边栏（已经开着的或刚打开的）切到「对话」页
+  set(KEYS.UI_FOCUS, { tab: 'tabChat', at: Date.now() }).catch((err) => log.warn('通知侧边栏切到对话失败', err.message));
   const phone = String(id).match(/^wa-outreach:group:(\d{6,15})$/)?.[1] || '';
   if (phone) {
     try {

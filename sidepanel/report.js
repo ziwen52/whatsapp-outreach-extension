@@ -12,15 +12,12 @@ import { createLogger } from '../shared/logger.js';
 const log = createLogger('报表');
 const $ = (id) => document.getElementById(id);
 
-const tabs = [...document.querySelectorAll('.tabs button')];
 let lastReport = null;
 
-function showTab(id) {
-  for (const b of tabs) b.classList.toggle('active', b.dataset.tab === id);
-  for (const b of tabs) $(b.dataset.tab).hidden = b.dataset.tab !== id;
-  if (id === 'tabReport') refresh();
-}
-for (const b of tabs) b.addEventListener('click', () => showTab(b.dataset.tab));
+// 标签页切换在 layout.js；切到「报表」时刷新
+document.addEventListener('wa-tab', (e) => {
+  if (e.detail === 'tabReport') refresh();
+});
 
 /** 当前选择的日期范围 { from, to }（YYYY-MM-DD，含两端）。 */
 function currentRange() {

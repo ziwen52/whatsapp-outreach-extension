@@ -2,165 +2,185 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WhatsApp 建联助手</title>
   <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
-  <h1>WhatsApp 建联助手</h1>
+  <header id="statusBar" class="statusbar">
+    <div class="status-line">
+      <span id="connStatus" class="conn"><i class="dot"></i><span id="connText">正在检查…</span></span>
+      <span class="sep">·</span>
+      <span id="aiModeText" class="ai-mode">AI：—</span>
+    </div>
+    <div id="blockedBanner" class="blocked" hidden>
+      <strong>⚠ 账号状态异常，已停止所有发送</strong>
+      <p id="blockedText"></p>
+      <button id="btnClearBlock" type="button">我已确认账号恢复正常，解除提示</button>
+    </div>
+  </header>
+
+  <div id="notices" class="notices">
+    <div id="errorAlert" class="notice danger" hidden>
+      <span class="notice-text"><strong>出现错误：</strong><span id="errorAlertText"></span></span>
+      <button id="btnAlertExport" type="button" class="link">导出日志</button>
+      <button id="btnAlertDismiss" type="button" class="notice-x" title="知道了" aria-label="知道了">×</button>
+    </div>
+    <div id="driverNotice" class="notice warn" hidden>
+      <span id="driverNoticeText" class="notice-text"></span>
+      <button id="btnDismissNotice" type="button" class="notice-x" title="知道了" aria-label="知道了">×</button>
+    </div>
+    <div id="listenWarn" class="notice warn" hidden>
+      <span class="notice-text">可能收不到新消息：监听启动 10 分钟没收到任何消息，但 WhatsApp 的未读数在增加。请在「⋯」里做页面自检，或刷新 WhatsApp 页面。</span>
+      <button id="btnListenDismiss" type="button" class="notice-x" title="知道了" aria-label="知道了">×</button>
+    </div>
+  </div>
+
   <nav class="tabs" role="tablist">
-    <button id="tabBtnSend" type="button" role="tab" class="active" data-tab="tabSend">发送</button>
+    <button id="tabBtnChat" type="button" role="tab" class="active" data-tab="tabChat">对话</button>
+    <button id="tabBtnTodo" type="button" role="tab" data-tab="tabTodo">待办<span id="todoBadge" class="tab-badge" hidden></span></button>
+    <button id="tabBtnSend" type="button" role="tab" data-tab="tabSend">发送</button>
     <button id="tabBtnReport" type="button" role="tab" data-tab="tabReport">报表</button>
   </nav>
 
-  <section id="blockedBanner" class="banner danger" hidden>
-    <strong>⚠ 账号状态异常，已停止所有发送</strong>
-    <p id="blockedText"></p>
-    <button id="btnClearBlock" type="button">我已确认账号恢复正常，解除提示</button>
-  </section>
-
-  <div id="tabSend" class="tab-page">
-  <section class="autoreply card">
-    <div class="label">收到的消息 <span class="muted">（回复识别、拒绝词、阶段推进；不会自动回复）</span></div>
-    <p id="domReplyHint" class="banner warn small" hidden>当前是 DOM 驱动：收不到达人的新消息（只能发开场白和跟进）。请在设置里切到 wa-js 驱动（推荐）。</p>
-    <p id="listenWarn" class="banner warn small" hidden>可能收不到新消息：监听启动 10 分钟没收到任何消息，但 WhatsApp 的未读数在增加。请点「检查页面元素」做页面自检，或刷新 WhatsApp 页面。</p>
-    <ul id="autoReplyRecent" class="recent"></ul>
-  </section>
-  <section id="contactCard" class="card contact">
-    <div class="row">
-      <span class="label">当前对话</span>
-      <span id="contactPhone" class="muted"></span>
-    </div>
-    <div id="contactName" class="customer">—</div>
-    <div id="contactTags" class="tags" hidden>
-      <label>意向 <select id="contactIntent"></select></label>
-      <label>阶段 <select id="contactStage"></select></label>
-      <label>合作阶段 <select id="contactCoop"></select></label>
-    </div>
-    <div id="contactTakeover" class="row-actions takeover" hidden>
-      <span id="contactTakeoverText"></span>
-      <button id="btnResumeContact" type="button">结束人工跟进</button>
-    </div>
-    <div id="contactAiStatus" class="contact-ai-status" hidden></div>
-    <div id="contactMissing" class="row-actions" hidden>
-      <span class="muted">不在数据表中</span>
-      <button id="btnAddContact" type="button">添加到数据表</button>
-    </div>
-    <div id="contactAi" class="contact-ai" hidden></div>
-    <div id="contactDraft" class="contact-draft" hidden></div>
-    <p id="contactHint" class="hint"></p>
-  </section>
-
-  <section id="draftCard" class="card review-card draft-card" hidden>
-    <div class="label">AI 草稿<span id="draftCount"></span> <span class="muted">（确认后才发送；点名字打开对话）</span></div>
-    <p id="draftEmpty" class="muted">暂时没有 AI 草稿。达人发来消息、停 2 分钟后，AI 写好的回复会放在这里。</p>
-    <div id="draftList"></div>
-  </section>
-
-  <section id="reviewCard" class="card review-card">
-    <div class="label">待我审核<span id="reviewCount"></span> <span class="muted">（点名字打开对话）</span></div>
-    <p id="reviewEmpty" class="muted">暂时没有要审核的。</p>
-    <div id="reviewList"></div>
-  </section>
-
-  <section class="card">
-    <div class="label">最近动作 <span class="muted">（识别填表、阶段变化、审核、人工接管）</span></div>
-    <ul id="actionList" class="recent actions"></ul>
-  </section>
-
-  <section id="errorAlert" class="banner danger" hidden>
-    <strong>⚠ 出现错误</strong>
-    <p id="errorAlertText"></p>
-    <div class="row-actions">
-      <button id="btnAlertExport" type="button">导出日志</button>
-      <button id="btnAlertDismiss" type="button" class="link">知道了</button>
-    </div>
-  </section>
-
-  <section id="driverNotice" class="banner warn" hidden>
-    <p id="driverNoticeText"></p>
-    <button id="btnDismissNotice" type="button" class="link">知道了</button>
-  </section>
-
-  <section class="modes" role="radiogroup" aria-label="发送模式">
-    <label><input type="radio" name="sendMode" value="manual"> 人工确认</label>
-    <label><input type="radio" name="sendMode" value="batch"> 批次半自动</label>
-    <label><input type="radio" name="sendMode" value="auto"> 全自动</label>
-  </section>
-  <p id="modeHint" class="hint"></p>
-  <label class="greeting">打招呼语
-    <select id="greetingSelect"></select>
-  </label>
-  <p id="greetingPreview" class="hint"></p>
-  <p id="driverHint" class="hint"></p>
-
-  <section class="stats">
-    <div class="card">
-      <div class="label">今日已发 / 上限</div>
-      <div class="count"><span id="todayCount">0</span><small> / <span id="dailyLimit">—</span></small></div>
-    </div>
-    <div class="card">
-      <div class="label">本次会话 / 上限</div>
-      <div class="count"><span id="sessionCount">0</span><small> / <span id="sessionLimit">—</span></small></div>
-    </div>
-    <div class="card">
-      <div class="label">队列剩余</div>
-      <div class="count"><span id="pendingCount">—</span> <small>条</small></div>
-    </div>
-    <div class="card">
-      <div class="label">下一条预计</div>
-      <div class="next" id="nextAt">—</div>
-    </div>
-  </section>
-
-  <section class="card followup">
-    <div class="row">
-      <span class="label">自动跟进</span>
-      <label class="switch small">
-        <input id="followUpSwitch" type="checkbox">
-        <span class="slider"></span>
-        <span class="switch-label" id="followUpState">已开启</span>
-      </label>
-    </div>
-    <div class="count"><span id="followUpToday">0</span> <small>条今日待跟进</small></div>
-    <ul id="followUpNext" class="recent"></ul>
-  </section>
-
-  <section class="card current">
-    <div class="row">
-      <span class="label">当前客户</span>
-      <span id="phaseBadge" class="badge">空闲</span>
-    </div>
-    <div id="currentCustomer" class="customer">—</div>
-    <div id="currentText" class="opening" hidden></div>
-    <div id="message" class="message"></div>
-  </section>
-
-  <section class="controls">
-    <button id="btnMain" type="button" class="primary">开始</button>
-    <button id="btnSkip" type="button" disabled>跳过</button>
-    <button id="btnStop" type="button" class="danger" disabled>停止</button>
-  </section>
-
-  <section class="card">
-    <div class="label">最近 10 条结果</div>
-    <ul id="recent" class="recent"><li class="muted">暂无</li></ul>
-  </section>
-
-  <div class="open-pages">
-    <button id="btnOpenData" type="button">打开数据表</button>
-    <button id="btnOpenScripts" type="button">话术管理</button>
-  </div>
-  <section class="tools">
-    <button id="btnCheck" type="button">页面自检</button>
-    <button id="btnExportLogs" type="button">导出日志</button>
-    <button id="btnClearLogs" type="button" class="link">清空日志</button>
-  </section>
-  <div id="logInfo" class="hint"></div>
-  <ul id="checkReport" class="report" hidden></ul>
-  <div class="links">
-    <button id="btnOptions" type="button" class="link">设置（驱动、品牌、跟进、节奏）</button>
+  <main id="main">
+  <div id="tabChat" class="tab-page">
+    <section id="contactCard" class="card contact">
+      <p id="contactEmpty" class="empty">打开一个对话后，这里显示达人信息和 AI 草稿</p>
+      <div id="contactBody" class="contact-body" hidden>
+        <div class="contact-head">
+          <span id="contactName" class="customer">—</span>
+          <span id="contactPhone" class="muted"></span>
+        </div>
+        <div id="contactTags" class="tags" hidden>
+          <label>合作阶段 <select id="contactCoop"></select></label>
+          <label>意向 <select id="contactIntent"></select></label>
+        </div>
+        <div id="contactDraft" class="contact-draft" hidden></div>
+        <div id="contactAiStatus" class="contact-ai-status" hidden></div>
+        <div id="contactTakeover" class="row-actions takeover" hidden>
+          <span id="contactTakeoverText"></span>
+          <button id="btnResumeContact" type="button">结束人工跟进</button>
+        </div>
+        <div id="contactMissing" class="row-actions" hidden>
+          <span class="muted">不在数据表中</span>
+          <button id="btnAddContact" type="button">添加到数据表</button>
+        </div>
+        <p id="contactHint" class="hint"></p>
+        <details id="contactMore" class="fold" data-fold="chatMore" hidden>
+          <summary>更多：AI 最近一次判断 · 最近动作</summary>
+          <div id="contactAi" class="contact-ai" hidden></div>
+          <div class="label">这位达人的最近动作</div>
+          <ul id="contactActions" class="recent actions"></ul>
+        </details>
+      </div>
+    </section>
   </div>
 
+  <div id="tabTodo" class="tab-page" hidden>
+    <p id="todoEmpty" class="empty" hidden>没有待办</p>
+    <details id="draftCard" class="card group draft-card" data-fold="drafts" data-todo open hidden>
+      <summary>AI 草稿<span id="draftCount" class="n"></span></summary>
+      <div id="draftList"></div>
+    </details>
+    <details id="handoffCard" class="card group draft-card" data-fold="handoff" data-todo open hidden>
+      <summary>需要你处理<span id="handoffCount" class="n"></span></summary>
+      <div id="handoffList"></div>
+    </details>
+    <details id="reviewCard" class="card group review-card" data-fold="review" data-todo open hidden>
+      <summary>待我审核<span id="reviewCount" class="n"></span></summary>
+      <div id="reviewList"></div>
+    </details>
+    <details id="receiptCard" class="card group review-card" data-fold="receipt" data-todo open hidden>
+      <summary>该问收货<span id="receiptCount" class="n"></span></summary>
+      <div id="receiptList"></div>
+    </details>
+    <details id="revisitCard" class="card group review-card" data-fold="revisit" data-todo open hidden>
+      <summary>该回访<span id="revisitCount" class="n"></span></summary>
+      <div id="revisitList"></div>
+    </details>
+    <details id="newValueCard" class="card group review-card" data-fold="newValue" data-todo open hidden>
+      <summary>识别到新值<span id="newValueCount" class="n"></span></summary>
+      <div id="newValueList"></div>
+    </details>
+    <details id="unknownCard" class="card group review-card" data-fold="unknown" data-todo open hidden>
+      <summary>未识别号码<span id="unknownCount" class="n"></span></summary>
+      <div id="unknownList"></div>
+    </details>
+    <details class="card group log-card" data-fold="log">
+      <summary>记录</summary>
+      <div class="label">收到的消息（识别结果、AI 状态）</div>
+      <ul id="autoReplyRecent" class="recent"></ul>
+      <div class="label">最近动作</div>
+      <ul id="actionList" class="recent actions"></ul>
+    </details>
+  </div>
+
+  <div id="tabSend" class="tab-page" hidden>
+    <section class="modes" role="radiogroup" aria-label="发送模式">
+      <label><input type="radio" name="sendMode" value="manual"> 人工确认</label>
+      <label><input type="radio" name="sendMode" value="batch"> 批次半自动</label>
+      <label><input type="radio" name="sendMode" value="auto"> 全自动</label>
+    </section>
+    <p id="modeHint" class="hint"></p>
+    <label class="greeting">打招呼语
+      <select id="greetingSelect"></select>
+    </label>
+    <p id="greetingPreview" class="hint"></p>
+    <p id="domReplyHint" class="notice warn" hidden>当前是 DOM 驱动：收不到达人的新消息（只能发开场白和跟进）。请在设置里切到 wa-js 驱动（推荐）。</p>
+
+    <section class="stats">
+      <div class="card">
+        <div class="label">今日已发 / 上限</div>
+        <div class="count"><span id="todayCount">0</span><small> / <span id="dailyLimit">—</span></small></div>
+      </div>
+      <div class="card">
+        <div class="label">本次会话 / 上限</div>
+        <div class="count"><span id="sessionCount">0</span><small> / <span id="sessionLimit">—</span></small></div>
+      </div>
+      <div class="card">
+        <div class="label">队列剩余</div>
+        <div class="count"><span id="pendingCount">—</span> <small>条</small></div>
+      </div>
+      <div class="card">
+        <div class="label">下一条预计</div>
+        <div class="next" id="nextAt">—</div>
+      </div>
+    </section>
+
+    <section class="card followup">
+      <div class="row">
+        <span class="label">自动跟进</span>
+        <label class="switch small">
+          <input id="followUpSwitch" type="checkbox">
+          <span class="slider"></span>
+          <span class="switch-label" id="followUpState">已开启</span>
+        </label>
+      </div>
+      <div class="count"><span id="followUpToday">0</span> <small>条今日待跟进</small></div>
+      <ul id="followUpNext" class="recent"></ul>
+    </section>
+
+    <section class="card current">
+      <div class="row">
+        <span class="label">当前客户</span>
+        <span id="phaseBadge" class="badge">空闲</span>
+      </div>
+      <div id="currentCustomer" class="customer">—</div>
+      <div id="currentText" class="opening" hidden></div>
+      <div id="message" class="message"></div>
+    </section>
+
+    <section class="controls">
+      <button id="btnMain" type="button" class="primary">开始</button>
+      <button id="btnSkip" type="button" disabled>跳过</button>
+      <button id="btnStop" type="button" class="danger" disabled>停止</button>
+    </section>
+
+    <details class="card group" data-fold="sendRecent">
+      <summary>最近 10 条结果</summary>
+      <ul id="recent" class="recent"><li class="muted">暂无</li></ul>
+    </details>
   </div>
 
   <div id="tabReport" class="tab-page" hidden>
@@ -211,6 +231,29 @@
     </p>
   </div>
 
+  </main>
+
+  <footer class="bottombar">
+    <button id="btnOpenData" type="button" class="link">打开数据表</button>
+    <span class="sep">·</span>
+    <button id="btnOpenScripts" type="button" class="link">话术管理</button>
+    <span class="sep">·</span>
+    <button id="btnOptions" type="button" class="link">设置</button>
+    <span class="sep">·</span>
+    <button id="btnMore" type="button" class="link more" aria-haspopup="true" aria-expanded="false" title="更多">⋯</button>
+    <div id="moreMenu" class="menu" hidden>
+      <button id="btnCheck" type="button">页面自检</button>
+      <button id="btnExportLogs" type="button">导出日志</button>
+      <button id="btnClearLogs" type="button" class="danger">清空日志</button>
+      <div id="logInfo" class="hint"></div>
+    </div>
+  </footer>
+
+  <dialog id="checkDialog" class="check-dialog">
+    <ul id="checkReport" class="report"></ul>
+    <div class="dialog-actions"><button id="btnCheckClose" type="button">关闭</button></div>
+  </dialog>
+
   <dialog id="autoDialog">
     <h2>开启全自动发送？</h2>
     <p>全自动模式会自动点击发送，不再逐条确认。请注意：</p>
@@ -226,6 +269,7 @@
     </div>
   </dialog>
 
+  <script type="module" src="layout.js"></script>
   <script type="module" src="sidepanel.js"></script>
   <script type="module" src="report.js"></script>
   <script type="module" src="contact.js"></script>

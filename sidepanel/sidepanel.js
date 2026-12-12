@@ -1,5 +1,6 @@
-// 侧边栏：发送模式、今日/会话计数、队列剩余、下一条预计时间、当前客户、最近 10 条结果，
-// 以及「开始 / 继续」「跳过」「停止」。运行状态由后台队列维护，这里只通过消息读取和操作。
+// 侧边栏「发送」页：发送模式、今日/会话计数、队列剩余、下一条预计时间、当前客户、最近 10 条结果，
+// 以及「开始 / 继续」「跳过」「停止」；另有账号异常、错误、驱动提示、「收到的消息」记录、底部菜单的页面自检和日志。
+// 运行状态由后台队列维护，这里只通过消息读取和操作。布局（标签页、状态条、折叠）在 layout.js。
 import * as ds from '../datasource/index.js';
 import { STATUS, isFollowUpStopped } from '../datasource/index.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -81,7 +82,6 @@ async function refreshSettings() {
   if (first) refreshCount();
   renderGreeting(s);
   renderAutoReply();
-  $('driverHint').textContent = s.sendDriver === 'wajs' ? '发送驱动：wa-js（推荐）' : '发送驱动：DOM（收不到达人的新消息）';
   for (const input of document.querySelectorAll('input[name="sendMode"]')) input.checked = input.value === s.sendMode;
   $('modeHint').textContent = MODE_HINT[s.sendMode] || '';
   $('dailyLimit').textContent = String(s.dailyLimit);
@@ -260,7 +260,6 @@ function renderAutoReply() {
   const ar = lastAutoReply;
   if (!s) return;
   $('domReplyHint').hidden = s.sendDriver === 'wajs';
-  $('listenWarn').hidden = !(s.sendDriver === 'wajs' && ar?.listen?.warning);
   const ul = $('autoReplyRecent');
   ul.replaceChildren();
   for (const item of (ar?.recent || []).slice(0, 5)) {
@@ -269,6 +268,7 @@ function renderAutoReply() {
     li.className = item.result === '回复失败' ? 'bad' : 'skip';
     ul.append(li);
   }
+  if (!ul.childElementCount) ul.append(Object.assign(document.createElement('li'), { className: 'muted', textContent: '暂无' }));
 }
 
 async function refreshAutoReply() {
@@ -302,8 +302,8 @@ async function openPage(path) {
 /** 页面自检：逐项检查页面元素（checkSelectors）；wa-js 驱动时再逐项检查用到的 WPP 函数。 */
 async function checkPage() {
   const list = $('checkReport');
-  list.hidden = false;
   list.replaceChildren();
+  if (!$('checkDialog').open) $('checkDialog').showModal();
   const add = (text, cls) => {
     const li = document.createElement('li');
     li.textContent = text;
@@ -395,6 +395,7 @@ async function exportLogs() {
   a.download = `建联助手日志-${formatTime().replace(/[-: ]/g, '').replace(/^(\d{8})(\d{6})$/, '$1-$2')}.txt`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  $('logInfo').dataset.msg = '1';
   $('logInfo').textContent = `已导出 ${entries.length} 条日志。`;
 }
 
@@ -449,7 +450,7 @@ $('btnOptions').addEventListener('click', () => chrome.runtime.openOptionsPage()
 $('btnCheck').addEventListener('click', () =>
   checkPage().catch((err) => {
     log.error('页面自检出错', err);
-    $('checkReport').hidden = false;
+    if (!$('checkDialog').open) $('checkDialog').showModal();
     $('checkReport').textContent = `自检出错：${err.message}`;
   }),
 );
@@ -460,6 +461,7 @@ $('btnClearLogs').addEventListener('click', async () => {
   if (!confirm('确定清空全部日志吗？清空后不能恢复。')) return;
   await clearLogs();
   await clearAlert();
+  $('logInfo').dataset.msg = '1';
   $('logInfo').textContent = '日志已清空。';
 });
 

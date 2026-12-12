@@ -1,4 +1,4 @@
-// 侧边栏「最近动作」：识别规则填表和推进、审核、人工接管、建档，能撤销的可以一键撤销。「待我审核」在 review.js。
+// 侧边栏「最近动作」（「待办」→「记录」里）：识别规则填表和推进、审核、人工接管、建档，能撤销的可以一键撤销。「待我审核」在 review.js。
 import { KEYS, onKeyChanged } from '../shared/storage.js';
 import { getCoopState } from '../shared/coop-state.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -19,17 +19,12 @@ async function call(type, data) {
   return res;
 }
 
-const KIND_LABEL = { reply: '自动回复', stage: '阶段', takeover: '人工', review: '审核', nudge: '提醒', replyfollow: '跟进' }; // 旧版的动作（自动回复、停留提醒、回复后跟进）照样显示
+const KIND_LABEL = { reply: '自动回复', stage: '阶段', takeover: '人工', review: '审核', nudge: '提醒', replyfollow: '跟进', ai: 'AI' }; // 旧版的动作（自动回复、停留提醒、回复后跟进）照样显示
 
-async function renderActions() {
-  const { actions } = await getCoopState();
-  const ul = $('actionList');
-  ul.replaceChildren();
-  if (!actions.length) {
-    ul.append(Object.assign(document.createElement('li'), { className: 'muted', textContent: '暂无' }));
-    return;
-  }
-  for (const a of actions.slice(0, 12)) {
+/** 最近动作的列表项（能撤销的带「撤销」）。「待办」→「记录」和「对话」卡片（按号码筛选）共用。 */
+export function actionItems(actions, limit = 12) {
+  if (!actions.length) return [Object.assign(document.createElement('li'), { className: 'muted', textContent: '暂无' })];
+  return actions.slice(0, limit).map((a) => {
     const li = document.createElement('li');
     li.className = `action ${a.kind}${a.undone ? ' undone' : ''}`;
     const text = document.createElement('span');
@@ -52,8 +47,13 @@ async function renderActions() {
       });
       li.append(btn);
     }
-    ul.append(li);
-  }
+    return li;
+  });
+}
+
+async function renderActions() {
+  const { actions } = await getCoopState();
+  $('actionList').replaceChildren(...actionItems(actions));
 }
 
 function refresh() {

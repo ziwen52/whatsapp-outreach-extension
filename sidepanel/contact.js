@@ -1,12 +1,14 @@
-// 侧边栏「当前对话」卡片：WhatsApp 里正在看的这位客户的意向、阶段和合作阶段，一键修改（合作阶段经过 ds.changeStage，算我改的）；不在数据表里时可一键添加。
+// 侧边栏「对话」页：WhatsApp 里正在看的这位达人的合作阶段和意向，一键修改（合作阶段经过 ds.changeStage，算我改的）；
+// 有 AI 草稿时放在最显眼的位置；AI 状态、人工跟进、不在数据表时一键添加；收起区里是 AI 最近一次判断和这位达人的最近动作。
 // 按号码匹配数据表；DOM 驱动认不出号码时（对话标题是联系人名字），按「客户名」唯一匹配。
 import * as ds from '../datasource/index.js';
-import { STATUS, normalizeStage, STAGE_LIST, STOP_STAGES, COOP, BY, intentOptions, INTENT_UNKNOWN } from '../datasource/index.js';
+import { STATUS, normalizeStage, COOP, BY, intentOptions, INTENT_UNKNOWN } from '../datasource/index.js';
 import { KEYS, get, getSettings } from '../shared/storage.js';
 import { getCoopState, takeoverText } from '../shared/coop-state.js';
 import { normalizePhone, asPhone } from '../shared/phone.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { draftOf, draftCard } from './drafts.js';
+import { actionItems } from './actions.js';
 import { createLogger } from '../shared/logger.js';
 
 const log = createLogger('当前对话');
@@ -16,7 +18,6 @@ const POLL_MS = 3000;
 let chat = { open: false, phone: '', name: '' };
 let record = null;
 let busy = false;
-const tagOpts = { stages: STAGE_LIST, stopStages: STOP_STAGES }; // 阶段的选项（固定）
 const coop = COOP; // 合作阶段（固定）
 // 数据表的读取结果缓存 30 秒（飞书表格每次读取都要请求接口）；数据变化或换了对话时重新读
 const RECORDS_TTL_MS = 30_000;
@@ -61,24 +62,19 @@ async function render(match = {}) {
   const hint = $('contactHint');
   tags.hidden = true;
   missing.hidden = true;
+  $('contactMore').hidden = !record;
   hint.textContent = '';
   $('contactPhone').textContent = chat.phone ? `+${chat.phone}` : '';
-  if (!chat.open) {
-    $('contactName').textContent = '—';
-    hint.textContent = '没有打开 WhatsApp 网页版。';
-    return;
-  }
-  if (!chat.phone && !chat.name) {
-    $('contactName').textContent = '—';
-    hint.textContent = '在 WhatsApp 里打开一个单聊对话后，这里显示客户的阶段和合作阶段。';
-    return;
-  }
+  const single = chat.open && Boolean(chat.phone || chat.name);
+  $('contactBody').hidden = !single;
+  $('contactEmpty').hidden = single;
+  $('contactEmpty').textContent = chat.open ? '打开一个对话后，这里显示达人信息和 AI 草稿' : '打开一个对话后，这里显示达人信息和 AI 草稿（WhatsApp 网页版现在没有打开）';
+  if (!single) return;
   $('contactName').textContent = record?.客户名 || chat.name || chat.phone;
   if (record) {
     tags.hidden = false;
     const intents = intentOptions(await getSettings()).filter((v) => v !== INTENT_UNKNOWN);
     fillSelect($('contactIntent'), ['', ...intents], normalizeStage(record.意向));
-    fillSelect($('contactStage'), ['', ...tagOpts.stages], normalizeStage(record.阶段));
     fillSelect($('contactCoop'), ['', ...coop.all], normalizeStage(record.合作阶段));
     hint.textContent = `状态：${record.状态}${match.by === 'name' ? '（按名字匹配）' : ''}`;
     return;
@@ -93,7 +89,7 @@ async function render(match = {}) {
 }
 
 async function refresh() {
-  if (busy || document.hidden || $('tabSend').hidden) return;
+  if (busy || document.hidden || $('tabChat').hidden) return;
   // 正在选下拉框时不刷新，免得选项被重置
   if (document.activeElement?.closest?.('#contactCard select')) return;
   try {
@@ -103,9 +99,28 @@ async function refresh() {
     await render(match);
     await renderTakeover();
     await renderAi();
+    await renderContactActions();
   } catch (err) {
+    $('contactBody').hidden = false;
+    $('contactEmpty').hidden = true;
     $('contactHint').textContent = `读取当前对话失败：${err.message}`;
   }
+  if (!detected) {
+    detected = true;
+    document.dispatchEvent(new CustomEvent('wa-chat-detected', { detail: { single: chat.open && Boolean(chat.phone || chat.name) } }));
+  }
+}
+let detected = false;
+
+/** 收起区：这位达人的最近动作（从全局最近动作里按号码筛选，能撤销的可以撤销）。没变就不重画。 */
+let shownActions = '';
+async function renderContactActions() {
+  const phone = record?.手机号 || '';
+  const list = phone ? (await getCoopState()).actions.filter((a) => a.phone === phone) : [];
+  const key = `${phone}|${list.map((a) => `${a.id}${a.undone ? 'u' : ''}`).join(',')}`;
+  if (key === shownActions) return;
+  shownActions = key;
+  $('contactActions').replaceChildren(...actionItems(list, 10));
 }
 
 async function save(col, value) {
@@ -116,7 +131,7 @@ async function save(col, value) {
     record = { ...record, ...updated };
     recordsCache.at = 0;
     log.step(`侧边栏修改${col}`, { phone: record.手机号, result: value || '空' });
-    const extra = col === '合作阶段' && value === coop.scam ? '，号码已加入黑名单' : (col === '阶段' && tagOpts.stopStages.includes(value)) || (col === '合作阶段' && coop.stop.includes(value)) ? '，已停止对他的跟进' : '';
+    const extra = col === '合作阶段' && value === coop.scam ? '，号码已加入黑名单' : col === '合作阶段' && coop.stop.includes(value) ? '，已停止对他的跟进' : '';
     $('contactHint').textContent = `${col}已改为「${value || '空'}」${extra}`;
     if (updated.skippedColumns?.includes(col)) $('contactHint').textContent = `表格里没有「${col}」列，没有保存。请先在飞书表格里加上这一列。`;
   } catch (err) {
@@ -149,7 +164,6 @@ async function addContact() {
   await refresh();
 }
 
-$('contactStage').addEventListener('change', (e) => save('阶段', e.target.value).then(() => e.target.blur()));
 $('contactIntent').addEventListener('change', (e) => save('意向', e.target.value).then(() => e.target.blur()));
 $('contactCoop').addEventListener('change', (e) => {
   if (e.target.value === coop.scam && !confirm(`改为「${coop.scam}」：号码加入黑名单，永不再联系。确定吗？`)) {
@@ -171,7 +185,7 @@ async function renderAiStatus() {
   box.hidden = !st?.aiEnabled;
   if (box.hidden) return;
   box.classList.toggle('no', !st.ok);
-  const how = { shadow: '（影子模式：对方停 2 分钟后判断，只写 AI 日志）', draft: '（草稿确认：对方停 2 分钟后写草稿，你确认后才发送）' }[st.mode] || '（AI 工作模式是「关闭」，不会调用）';
+  const how = { shadow: '（影子模式，只写 AI 日志）', draft: '' }[st.mode] ?? '（AI 工作模式是「关闭」，不会调用）'; // 工作模式在顶部状态条
   box.textContent = st.ok ? `AI：可以处理${how}` : `AI 不处理：${st.reason}`;
 }
 
@@ -240,6 +254,7 @@ ds.onChange(() => {
   refresh();
 });
 document.addEventListener('visibilitychange', () => refresh());
+document.addEventListener('wa-tab', (e) => e.detail === 'tabChat' && refresh());
 setInterval(refresh, POLL_MS);
 refresh();
 

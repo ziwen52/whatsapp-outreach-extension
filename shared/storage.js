@@ -24,6 +24,8 @@ export const KEYS = Object.freeze({
   AI_RULES: 'ai_rules', // AI 判断规则和回复规则（当前版本 + 最近 10 个版本，shared/ai-rules.js）
   AI_LOG: 'ai_log', // AI 日志：测试和影子模式的每次判断（最近 1000 条，含消息摘要和回复文字，只存在本机，background/ai-reply.js）
   AI_TESTS: 'ai_tests', // 设置页 AI 测试用例（名称、阶段、对话、期望）
+  UI_COLLAPSED: 'ui_collapsed', // 侧边栏各分组的展开 / 收起（分组名 → true 展开 / false 收起）
+  UI_FOCUS: 'ui_focus', // 点桌面通知时让侧边栏切到「对话」：{ tab, at }
   AI_DRAFTS: 'ai_drafts', // v0.17.0 草稿确认：号码 → 一份草稿或「需要你处理」（shared/ai-drafts.js，background/ai-reply.js）
   AI_PENDING: 'ai_pending', // 等对方停 2 分钟再调用 AI：号码 → { due, chatId }（background/ai-reply.js）
   STAGE_BACKUP: 'coop_stage_backup_v015', // v0.15.0 迁移前的旧合作阶段（datasource/index.js 的 migrateOldStages，设置页可导出）

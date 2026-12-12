@@ -1,4 +1,4 @@
-// 侧边栏「待我审核」（v0.15.0）：三个关卡（资料待审核、视频待审核、报名待确认）、人工讲解（下单）、该问收货的、识别到的新值。
+// 侧边栏「待办」页里的「待我审核」（v0.15.0：关卡和人工讲解）、「该问收货」「该回访」「识别到新值」「未识别号码」分组（AI 草稿在 drafts.js）。
 // 按进入阶段的时间排（等得最久的在前），显示等了多久；点名字跳到 WhatsApp 里的对话。
 // 所有操作交给后台（background/coop.js 的 reviewAction 等），合作阶段经过 ds.changeStage，带 by = me。
 import * as ds from '../datasource/index.js';
@@ -241,103 +241,98 @@ function extraFor(gate, r, contact, enteredAt = null) {
 
 const SECTIONS = [COOP.profileReview, COOP.videoReview, COOP.signup, COOP.signupReview, COOP.manual];
 
+/** 「待办」里的一个分组：没有内容整个隐藏；n 是标题上的数量（也计入「待办」标签上的总数）。 */
+function fillGroup(key, nodes, n = nodes.length) {
+  const card = $(`${key}Card`);
+  $(`${key}List`).replaceChildren(...nodes);
+  card.hidden = !nodes.length;
+  card.dataset.n = String(n);
+  $(`${key}Count`).textContent = n ? `（${n}）` : '';
+}
+
 export async function renderReview() {
   const [records, coop, ar] = await Promise.all([ds.listAll(), getCoopState(), get(KEYS.AUTOREPLY_STATE, null)]);
   const now = Date.now();
-  const list = $('reviewList');
-  list.replaceChildren();
-  let count = 0;
   const enteredAt = (r) => {
     const s = coop.stageAt[r.手机号];
     return s && s.stage === r.合作阶段 ? s.at : null;
   };
+  // 待我审核：资料 / 视频 / 报名关卡和人工讲解（人工讲解是长期人工阶段，不计入数量）
+  const review = [];
+  let reviewN = 0;
   for (const gate of SECTIONS) {
     const rows = records
       .filter((r) => r.合作阶段 === gate)
       .map((r) => ({ r, at: enteredAt(r) }))
       .sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
     if (!rows.length) continue;
-    count += gate === COOP.manual ? 0 : rows.length;
-    list.append(el('div', { className: 'review-group', textContent: `${gate}（${rows.length}）` }));
-    for (const { r, at } of rows.slice(0, 20)) list.append(item(r, { wait: at ? waited(now - at) : '', extra: extraFor(gate, r, ar?.contacts?.[r.手机号], at), buttons: buttonsFor(gate, r) }));
+    reviewN += gate === COOP.manual ? 0 : rows.length;
+    review.push(el('div', { className: 'review-group', textContent: `${gate}（${rows.length}）` }));
+    for (const { r, at } of rows.slice(0, 20)) review.push(item(r, { wait: at ? waited(now - at) : '', extra: extraFor(gate, r, ar?.contacts?.[r.手机号], at), buttons: buttonsFor(gate, r) }));
   }
-  // 该问收货的
-  const due = Object.entries(coop.receipt).filter(([, e]) => e.dueAt);
-  if (due.length) {
-    list.append(el('div', { className: 'review-group', textContent: `该问是否收到了（${due.length}）` }));
-    for (const [phone, e] of due.sort((a, b) => a[1].dueAt - b[1].dueAt)) {
-      const r = records.find((x) => x.手机号 === phone) || { 手机号: phone };
-      count += 1;
-      list.append(
-        item(r, {
-          badge: `下单 ${waited(now - e.orderedAt)}`,
-          extra: [el('div', { className: 'muted', textContent: `下单后第 ${e.days[e.sent - 1]} 天的提醒（第 ${e.sent}/${e.days.length} 次）。收到了就把合作阶段改成「${COOP.received}」。` })],
-          buttons: [actionButton('已问过', () => call('coop:receiptAsked', { phone }))],
-        }),
-      );
-    }
-  }
-  // AI 建议的回访到期了（v0.17.0）
-  const revisits = Object.entries(coop.revisit || {}).filter(([, e]) => e.due <= now);
-  if (revisits.length) {
-    list.append(el('div', { className: 'review-group', textContent: `该回访（${revisits.length}）` }));
-    for (const [phone, e] of revisits.sort((a, b) => a[1].due - b[1].due)) {
-      const r = records.find((x) => x.手机号 === phone) || { 手机号: phone, 客户名: e.name };
-      count += 1;
-      list.append(
-        item(r, {
-          badge: `到期 ${waited(now - e.due) || '刚刚'}`,
-          extra: [el('div', { className: 'muted', textContent: `AI 建议 ${e.days} 天后回访（当时合作阶段「${e.stage || '空'}」）。阶段变了、对方又发来消息、给 TA 发出新草稿时自动取消。` })],
-          buttons: [actionButton('已回访', () => call('coop:revisitDone', { phone }), 'primary small-btn')],
-        }),
-      );
-    }
-  }
-  // 识别到的新值（表里已经有，对方又发来不一样的）
+  fillGroup('review', review, reviewN);
+  // 该问收货
+  const receipt = Object.entries(coop.receipt)
+    .filter(([, e]) => e.dueAt)
+    .sort((a, b) => a[1].dueAt - b[1].dueAt)
+    .map(([phone, e]) =>
+      item(records.find((x) => x.手机号 === phone) || { 手机号: phone }, {
+        badge: `下单 ${waited(now - e.orderedAt)}`,
+        extra: [el('div', { className: 'muted', textContent: `下单后第 ${e.days[e.sent - 1]} 天的提醒（第 ${e.sent}/${e.days.length} 次）。收到了就把合作阶段改成「${COOP.received}」。` })],
+        buttons: [actionButton('已问过', () => call('coop:receiptAsked', { phone }))],
+      }),
+    );
+  fillGroup('receipt', receipt);
+  // 该回访：AI 建议的回访到期了（v0.17.0）
+  const revisit = Object.entries(coop.revisit || {})
+    .filter(([, e]) => e.due <= now)
+    .sort((a, b) => a[1].due - b[1].due)
+    .map(([phone, e]) =>
+      item(records.find((x) => x.手机号 === phone) || { 手机号: phone, 客户名: e.name }, {
+        badge: `到期 ${waited(now - e.due) || '刚刚'}`,
+        extra: [el('div', { className: 'muted', textContent: `AI 建议 ${e.days} 天后回访（当时合作阶段「${e.stage || '空'}」）` })],
+        buttons: [actionButton('已回访', () => call('coop:revisitDone', { phone }), 'primary small-btn')],
+      }),
+    );
+  fillGroup('revisit', revisit);
+  // 识别到新值（表里已经有，对方又发来不一样的）
   const pendings = Object.entries(ar?.contacts || {}).flatMap(([phone, c]) => Object.entries(c.signals?.pending || {}).map(([column, p]) => ({ phone, column, ...p })));
-  if (pendings.length) {
-    list.append(el('div', { className: 'review-group', textContent: `识别到新值（${pendings.length}）` }));
-    for (const p of pendings.sort((a, b) => a.at - b.at)) {
-      const r = records.find((x) => x.手机号 === p.phone);
-      if (!r) continue;
-      count += 1;
-      list.append(
-        item(r, {
-          extra: [el('div', { className: 'muted', textContent: `${p.column}：表里是 ${r[p.column] || '（空）'}` }), linkLine('新发来', p.value)],
-          buttons: [actionButton('用新值', () => call('coop:chooseValue', { phone: p.phone, column: p.column, use: true }), 'primary small-btn'), actionButton('忽略', () => call('coop:chooseValue', { phone: p.phone, column: p.column, use: false }))],
-        }),
-      );
-    }
+  const newValue = [];
+  for (const p of pendings.sort((a, b) => a.at - b.at)) {
+    const r = records.find((x) => x.手机号 === p.phone);
+    if (!r) continue;
+    newValue.push(
+      item(r, {
+        extra: [el('div', { className: 'muted', textContent: `${p.column}：表里是 ${r[p.column] || '（空）'}` }), linkLine('新发来', p.value)],
+        buttons: [actionButton('用新值', () => call('coop:chooseValue', { phone: p.phone, column: p.column, use: true }), 'primary small-btn'), actionButton('忽略', () => call('coop:chooseValue', { phone: p.phone, column: p.column, use: false }))],
+      }),
+    );
   }
+  fillGroup('newValue', newValue);
   // 认不出号码的 @lid 对话：我手动关联号码（关联后那条消息按这个号码重新处理）
-  const unknown = ar?.unknown || [];
-  if (unknown.length) {
-    list.append(el('div', { className: 'review-group', textContent: `未识别号码（${unknown.length}）` }));
-    for (const u of unknown) {
-      count += 1;
-      const head = el('div', { className: 'review-head' }, el('span', { className: 'review-name', textContent: u.name || '（没有昵称）' }), el('span', { className: 'badge', textContent: fmtTime(u.at) }));
-      const box = el(
+  const unknown = (ar?.unknown || []).map((u) => {
+    const head = el('div', { className: 'review-head' }, el('span', { className: 'review-name', textContent: u.name || '（没有昵称）' }), el('span', { className: 'badge', textContent: fmtTime(u.at) }));
+    return el(
+      'div',
+      { className: 'review' },
+      head,
+      el('div', { className: 'review-msg', textContent: u.text || `[${u.msgType || '消息'}]` }),
+      el(
         'div',
-        { className: 'review' },
-        head,
-        el('div', { className: 'muted', textContent: 'WhatsApp 隐藏了这个人的号码（@lid 对话），插件查不到。在 WhatsApp 里认出是谁后，填上号码关联。' }),
-        el('div', { className: 'review-msg', textContent: u.text || `[${u.msgType || '消息'}]` }),
-        el(
-          'div',
-          { className: 'row-actions' },
-          actionButton('关联号码', async () => {
-            const phone = ask(`「${u.name || '这个人'}」的手机号（带国家区号，只填数字）：`);
-            if (!phone) return;
-            await call('coop:linkLid', { chatId: u.chatId, phone });
-          }, 'primary small-btn'),
-          actionButton('忽略', () => call('coop:ignoreUnknown', { chatId: u.chatId })),
-        ),
-      );
-      list.append(box);
-    }
-  }
-  $('reviewCount').textContent = count ? `（${count}）` : '';
-  $('reviewEmpty').hidden = list.childElementCount > 0;
+        { className: 'row-actions' },
+        actionButton('关联号码', async () => {
+          const phone = ask(`「${u.name || '这个人'}」的手机号（带国家区号，只填数字）：`);
+          if (!phone) return;
+          await call('coop:linkLid', { chatId: u.chatId, phone });
+        }, 'primary small-btn'),
+        actionButton('忽略', () => call('coop:ignoreUnknown', { chatId: u.chatId })),
+      ),
+    );
+  });
+  const unknownN = unknown.length;
+  if (unknownN) unknown.unshift(el('div', { className: 'muted group-note', textContent: 'WhatsApp 隐藏了这些人的号码（@lid 对话），插件查不到。在 WhatsApp 里认出是谁后，填上号码关联。' }));
+  fillGroup('unknown', unknown, unknownN);
+  document.dispatchEvent(new CustomEvent('wa-todo-changed'));
 }
 
 function refresh() {
