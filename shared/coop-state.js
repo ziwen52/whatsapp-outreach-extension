@@ -9,7 +9,8 @@
 // }
 import { KEYS, get, update } from './storage.js';
 
-const DEFAULT = Object.freeze({ takeover: {}, actions: [], pluginSends: {}, notified: {}, stageAt: {}, receipt: {} });
+// revisit（v0.17.0）：号码 → { at, due, days, stage（设定时、应用完建议之后的合作阶段）, name, notified }，AI 建议的回访提醒
+const DEFAULT = Object.freeze({ takeover: {}, actions: [], pluginSends: {}, notified: {}, stageAt: {}, receipt: {}, revisit: {} });
 /** v0.14.0 删掉的字段（停留提醒、回复后跟进），升级时清掉（background/migrate.js）。 */
 export const REMOVED_COOP_FIELDS = Object.freeze(['stageSince', 'lastOut', 'replyFollow']);
 export const ACTIONS_LIMIT = 40;

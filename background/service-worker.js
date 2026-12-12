@@ -84,7 +84,11 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   else if (alarm.name === autoreply.ALARM_AUTOREPLY) autoreply.processDue().catch((err) => log.error(err));
   else if (alarm.name === ALARM_FOLLOWUP) queue.followUpCheck().catch((err) => log.error(err));
   else if (alarm.name === ALARM_PRUNE) pruneBySettings().catch((err) => log.error(err));
-  else if (alarm.name === coop.ALARM_RECEIPT) coop.receiptCheck().catch((err) => log.error(err));
+  else if (alarm.name === coop.ALARM_RECEIPT) {
+    coop.receiptCheck().catch((err) => log.error(err));
+    coop.revisitCheck().catch((err) => log.error(err));
+    aiReply.sweepDrafts().catch((err) => log.error(err));
+  }
   else if (alarm.name === aiReply.ALARM_AI) aiReply.runDue().catch((err) => log.error(err));
 });
 
@@ -147,6 +151,14 @@ const handlers = {
   'ai:clearLog': () => aiReply.clearAiLog(),
   'ai:latest': async (msg) => ({ latest: await aiReply.latestFor(asPhone(msg.phone)) }),
   'ai:status': async (msg) => ({ status: await aiReply.statusFor(asPhone(msg.phone), msg.record || null) }),
+  'ai:drafts': async () => ({ drafts: await aiReply.listDrafts() }),
+  'ai:sendDraft': (msg) => aiReply.sendDraft({ phone: asPhone(msg.phone), id: String(msg.id || ''), text: String(msg.text ?? ''), imageIds: Array.isArray(msg.imageIds) ? msg.imageIds.map(String) : [], chosen: Array.isArray(msg.chosen) ? msg.chosen.map(String) : [], retry: Boolean(msg.retry) }),
+  'ai:confirmSent': (msg) => aiReply.confirmSent({ phone: asPhone(msg.phone), id: String(msg.id || '') }),
+  'ai:applyDraft': (msg) => aiReply.applyDraft({ phone: asPhone(msg.phone), id: String(msg.id || ''), chosen: Array.isArray(msg.chosen) ? msg.chosen.map(String) : [] }),
+  'ai:regenerate': (msg) => aiReply.regenerateDraft({ phone: asPhone(msg.phone), id: String(msg.id || '') }),
+  'ai:discardDraft': (msg) => aiReply.discardDraft({ phone: asPhone(msg.phone), id: String(msg.id || ''), reason: String(msg.reason ?? '').slice(0, 200) }),
+  'ai:dismissHandoff': (msg) => aiReply.dismissHandoff({ phone: asPhone(msg.phone), id: String(msg.id || '') }),
+  'coop:revisitDone': (msg) => coop.revisitDone(asPhone(msg.phone)),
   'ai:getTests': async () => ({ items: await aiReply.getTests() }),
   'ai:saveTest': async (msg) => ({ item: await aiReply.saveTest(msg.test) }),
   'ai:deleteTest': (msg) => aiReply.deleteTest(String(msg.id || '')),

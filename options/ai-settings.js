@@ -1,6 +1,7 @@
-// 设置页「AI 助手」：服务商预设（MiniMax 国际版 / 自定义 OpenAI 兼容接口）、模型、思考深度、API Key（只存本机）、每日上限、影子模式、测试连接、用量。
+// 设置页「AI 助手」：服务商预设（MiniMax 国际版 / 自定义 OpenAI 兼容接口）、模型、思考深度、API Key（只存本机）、每日上限、AI 工作模式（关闭 / 影子 / 草稿确认）、测试连接、用量。
 // v0.16.0：第一次开启要同意「达人的消息会发给 AI 服务商」（aiDataConsentAt；以前只针对测试连接的同意不算）。
 // 保存时向浏览器申请接口地址的访问权限（optional_host_permissions），必须在点击事件里同步发起，所以 saveAi() 一开始就申请。
+import { aiModeOf, AI_MODE_LABEL } from '../shared/ai-reply.js';
 import { KEYS, getSettings, saveSettings, onKeyChanged } from '../shared/storage.js';
 import { aiConfig, endpointOrigin, getApiKey, saveApiKey, maskKey, getAiState, currentUsage, MINIMAX_ENDPOINT, MINIMAX_MODELS, MINIMAX_DEFAULT_MODEL, presetOf, isMiniMaxModel } from '../shared/ai.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -46,7 +47,7 @@ export async function initAiSettings() {
   $('aiEndpoint').value = presetOf(saved) === 'custom' ? saved.aiEndpoint || '' : '';
   $('aiModel').value = saved.aiModel || '';
   $('aiReasoningEffort').value = saved.aiReasoningEffort ?? 'low';
-  $('aiShadowMode').checked = Boolean(saved.aiShadowMode);
+  for (const r of document.querySelectorAll('input[name="aiMode"]')) r.checked = r.value === aiModeOf(saved);
   $('aiApiKey').value = '';
   $('aiDailyLimit').value = saved.aiDailyLimit;
   $('aiTimeoutSec').value = saved.aiTimeoutSec;
@@ -80,7 +81,7 @@ function readForm() {
       aiEndpoint: preset === 'custom' ? typedEndpoint : saved?.aiEndpoint || '', // 选 MiniMax 时保留以前填的自定义地址，切回来还在
       aiModel: model,
       aiReasoningEffort: $('aiReasoningEffort').value,
-      aiShadowMode: $('aiShadowMode').checked,
+      aiMode: document.querySelector('input[name="aiMode"]:checked')?.value || 'off',
       aiDailyLimit: daily,
       aiTimeoutSec: timeout,
     },
@@ -121,7 +122,7 @@ export function saveAi() {
     if (prevOrigin && prevOrigin !== form.origin && chrome.permissions?.remove) await chrome.permissions.remove({ origins: [prevOrigin] }).catch(() => {});
     $('aiConsentNeeded').hidden = !(saved.aiEnabled && !saved.aiDataConsentAt);
     updatePlaceholders();
-    log.step('保存 AI 设置', { result: `${values.aiEnabled ? '开启' : '关闭'}，${values.aiPreset === 'minimax' ? 'MiniMax' : '自定义接口'} ${aiConfig(saved).model || '未填模型'}，思考 ${values.aiReasoningEffort || '不传'}，影子模式${values.aiShadowMode ? '开' : '关'}${typedKey ? '，更新了 API Key' : ''}` });
+    log.step('保存 AI 设置', { result: `${values.aiEnabled ? '开启' : '关闭'}，${values.aiPreset === 'minimax' ? 'MiniMax' : '自定义接口'} ${aiConfig(saved).model || '未填模型'}，思考 ${values.aiReasoningEffort || '不传'}，工作模式 ${AI_MODE_LABEL[values.aiMode] || values.aiMode}${typedKey ? '，更新了 API Key' : ''}` });
     if (!granted && form.origin) return { error: `没有允许访问 ${form.origin.replace('/*', '')}：AI 请求会失败。再点一次保存，在弹窗里选「允许」。` };
     return {};
   })();

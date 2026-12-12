@@ -348,6 +348,11 @@ export function parseConversation(text, now = Date.now()) {
 
 export const MERGE_WAIT_MS = 2 * 60_000;
 
+/** AI 工作模式（v0.17.0，设置 aiMode）：关闭 / 影子模式（只写 AI 日志）/ 草稿确认（我确认后才发送）。 */
+export const AI_MODE = Object.freeze({ OFF: 'off', SHADOW: 'shadow', DRAFT: 'draft' });
+export const AI_MODE_LABEL = Object.freeze({ off: '关闭', shadow: '影子模式', draft: '草稿确认' });
+export const aiModeOf = (settings) => (Object.values(AI_MODE).includes(settings?.aiMode) ? settings.aiMode : AI_MODE.OFF);
+
 /**
  * 真实消息要不要交给 AI（调用前把关）。c：{ aiEnabled, consent, inTable, blacklisted, takeover, blocked, stage }
  * 返回 { ok, reason }（reason 是中文，不含号码）。影子模式开没开由调用方再判断。
@@ -360,7 +365,7 @@ export const AI_SKIP = Object.freeze({
   BLACKLIST: '黑名单',
   TAKEOVER: '人工跟进中',
   BLOCKED: '账号异常',
-  SHADOW_OFF: '影子模式没开',
+  MODE_OFF: 'AI 工作模式是「关闭」',
   GATE: '等我审核',
   REPEAT: '重复链接',
 });
@@ -513,7 +518,8 @@ export function runSelfTests() {
     aiEligibility({ ...base, stage: '不感兴趣' }).reason,
     aiEligibility({ ...base, stage: '' }).reason,
   ], ['AI 未开启', '没有同意新的数据说明', '不在数据表', '黑名单', '人工跟进中', '账号异常', '当前阶段「报名待确认」不由 AI 负责', '当前阶段「人工讲解」不由 AI 负责', '当前阶段「不感兴趣」不由 AI 负责', '当前阶段「空」不由 AI 负责']);
-  check('「最近」里的 AI 状态', [aiStatusText({ scheduled: true }), aiStatusText({ reason: AI_SKIP.TAKEOVER }), aiStatusText({ reason: AI_SKIP.GATE }), aiStatusText({ reason: AI_SKIP.REPEAT }), aiStatusText({ reason: AI_SKIP.SHADOW_OFF })], ['AI 2 分钟后判断', 'AI 不处理：人工跟进中', 'AI 不处理：等我审核', 'AI 不处理：重复链接', 'AI 不处理：影子模式没开']);
+  check('「最近」里的 AI 状态', [aiStatusText({ scheduled: true }), aiStatusText({ reason: AI_SKIP.TAKEOVER }), aiStatusText({ reason: AI_SKIP.GATE }), aiStatusText({ reason: AI_SKIP.REPEAT }), aiStatusText({ reason: AI_SKIP.MODE_OFF })], ['AI 2 分钟后判断', 'AI 不处理：人工跟进中', 'AI 不处理：等我审核', 'AI 不处理：重复链接', 'AI 不处理：AI 工作模式是「关闭」']);
+  check('AI 工作模式', [aiModeOf({ aiMode: 'draft' }), aiModeOf({ aiMode: 'shadow' }), aiModeOf({ aiMode: 'xx' }), aiModeOf({})], ['draft', 'shadow', 'off', 'off']);
   check('合并等待 2 分钟', mergeDue(1000), 121000);
   check('意向选项没定', [intentsUnset({}), intentsUnset({ intentOptions: ['高', '中', '低'] }), intentsUnset({ intentOptions: ['高', '中', '低', '想要其他产品'] })], [true, true, false]);
 

@@ -1,6 +1,7 @@
 // 侧边栏「报表」页：按天统计新建联、跟进、回复、回复率、新增成交（数据来自 shared/events.js 的发送日志）；
 // 下面是「待我审核」三个关卡：现在等着的个数、这段时间审完的个数和平均等了多久（v0.15.0）。
-import { listEvents, buildReport, gateStats, dayKey, REPORT_COLUMNS } from '../shared/events.js';
+import { listEvents, buildReport, gateStats, dayKey, daysBetween, REPORT_COLUMNS } from '../shared/events.js';
+import { draftStats, DRAFT_EVENT } from '../shared/ai-drafts.js';
 import { toCSV } from '../shared/csv.js';
 import * as ds from '../datasource/index.js';
 import { DEAL_STAGE, COOP } from '../datasource/index.js';
@@ -65,13 +66,18 @@ async function refresh() {
   const events = await listEvents(range.from, range.to);
   const report = buildReport(events, range.from, range.to, { dealStage: DEAL_STAGE });
   const gates = gateStats(events, range.from, range.to, COOP.gates);
-  lastReport = { ...report, ...range, gates };
+  const days = new Set(daysBetween(range.from, range.to));
+  const drafts = draftStats(events, (ev) => days.has(dayKey(ev.at)));
+  lastReport = { ...report, ...range, gates, drafts };
   body.replaceChildren();
   foot.replaceChildren();
   // 最新的一天在上面
   for (const row of [...report.rows].reverse()) renderRow(body, row);
   renderRow(foot, report.total);
   await renderGates(gates);
+  const tr = document.createElement('tr');
+  for (const k of Object.values(DRAFT_EVENT)) cell(tr, drafts[k]);
+  $('draftStatsBody').replaceChildren(tr);
 }
 
 /** 关卡统计：正在等的个数（当前数据表）、最久的等了多久、这段时间审完的个数和平均等待。 */
@@ -101,6 +107,7 @@ function exportCsv() {
     const g = lastReport.gates[gate];
     rows.push([gate, g.done, g.avgWaitMs === null ? '' : Math.round(g.avgWaitMs / 60_000)]);
   }
+  rows.push([], ['AI 草稿', ...Object.values(DRAFT_EVENT)], ['', ...Object.values(DRAFT_EVENT).map((k) => lastReport.drafts[k])]);
   // UTF-8 带 BOM：Excel 打开不乱码
   const blob = new Blob(['﻿' + toCSV(rows)], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');

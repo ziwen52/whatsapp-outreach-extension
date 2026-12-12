@@ -305,7 +305,9 @@ function filtered() {
   const action = $('aiLogAction').value;
   const stage = $('aiLogStage').value;
   const bad = $('aiLogBad').checked;
-  return logItems.filter((e) => (!action || e.finalAction === action) && (!stage || e.stage === stage) && (!bad || !e.ok));
+  const source = $('aiLogSource').value;
+  const edited = $('aiLogEdited').checked;
+  return logItems.filter((e) => (!action || e.finalAction === action) && (!stage || e.stage === stage) && (!bad || !e.ok) && (!source || e.source === source) && (!edited || e.edited));
 }
 
 function renderLog() {
@@ -326,7 +328,9 @@ function renderLog() {
           ),
           el('div', {}, el('span', { className: `tag${e.ok ? '' : ' bad'}`, textContent: e.finalAction }), `意向 ${e.intent || '空'} · 阶段 ${e.stageOut || '不变'}${e.receivedDate ? ` · 收货 ${e.receivedDate}` : ''}${e.reason ? ` · ${e.reason}` : ''}`),
           e.lastMsg ? el('div', { className: 'meta', textContent: `达人：${e.lastMsg}` }) : null,
-          e.reply ? el('div', { textContent: `回复：${e.reply}` }) : e.aiReply ? el('div', { className: 'meta', textContent: `AI 写的（没通过）：${e.aiReply}` }) : null,
+          e.reply ? el('div', { textContent: `${e.edited ? 'AI 原文' : '回复'}：${e.reply}` }) : e.aiReply ? el('div', { className: 'meta', textContent: `AI 写的（没通过）：${e.aiReply}` }) : null,
+          e.edited && e.sentText ? el('div', { className: 'sent-edited', textContent: `我实际发出的：${e.sentText}` }) : null,
+          e.outcome ? el('div', { className: 'meta' }, el('span', { className: `tag outcome${/作废|替换|失败/.test(e.outcome) ? ' bad' : ''}`, textContent: e.outcome }), `${e.applied?.length ? ` 应用：${e.applied.join('，')}` : ''}${e.outcomeReason ? ` · ${e.outcomeReason}` : ''}`) : null,
           e.errors?.length ? el('div', { className: 'meta', style: 'color:#c0392b', textContent: `校验：${e.errors.join('；')}` }) : null,
         ),
       ),
@@ -347,8 +351,8 @@ const cell = (v) => {
 $('btnAiLogExport').addEventListener('click', () => {
   const list = filtered();
   if (!list.length) return alert('没有可以导出的记录。');
-  const head = ['时间', '来源', '尾号', '客户名', '阶段', '达人最新消息', 'AI 意向', 'AI 建议阶段', 'AI action', '最终 action', '理由', '最终回复', 'AI 写的回复', '图片', '收货日期', '校验通过', '校验问题', '规则版本', '耗时(秒)', '输入 tokens', '输出 tokens', '模型'];
-  const rows = list.map((e) => [fmtTime(e.at), e.source, e.phone4, e.name, e.stage, e.lastMsg, e.intent, e.stageOut, e.action, e.finalAction, e.reason, e.reply, e.aiReply, (e.images || []).join(' '), e.receivedDate, e.ok ? '是' : '否', (e.errors || []).join('；'), e.rulesVersion, (Number(e.ms || 0) / 1000).toFixed(1), e.tokens?.input ?? '', e.tokens?.output ?? '', e.model].map(cell));
+  const head = ['时间', '来源', '尾号', '客户名', '阶段', '达人最新消息', 'AI 意向', 'AI 建议阶段', 'AI action', '最终 action', '理由', 'AI 原文（最终回复）', '我实际发出的', '我改过', '结果', '结果说明', '应用的建议', 'AI 写的回复（未处理）', '图片', '收货日期', '回访天数', '校验通过', '校验问题', '规则版本', '耗时(秒)', '输入 tokens', '输出 tokens', '模型'];
+  const rows = list.map((e) => [fmtTime(e.at), e.source, e.phone4, e.name, e.stage, e.lastMsg, e.intent, e.stageOut, e.action, e.finalAction, e.reason, e.reply, e.sentText || '', e.edited ? '是' : '', e.outcome || '', e.outcomeReason || '', (e.applied || []).join('，'), e.aiReply, (e.images || []).join(' '), e.receivedDate, e.revisitDays ?? '', e.ok ? '是' : '否', (e.errors || []).join('；'), e.rulesVersion, (Number(e.ms || 0) / 1000).toFixed(1), e.tokens?.input ?? '', e.tokens?.output ?? '', e.model].map(cell));
   const blob = new Blob(['﻿' + toCSV([head, ...rows])], { type: 'text/csv;charset=utf-8' });
   const a = el('a', { href: URL.createObjectURL(blob), download: `AI日志-${fmtTime(Date.now()).replace(/[: ]/g, '-')}.csv` });
   a.click();
@@ -360,8 +364,7 @@ $('btnAiLogClear').addEventListener('click', async () => {
   await call('ai:clearLog');
   await loadLog();
 });
-for (const id of ['aiLogAction', 'aiLogStage']) $(id).addEventListener('change', renderLog);
-$('aiLogBad').addEventListener('change', renderLog);
+for (const id of ['aiLogAction', 'aiLogStage', 'aiLogSource', 'aiLogBad', 'aiLogEdited']) $(id).addEventListener('change', renderLog);
 
 // ---------- 启动 ----------
 

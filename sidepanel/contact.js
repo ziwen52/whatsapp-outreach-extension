@@ -6,6 +6,7 @@ import { KEYS, get, getSettings } from '../shared/storage.js';
 import { getCoopState, takeoverText } from '../shared/coop-state.js';
 import { normalizePhone, asPhone } from '../shared/phone.js';
 import { withTimeout } from '../content/drivers/common.js';
+import { draftOf, draftCard } from './drafts.js';
 import { createLogger } from '../shared/logger.js';
 
 const log = createLogger('当前对话');
@@ -170,22 +171,38 @@ async function renderAiStatus() {
   box.hidden = !st?.aiEnabled;
   if (box.hidden) return;
   box.classList.toggle('no', !st.ok);
-  box.textContent = st.ok ? `AI：可以处理${st.shadow ? '（影子模式开着：对方停 2 分钟后判断，只写 AI 日志）' : '（影子模式没开，不会调用）'}` : `AI 不处理：${st.reason}`;
+  const how = { shadow: '（影子模式：对方停 2 分钟后判断，只写 AI 日志）', draft: '（草稿确认：对方停 2 分钟后写草稿，你确认后才发送）' }[st.mode] || '（AI 工作模式是「关闭」，不会调用）';
+  box.textContent = st.ok ? `AI：可以处理${how}` : `AI 不处理：${st.reason}`;
+}
+
+/** 当前打开的达人有 AI 草稿时直接显示在卡片里（和「AI 草稿」列表共用编辑内容）。正在编辑时不重画。 */
+let shownDraft = '';
+function renderDraft() {
+  const box = $('contactDraft');
+  const d = record ? draftOf(record.手机号) : null;
+  const key = d ? `${d.id}|${d.status}|${d.error || ''}|${Math.floor((Date.now() - d.at) / 60_000)}` : '';
+  if (key === shownDraft) return;
+  if (box.contains(document.activeElement) && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)) return;
+  shownDraft = key;
+  box.hidden = !d;
+  box.replaceChildren(...(d ? [draftCard(d, { inContact: true })] : []));
 }
 
 /** 这位达人最近一次 AI 判断（影子模式，v0.16.0）：只是给我对照，插件没有发送也没有改表。 */
 async function renderAi() {
   await renderAiStatus();
+  renderDraft();
   const box = $('contactAi');
   const phone = record?.手机号 || '';
-  const a = phone ? (await get(KEYS.AI_STATE, {}))?.latest?.[phone] : null;
+  // 有草稿时卡片里已经显示了，不再重复最近一次判断
+  const a = phone && !draftOf(phone) ? (await get(KEYS.AI_STATE, {}))?.latest?.[phone] : null;
   box.hidden = !a;
   if (!a) return;
   const d = new Date(a.at);
   const when = `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   const head = document.createElement('div');
   head.className = 'ai-head';
-  head.textContent = `AI 判断（影子模式，${when}，没有发送）：${a.action}${a.ok ? '' : '（校验没通过）'}`;
+  head.textContent = `AI 判断（${a.draft ? '草稿确认' : '影子模式'}，${when}${a.draft ? '' : '，没有发送'}）：${a.action}${a.ok ? '' : '（校验没通过）'}`;
   const detail = document.createElement('div');
   detail.textContent = `意向 ${a.intent || '空'} · 阶段 ${a.stageOut || '不变'}${a.reason ? ` · ${a.reason}` : ''}`;
   const parts = [head, detail];
@@ -225,3 +242,9 @@ ds.onChange(() => {
 document.addEventListener('visibilitychange', () => refresh());
 setInterval(refresh, POLL_MS);
 refresh();
+
+// 草稿变了（发送、作废、新草稿）：马上更新卡片
+document.addEventListener('wa-drafts-changed', () => {
+  shownDraft = '';
+  renderDraft();
+});

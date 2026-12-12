@@ -6,6 +6,7 @@
 //   → 人工跟进 takeoverHours 小时（或永久）：这段时间他再发消息不通知我（以后的自动回复也不回），数据表「人工跟进」列写「人工跟进中（至 …）」；
 //   清空这一列、或在侧边栏 / 数据表点「结束」即结束。
 // 合作阶段「人工讲解」本身就是永久人工（schema.js 里 talker: 'human'，v0.16 的 AI 不回复），离开这个阶段自动解除，不写「人工跟进」列。
+import { revisitTick, OUTCOME } from '../shared/ai-drafts.js';
 import * as ds from '../datasource/index.js';
 import { COOP, BY, mapOldStage } from '../datasource/index.js';
 import { getSettings } from '../shared/storage.js';
@@ -54,15 +55,33 @@ export async function notify(key, title, message, { throttleMs = 0, group = '', 
   return true;
 }
 
-/** 点通知：切到 WhatsApp 网页版。 */
+/**
+ * 点通知：切到 WhatsApp 网页版；按号码分组的通知（达人发来消息、AI 草稿、需要你处理）同时打开这个对话，并试着打开侧边栏
+ * （chrome.sidePanel.open 要求用户操作触发，点通知算不算取决于 Chrome 版本，打不开就只记日志）。
+ */
 export async function onNotificationClicked(id) {
   if (!String(id).startsWith(NOTIFY_PREFIX)) return;
-  const [tab] = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
-  if (tab) {
-    await chrome.tabs.update(tab.id, { active: true });
-    await chrome.windows.update(tab.windowId, { focused: true });
-  }
   chrome.notifications.clear(id).catch(() => {});
+  const [tab] = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
+  if (!tab) return;
+  // 侧边栏要先开（第一个 await 之后用户操作可能就失效了）
+  if (chrome.sidePanel?.open) {
+    chrome.sidePanel.open({ windowId: tab.windowId }).then(
+      () => log.step('点通知打开了侧边栏'),
+      (err) => log.step('点通知没能打开侧边栏', { result: err?.message || String(err) }),
+    );
+  }
+  const phone = String(id).match(/^wa-outreach:group:(\d{6,15})$/)?.[1] || '';
+  if (phone) {
+    try {
+      await openChat(phone);
+      return;
+    } catch (err) {
+      log.warn('点通知打开对话失败', err.message);
+    }
+  }
+  await chrome.tabs.update(tab.id, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true });
 }
 
 const who = (r) => r?.客户名 || r?.手机号 || '';
@@ -77,16 +96,18 @@ export async function undoAction(id) {
   const action = state.actions.find((a) => a.id === id);
   if (!action) throw new Error('找不到这条动作（可能已经太旧了）');
   if (action.undone) throw new Error('这条已经撤销过了');
-  if (!action.prev) throw new Error('这条动作不能撤销');
+  if (!action.prev && !action.revisitAt) throw new Error('这条动作不能撤销');
   const record = await recordByPhone(action.phone);
   if (!record) throw new Error('数据表里找不到这位达人了');
-  const { 合作阶段: stage, ...rest } = action.prev;
+  const { 合作阶段: stage, ...rest } = action.prev || {};
   const after = action.next?.合作阶段;
   if (stage !== undefined && after !== undefined && mapOldStage(record.合作阶段) !== after) {
     throw new Error(`合作阶段后来又改成了「${mapOldStage(record.合作阶段) || '空'}」，不能撤销这一步`);
   }
   if (stage !== undefined) await ds.changeStage(record, stage, { by: BY.ME, reason: `撤销：${action.label}`, fields: rest });
   else if (Object.keys(rest).length) await ds.updateRecord(record.id, rest);
+  // 应用 AI 建议时设的回访：还是那一次设的就一起撤掉
+  if (action.revisitAt) await patchCoopState((s) => (s.revisit?.[action.phone]?.at === action.revisitAt ? { revisit: Object.fromEntries(Object.entries(s.revisit).filter(([p]) => p !== action.phone)) } : {}));
   await patchCoopState((s) => ({ actions: s.actions.map((a) => (a.id === id ? { ...a, undone: true } : a)) }));
   log.step('撤销动作', { phone: action.phone, result: action.label });
   return {};
@@ -184,6 +205,54 @@ export async function receiptAsked(phone) {
   return {};
 }
 
+// ---------- AI 建议的回访（v0.17.0） ----------
+
+/** 取消回访（我点「已回访」、发出新的草稿、对方又发来消息、阶段变了）。返回取消掉的记录。 */
+export async function cancelRevisit(phone, reason = '') {
+  const removed = await patchCoopState((s) => {
+    const entry = s.revisit?.[phone];
+    if (!entry) return { result: null };
+    return { revisit: Object.fromEntries(Object.entries(s.revisit).filter(([p]) => p !== phone)), result: entry };
+  });
+  if (removed) log.step('取消回访', { phone, result: reason });
+  return removed;
+}
+
+/** 「待我审核」里点「已回访」。 */
+export async function revisitDone(phone) {
+  await cancelRevisit(phone, '我点了「已回访」');
+  return {};
+}
+
+/** 达人又主动发来消息：取消回访，并通知我（注明之前设了回访）。 */
+export async function revisitOnMessage(phone, record) {
+  const entry = await cancelRevisit(phone, '对方又发来消息');
+  if (!entry) return false;
+  await notify(`revisit-msg:${phone}`, `${who(record) || entry.name || phone} 又发来消息（之前设了回访）`, `原来打算 ${new Date(entry.due).toLocaleDateString('zh-CN')} 回访，回访已取消。`, { group: phone, important: true });
+  return true;
+}
+
+/** 30 分钟复查（和问收货同一个闹钟）：阶段变了 / 记录没了 → 取消；到期 → 通知一次，列进「待我审核」。 */
+export async function revisitCheck(now = Date.now()) {
+  const state = await getCoopState();
+  const phones = Object.keys(state.revisit || {});
+  if (!phones.length) return 0;
+  const records = await ds.listAll();
+  let fired = 0;
+  for (const phone of phones) {
+    const entry = state.revisit[phone];
+    const record = records.find((r) => r.手机号 === phone) || null;
+    const t = revisitTick(entry, record ? { ...record, 合作阶段: mapOldStage(record.合作阶段) } : null, now);
+    if (t.action === 'cancel') await cancelRevisit(phone, t.reason);
+    else if (t.action === 'fire') {
+      await patchCoopState((s) => (s.revisit?.[phone]?.at === entry.at ? { revisit: { ...s.revisit, [phone]: { ...entry, notified: true } } } : {}));
+      await notify(`revisit:${phone}:${entry.at}`, `该回访 ${who(record) || entry.name}`, `AI 建议 ${entry.days} 天后回访，今天到期。处理后在侧边栏「待我审核」里点「已回访」。`);
+      fired += 1;
+    }
+  }
+  return fired;
+}
+
 // ---------- 跳到聊天 ----------
 
 const WA_URL_PATTERN = 'https://web.whatsapp.com/*';
@@ -269,6 +338,7 @@ export async function onOutgoing(msg) {
   if (!phone) return { takeover: false };
   if (await consumePluginEcho(phone, msg.text, msg.msgType)) return { takeover: false };
   await aiReply.cancelPending(phone); // 我手动回复了：取消等着的 AI 判断
+  await aiReply.dropDraft(phone, OUTCOME.TAKEOVER, '我在 WhatsApp 里手动回复了');
   const settings = await getSettings();
   const record = await recordByPhone(phone);
   if (settings.autoReplyOnlyKnown && !record) return { takeover: false };

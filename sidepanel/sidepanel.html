@@ -46,7 +46,14 @@
       <button id="btnAddContact" type="button">添加到数据表</button>
     </div>
     <div id="contactAi" class="contact-ai" hidden></div>
+    <div id="contactDraft" class="contact-draft" hidden></div>
     <p id="contactHint" class="hint"></p>
+  </section>
+
+  <section id="draftCard" class="card review-card draft-card" hidden>
+    <div class="label">AI 草稿<span id="draftCount"></span> <span class="muted">（确认后才发送；点名字打开对话）</span></div>
+    <p id="draftEmpty" class="muted">暂时没有 AI 草稿。达人发来消息、停 2 分钟后，AI 写好的回复会放在这里。</p>
+    <div id="draftList"></div>
   </section>
 
   <section id="reviewCard" class="card review-card">
@@ -186,6 +193,15 @@
         <tbody id="gateBody"></tbody>
       </table>
     </div>
+    <div class="label gate-title">AI 草稿</div>
+    <div class="report-wrap">
+      <table class="report-table">
+        <thead>
+          <tr><th title="这段时间 AI 写好的回复草稿">草稿</th><th title="AI 原文直接发出">原样发送</th><th title="改过文字或去掉了图片再发">编辑后发送</th><th title="只应用建议，没回复">只应用建议</th><th title="点了「不用了」">作废</th><th title="AI 判断要你处理，或校验没通过">转人工</th></tr>
+        </thead>
+        <tbody id="draftStatsBody"></tbody>
+      </table>
+    </div>
     <button id="btnReportExport" type="button">导出 CSV</button>
     <p class="hint">
       回复率 = 收到回复数 ÷ 当天被联系的人数；只统计被插件联系过的客户，客户主动发来的不计入。<br>
@@ -215,5 +231,6 @@
   <script type="module" src="contact.js"></script>
   <script type="module" src="actions.js"></script>
   <script type="module" src="review.js"></script>
+  <script type="module" src="drafts.js"></script>
 </body>
 </html>

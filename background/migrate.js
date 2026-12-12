@@ -29,6 +29,11 @@ export function migrateSettings(cur) {
   if (!cur || typeof cur !== 'object') return { value: cur, notes: [] };
   const value = { ...cur };
   const notes = [];
+  // v0.17.0：影子模式开关换成 AI 工作模式（开着影子模式的升级后仍是影子模式）；要在删掉 aiShadowMode 之前转换
+  if (value.aiShadowMode === true && !value.aiMode) {
+    value.aiMode = 'shadow';
+    notes.push('影子模式开关换成了「AI 工作模式」：影子模式');
+  }
   const removed = REMOVED_SETTINGS.filter((k) => Object.hasOwn(value, k));
   const wasAnthropic = Object.hasOwn(value, 'aiProvider') && value.aiProvider !== 'openai';
   for (const k of removed) delete value[k];
@@ -166,6 +171,9 @@ export function runSelfTests() {
   const s2 = migrateSettings({ aiProvider: 'openai', aiEnabled: true, aiEndpoint: 'https://api.example.com/v1/chat/completions', aiModel: 'm1' });
   check('设置：OpenAI 兼容的保持开启', s2.value.aiEnabled === true && s2.value.aiModel === 'm1' && s2.value.aiEndpoint.startsWith('https://api.example.com'), s2);
   check('设置：没有残留时不改', migrateSettings({ dailyLimit: 30 }).notes.length === 0);
+  const s3 = migrateSettings({ aiShadowMode: true, aiEnabled: true });
+  const s4 = migrateSettings({ aiShadowMode: false });
+  check('v0.17 设置：开着影子模式 → aiMode shadow，删掉旧开关；关着的不设', s3.value.aiMode === 'shadow' && !('aiShadowMode' in s3.value) && s3.value.aiEnabled === true && !('aiMode' in s4.value) && !('aiShadowMode' in s4.value) && migrateSettings(s3.value).notes.length === 0, [s3, s4]);
   check('设置：意向选项 v0.15.0 恢复，不再清掉', s1.value.intentOptions?.[0] === '高', s1.value);
   const lib = {
     version: 1,

@@ -24,6 +24,7 @@ export const EVENT = Object.freeze({
   REVIEW: '审核', // 「待我审核」里的操作：gate 关卡、result 结果（通过 / 不通过 / 退回 / 重录 / 骗子 / 已确认 / 没收到）、reason
   CREATED: '建档', // 主动联系的号码自动建档
   SCAM: '标记骗子', // 合作阶段改成「骗子」，号码进黑名单
+  AI_DRAFT: 'AI 草稿', // v0.17.0：result 生成 / 原样发送 / 编辑后发送 / 只应用建议 / 作废 / 转人工（shared/ai-drafts.js 的 DRAFT_EVENT），不记消息内容
 });
 /** v0.14.0 之前阶段变化记成「意向变化」（报表照样认）。 */
 const LEGACY_STAGE = '意向变化';

@@ -12,7 +12,7 @@ import { createLogger } from '../shared/logger.js';
 const log = createLogger('侧边栏');
 const $ = (id) => document.getElementById(id);
 
-async function call(type, data) {
+export async function call(type, data) {
   const res = await withTimeout(chrome.runtime.sendMessage({ type, ...data }), 60_000, '后台没有响应');
   if (!res?.ok) throw new Error(res?.error || '后台没有响应');
   return res;
@@ -28,14 +28,14 @@ export function waited(ms) {
   return `${Math.floor(h / 24)} 天${h % 24 ? ` ${h % 24} 小时` : ''}`;
 }
 
-const el = (tag, props = {}, ...children) => {
+export const el = (tag, props = {}, ...children) => {
   const e = Object.assign(document.createElement(tag), props);
   e.append(...children.filter((c) => c !== null && c !== undefined && c !== ''));
   return e;
 };
 
 /** 一个按钮：点了执行 fn，失败弹提示。 */
-function actionButton(text, fn, cls = 'small-btn') {
+export function actionButton(text, fn, cls = 'small-btn') {
   const btn = el('button', { type: 'button', className: cls, textContent: text });
   btn.addEventListener('click', async () => {
     btn.disabled = true;
@@ -111,7 +111,7 @@ function buttonsFor(gate, r) {
 }
 
 /** 一条：名字（点了跳到对话）、尾号、等了多久、补充信息、按钮。 */
-function item(r, { wait, badge = wait ? `等了 ${wait}` : '', extra = [], buttons = [] }) {
+export function item(r, { wait, badge = wait ? `等了 ${wait}` : '', extra = [], buttons = [] }) {
   const name = el('a', { href: '#', className: 'review-name', textContent: r.客户名 || r.手机号, title: '在 WhatsApp 里打开对话' });
   name.addEventListener('click', async (e) => {
     e.preventDefault();
@@ -169,7 +169,7 @@ function readChat(phone, lastIncomingAt = 0) {
   return { promise };
 }
 
-function recentBox(phone, lastIncomingAt = 0) {
+export function recentBox(phone, lastIncomingAt = 0) {
   const box = el('div', { className: 'review-msgs' });
   const paint = (c) => {
     if (c.error) return box.replaceChildren(el('div', { className: 'muted', textContent: `读不到最近消息：${c.error}` }));
@@ -273,6 +273,22 @@ export async function renderReview() {
           badge: `下单 ${waited(now - e.orderedAt)}`,
           extra: [el('div', { className: 'muted', textContent: `下单后第 ${e.days[e.sent - 1]} 天的提醒（第 ${e.sent}/${e.days.length} 次）。收到了就把合作阶段改成「${COOP.received}」。` })],
           buttons: [actionButton('已问过', () => call('coop:receiptAsked', { phone }))],
+        }),
+      );
+    }
+  }
+  // AI 建议的回访到期了（v0.17.0）
+  const revisits = Object.entries(coop.revisit || {}).filter(([, e]) => e.due <= now);
+  if (revisits.length) {
+    list.append(el('div', { className: 'review-group', textContent: `该回访（${revisits.length}）` }));
+    for (const [phone, e] of revisits.sort((a, b) => a[1].due - b[1].due)) {
+      const r = records.find((x) => x.手机号 === phone) || { 手机号: phone, 客户名: e.name };
+      count += 1;
+      list.append(
+        item(r, {
+          badge: `到期 ${waited(now - e.due) || '刚刚'}`,
+          extra: [el('div', { className: 'muted', textContent: `AI 建议 ${e.days} 天后回访（当时合作阶段「${e.stage || '空'}」）。阶段变了、对方又发来消息、给 TA 发出新草稿时自动取消。` })],
+          buttons: [actionButton('已回访', () => call('coop:revisitDone', { phone }), 'primary small-btn')],
         }),
       );
     }

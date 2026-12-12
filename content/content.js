@@ -232,14 +232,14 @@
     }
   }
 
-  async function readRecent({ phone, limit = 20, driver }) {
+  async function readRecent({ phone, chatId = '', limit = 20, driver }) {
     try {
       let messages;
       if (driver === 'wajs') {
         const wajs = await loadDriver('wajs');
         const init = await wajs.init();
         if (!init.ok) return { ok: false, error: init.reason };
-        messages = await wajs.getRecentMessages(phone, limit);
+        messages = await wajs.getRecentMessages(phone, limit, { chatId }); // @lid 对话按 chatId 读
       } else {
         const dom = await loadDriver('dom');
         messages = await dom.getRecentMessages(phone, limit);

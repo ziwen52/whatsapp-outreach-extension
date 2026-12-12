@@ -42,7 +42,7 @@ const log = createLogger('自动回复');
 
 export const ALARM_AUTOREPLY = 'wa-outreach:autoreply';
 const LOCK = 'wa-outreach:autoreply';
-const VIA_LABEL = {}; // v0.15：AI 回复的来源说明（「最近动作」里显示）
+const VIA_LABEL = { 'ai-draft': '我确认发送' }; // AI 回复的来源说明（「最近动作」里显示）
 const NOTIFY_MS = 10 * 60_000; // 同一达人「发来消息」的通知 10 分钟内只弹一次
 const MERGE_MS = 2 * 60_000; // 同一达人 2 分钟内连着发的几条合并成一次通知
 const LINKS_MAX = 20; // 每个号码记住最近多少条链接（「待我审核」资料卡片用）
@@ -452,6 +452,7 @@ async function handleIncoming(msg) {
     await patchState((s) => ({
       contacts: contactWith(s, phone, (c) => ({ ...c, firstReplyAt: c.firstReplyAt || at, lastIncomingAt: at })),
     }));
+    if (record) await coop.revisitOnMessage(phone, record); // 设了回访的达人又主动发来消息：取消回访并通知我（v0.17.0）
     let aiNote = ''; // 侧边栏「最近」里的 AI 状态（AI 开着时才有）：「AI 2 分钟后判断」或「AI 不处理：原因」
     const note = (detail) => patchState((s) => ({ recent: withRecent(s.recent, { phone, name, result: '已识别', detail: aiNote ? `${detail}；${aiNote}` : detail }) }));
 
@@ -485,7 +486,7 @@ async function handleIncoming(msg) {
     }
 
     // AI 判断（v0.16.0）：符合条件就排进 2 分钟合并等待；只有影子模式会真正调用，结果只写 AI 日志，不发送、不改表。下面的通知照常
-    const ai = await aiReply.onIncoming(phone, record, at);
+    const ai = await aiReply.onIncoming(phone, record, at, chatId);
     if (ai.aiEnabled) aiNote = aiStatusText(ai);
 
     // 待填报名：报名完全由我确认。对方发来消息时通知我去后台核对（同一人 10 分钟一次，人工接管中也通知）
@@ -510,11 +511,12 @@ async function handleIncoming(msg) {
 }
 
 /**
- * 把一条回复放进待发队列。v0.14.0 暂时没有调用方，v0.15 的 AI 回复会用。
+ * 把一条回复放进待发队列。v0.17.0 的 AI 草稿（我确认发送）用 manual；自动发送留给 v0.18。
  * 返回 null 表示已排队，否则返回没能排队的原因。
  * manual：我在侧边栏确认发送的——不受人工接管、自动回复开关和次数上限限制，马上发送（封禁状态仍然不发）。
+ * draftId：AI 草稿的编号，发送结果报告给 aiReply.draftSendResult（成功才应用建议，失败草稿保留）。
  */
-export function queueReply({ phone, chatId = '', name = '', ruleId = '', ruleLabel = '', text, images = [], stage = '', manual = false, via = '' }) {
+export function queueReply({ phone, chatId = '', name = '', ruleId = '', ruleLabel = '', text, images = [], stage = '', manual = false, via = '', draftId = '' }) {
   return serial(async () => {
     const settings = await getSettings();
     if ((await getRunState()).blocked) return '账号状态异常，已停止自动回复';
@@ -547,6 +549,7 @@ export function queueReply({ phone, chatId = '', name = '', ruleId = '', ruleLab
       tries: 0,
       manual,
       via,
+      draftId,
     };
     log.step(manual ? '确认发送 AI 建议' : 'AI 命中话术，排队回复', { phone, result: `${ruleId || 'AI 草稿'}，${Math.round(delay / 1000)} 秒后` });
     await patchState((s) => ({
@@ -674,6 +677,12 @@ async function sendImages(item, settings) {
   return '';
 }
 
+/** AI 草稿没发出去：草稿保留并标红（可以重试）。 */
+function draftFailed(item, error) {
+  if (!item.draftId) return Promise.resolve();
+  return aiReply.draftSendResult(item, { ok: false, error }).catch((err) => log.error('处理草稿发送结果失败', err.message));
+}
+
 /** 闹钟到点：逐条发送到期的回复（可重复调用）。 */
 export async function processDue() {
   for (;;) {
@@ -683,6 +692,7 @@ export async function processDue() {
     const run = await getRunState();
     if (run.blocked) {
       await release(item, '未回复', '账号状态异常，已停止自动回复');
+      await draftFailed(item, '账号状态异常，已停止发送');
       continue;
     }
     if (!settings.autoReplyEnabled && !item.manual) {
@@ -711,6 +721,7 @@ export async function processDue() {
     if (res.busy) {
       if (item.tries + 1 >= DOM_BUSY_MAX_TRIES) {
         await release(item, '未回复', '发送队列一直在处理任务，DOM 驱动无法插入回复');
+        await draftFailed(item, '发送队列一直在处理任务，DOM 驱动无法插入回复');
       } else {
         await serial(() => patchState((st) => ({ pending: [...st.pending, { ...item, tries: item.tries + 1, dueAt: Date.now() + DOM_BUSY_RETRY_MS }] })));
       }
@@ -732,6 +743,7 @@ export async function processDue() {
           recent: withRecent(st.recent, { phone: item.phone, name: item.name, result: '已自动回复', detail: `「${item.ruleLabel}」${imageNote ? `；${imageNote}` : ''}` }),
         })),
       );
+      if (item.draftId) await aiReply.draftSendResult(item, { ok: true, imageNote }).catch((err) => log.error('处理草稿发送结果失败', err.message));
     } else if (res.possiblySent) {
       log.step('自动回复未确认', { phone: item.phone, level: 'warn', result: `${res.error}（可能已发出，不再重发）` });
       // 可能已经发出：保留占位，不再重发。
@@ -742,8 +754,10 @@ export async function processDue() {
           recent: withRecent(st.recent, { phone: item.phone, name: item.name, result: '回复未确认', detail: `${res.error}（可能已发出，不再重发）` }),
         })),
       );
+      if (item.draftId) await aiReply.draftSendResult(item, { possiblySent: true, error: res.error }).catch((err) => log.error('处理草稿发送结果失败', err.message));
     } else {
       await release(item, '回复失败', res.error || '未知原因');
+      await draftFailed(item, res.error || '未知原因');
     }
   }
   await scheduleProcessing();

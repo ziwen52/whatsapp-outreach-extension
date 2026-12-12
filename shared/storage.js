@@ -24,6 +24,7 @@ export const KEYS = Object.freeze({
   AI_RULES: 'ai_rules', // AI 判断规则和回复规则（当前版本 + 最近 10 个版本，shared/ai-rules.js）
   AI_LOG: 'ai_log', // AI 日志：测试和影子模式的每次判断（最近 1000 条，含消息摘要和回复文字，只存在本机，background/ai-reply.js）
   AI_TESTS: 'ai_tests', // 设置页 AI 测试用例（名称、阶段、对话、期望）
+  AI_DRAFTS: 'ai_drafts', // v0.17.0 草稿确认：号码 → 一份草稿或「需要你处理」（shared/ai-drafts.js，background/ai-reply.js）
   AI_PENDING: 'ai_pending', // 等对方停 2 分钟再调用 AI：号码 → { due, chatId }（background/ai-reply.js）
   STAGE_BACKUP: 'coop_stage_backup_v015', // v0.15.0 迁移前的旧合作阶段（datasource/index.js 的 migrateOldStages，设置页可导出）
   // 发送日志在 events:YYYY-MM-DD、events_days、contacted_phones 键，由 shared/events.js 独占维护
@@ -68,7 +69,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   aiEndpoint: '', // 自定义接口地址（完整的 Chat Completions 地址，例如 https://api.example.com/v1/chat/completions）；MiniMax 预设不用
   aiModel: '', // 模型名称；MiniMax 预设留空时用 MINIMAX_DEFAULT_MODEL
   aiReasoningEffort: 'low', // 思考深度（只对 MiniMax 模型传）：low / medium / high / xhigh / max / off（只有 MiniMax-M3 能关）/ ''（不传）
-  aiShadowMode: false, // 影子模式（v0.16.0）：真实消息也调用 AI，结果只写 AI 日志，不发送、不改数据表
+  aiMode: 'off', // AI 工作模式（v0.17.0）：off 关闭 / shadow 影子模式（只写 AI 日志）/ draft 草稿确认（写好回复放进侧边栏，我确认后才发送）。v0.16 的 aiShadowMode 升级时换成 shadow
   // AI 回复的内容校验（v0.16.0）：内容由我在「回复规则」里约束，下面这些默认关闭
   aiCheckBanned: false, // 禁用词
   aiBannedWords: '', // 禁用词，一行一个（忽略大小写）
@@ -110,6 +111,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * 回复后跟进、停留提醒、自定义用途都删除了。
  */
 export const REMOVED_SETTINGS = Object.freeze([
+  'aiShadowMode', // v0.17.0 换成 aiMode（migrateSettings 先转换再删）
   'fallbackReplyEnabled',
   'fallbackReplyText',
   'replyFollowUpRounds',
