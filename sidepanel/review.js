@@ -1,8 +1,10 @@
-// 侧边栏「待办」页里的「待我审核」（v0.15.0：关卡和人工讲解）、「该问收货」「该回访」「识别到新值」「未识别号码」分组（AI 草稿在 drafts.js）。
-// 按进入阶段的时间排（等得最久的在前），显示等了多久；点名字跳到 WhatsApp 里的对话。
-// 所有操作交给后台（background/coop.js 的 reviewAction 等），合作阶段经过 ds.changeStage，带 by = me。
+// 侧边栏「待办」页里的「待我审核」（v0.18.0 按资料分：主页 / 视频 / 报名，不分先后；另有人工讲解）、「资料齐了」「阶段补判」
+// 「该问收货」「该回访」「识别到新值」「未识别号码」分组（AI 草稿在 drafts.js）。
+// 按变成待审核的时间排（等得最久的在前），显示等了多久；点名字跳到 WhatsApp 里的对话。
+// 所有操作交给后台（background/coop.js 的 reviewAction / startExplain、background/ai-reply.js 的补判），合作阶段经过 ds.changeStage。
 import * as ds from '../datasource/index.js';
-import { COOP } from '../datasource/index.js';
+import { COOP, REVIEW, REVIEW_KEYS, REVIEW_COL, REVIEW_LABEL, reviewOf, mapOldStage } from '../datasource/index.js';
+import { reviewsReady, COLLECTING_STAGES } from '../shared/flow.js';
 import { KEYS, get, onKeyChanged } from '../shared/storage.js';
 import { getCoopState } from '../shared/coop-state.js';
 import { prefixOf, linkOf, findLinks, REVIEW_PREFIX, CHECK_PREFIX, PRODUCT_PREFIX } from '../shared/coop-detect.js';
@@ -56,11 +58,36 @@ const ask = (question, def = '') => {
   return v === null ? null : v.trim();
 };
 
-/** 每个阶段的按钮。r 是记录。 */
-function buttonsFor(gate, r) {
+/**
+ * 「开始讲解产品」（对话页、待办、数据表共用）：还缺资料时列出来让我确认，确认了照样开始。返回是否开始了。
+ */
+export async function startExplain(phone, who = '') {
+  const res = await call('coop:startExplain', { phone });
+  if (res.started) return true;
+  if (!res.missing?.length) return false;
+  if (!confirm(`${who || `尾号 ${String(phone).slice(-4)}`} 还缺：\n${res.missing.map((m) => `· ${m}`).join('\n')}\n\n仍然开始讲解产品？（合作阶段改成「${COOP.manual}」）`)) return false;
+  await call('coop:startExplain', { phone, force: true });
+  return true;
+}
+
+/** 飞书表格缺审核列：这次的审核状态只存在这台电脑。 */
+export function notifyLocal(cols) {
+  alert(`飞书表格缺少列：${cols.join('、')}。\n这次的审核状态只存在这台电脑上，换电脑看不到。请在飞书表格里加上这几列（列名一字不差）。`);
+}
+
+/** 三项资料现在的状态（一行小字）。 */
+export function reviewLine(r) {
+  return el('div', { className: 'muted review-states', textContent: REVIEW_KEYS.map((k) => `${REVIEW_LABEL[k]} ${reviewOf(r, k)}`).join(' · ') });
+}
+
+/** 每一项资料的审核按钮。kind：profile / video / signup / manual，r 是记录。 */
+function buttonsFor(kind, r) {
   const who = r.客户名 || r.手机号;
-  const review = (action, extra = {}) => call('coop:review', { phone: r.手机号, gate, action, ...extra });
-  if (gate === COOP.profileReview) {
+  const review = async (action, extra = {}) => {
+    const res = await call('coop:review', { phone: r.手机号, item: kind, action, ...extra });
+    if (res.local?.length) notifyLocal(res.local);
+  };
+  if (kind === 'profile') {
     return [
       actionButton('通过', async () => {
         const policy = ask(`给 ${who} 的合作政策（必填，会写进「合作政策」列）：`, r.合作政策 || '');
@@ -68,23 +95,23 @@ function buttonsFor(gate, r) {
         if (!policy) throw new Error('合作政策不能为空');
         await review('pass', { policy });
       }, 'primary small-btn'),
+      actionButton('退回', async () => {
+        const reason = ask(`哪里有误？（写进「审核备注」，主页审核改成「${REVIEW.BACK}」，AI 会按原因请对方重发）`);
+        if (reason === null) return;
+        await review('back', { reason });
+      }),
       actionButton('不通过', async () => {
         const reason = ask(`${who} 不通过的原因（写进「审核备注」，合作阶段改为「${COOP.unqualified}」）：`);
         if (reason === null) return;
         await review('reject', { reason });
       }),
-      actionButton('资料有误，退回', async () => {
-        const reason = ask(`哪里有误？（写进「审核备注」，退回「${COOP.collect}」）`);
-        if (reason === null) return;
-        await review('back', { reason });
-      }),
     ];
   }
-  if (gate === COOP.videoReview) {
+  if (kind === 'video') {
     return [
       actionButton('通过', () => review('pass'), 'primary small-btn'),
       actionButton('请对方重录', async () => {
-        const reason = ask(`请 ${who} 重录的原因（写进「审核备注」，退回「${COOP.videoPending}」）：`);
+        const reason = ask(`请 ${who} 重录的原因（写进「审核备注」，视频审核改成「${REVIEW.BACK}」）：`);
         if (reason === null) return;
         await review('redo', { reason });
       }),
@@ -95,16 +122,10 @@ function buttonsFor(gate, r) {
       }, 'danger small-btn'),
     ];
   }
-  if (gate === COOP.signup) {
-    return [
-      actionButton('已确认报名', () => review('confirm'), 'primary small-btn'),
-      actionButton('标记已填写，稍后核对', () => review('filled')),
-    ];
+  if (kind === 'signup') {
+    return [actionButton('确认已报名', () => review('pass'), 'primary small-btn'), actionButton('没收到，退回', () => review('back'))];
   }
-  if (gate === COOP.signupReview) {
-    return [actionButton('已确认收到', () => review('confirm'), 'primary small-btn'), actionButton('没收到，退回', () => review('back'))];
-  }
-  if (gate === COOP.manual) {
+  if (kind === 'manual') {
     return [actionButton('已下单', () => review('ordered'), 'primary small-btn')];
   }
   return [];
@@ -155,11 +176,12 @@ const MEDIA = { image: '[图片]', video: '[视频]', ptv: '[视频]', audio: '[
 const recentCache = new Map();
 const RECENT_TTL = 2 * 60_000;
 const RECENT_SHOW = 5;
+const RECENT_MORE = 30;
 /** 这个号码最近的聊天（双方的都有，从旧到新）：{ at, items } 或 { at, error }。2 分钟内、没有新消息时用缓存。 */
 function readChat(phone, lastIncomingAt = 0) {
   const cached = recentCache.get(phone);
   if (cached && Date.now() - cached.at < RECENT_TTL && cached.at >= lastIncomingAt) return { cached };
-  const promise = call('coop:recentMessages', { phone, limit: 30 })
+  const promise = call('coop:recentMessages', { phone, limit: 60 })
     .then((res) => (res.error ? { at: Date.now(), error: res.error } : { at: Date.now(), items: res.messages || [] }))
     .catch((err) => ({ at: Date.now(), error: err.message }))
     .then((c) => {
@@ -171,13 +193,25 @@ function readChat(phone, lastIncomingAt = 0) {
 
 export function recentBox(phone, lastIncomingAt = 0) {
   const box = el('div', { className: 'review-msgs' });
+  let more = false;
   const paint = (c) => {
     if (c.error) return box.replaceChildren(el('div', { className: 'muted', textContent: `读不到最近消息：${c.error}` }));
-    if (!c.items.some((m) => !m.fromMe)) return box.replaceChildren(el('div', { className: 'muted', textContent: '对方最近没有消息' }));
-    box.replaceChildren(
-      el('div', { className: 'muted', textContent: '对方最近的消息：' }),
-      ...c.items.filter((m) => !m.fromMe).slice(-RECENT_SHOW).map((m) => el('div', { className: 'review-msg' }, el('span', { className: 'muted', textContent: `${fmtTime(m.at)} ` }), String(m.text || '').slice(0, 300) || MEDIA[m.type] || `[${m.type || '消息'}]`)),
-    );
+    const theirs = c.items.filter((m) => !m.fromMe);
+    if (!theirs.length) return box.replaceChildren(el('div', { className: 'muted', textContent: '对方最近没有消息' }));
+    const shown = theirs.slice(-(more ? RECENT_MORE : RECENT_SHOW));
+    const nodes = [
+      el('div', { className: 'muted', textContent: `对方最近的消息（${shown.length}）：` }),
+      ...shown.map((m) => el('div', { className: 'review-msg' }, el('span', { className: 'muted', textContent: `${fmtTime(m.at)} ` }), String(m.text || '').slice(0, 300) || MEDIA[m.type] || `[${m.type || '消息'}]`)),
+    ];
+    if (!more && theirs.length > RECENT_SHOW) {
+      const btn = el('button', { type: 'button', className: 'link-btn', textContent: '显示更多' });
+      btn.addEventListener('click', () => {
+        more = true;
+        paint(c);
+      });
+      nodes.push(btn);
+    }
+    box.replaceChildren(...nodes);
   };
   const { cached, promise } = readChat(phone, lastIncomingAt);
   if (cached) {
@@ -190,12 +224,12 @@ export function recentBox(phone, lastIncomingAt = 0) {
 }
 
 /**
- * 待填报名：报名链接发了没有（按聊天记录判断：进入待填报名之后，我发出的消息里有没有链接；插件没有单独记报名链接）、
- * 对方最近一条消息的时间（后台记的，不用读页面）。
+ * 报名：报名链接发了没有（按聊天记录判断：最近的聊天里我发出的消息里有没有链接；插件没有单独记报名链接）、
+ * 对方最近一条消息的时间（后台记的，不用读页面）。since：变成待审核的时间。
  */
 function signupBox(phone, since, lastIncomingAt = 0) {
   const box = el('div', {});
-  const last = el('div', { className: 'muted', textContent: `对方最近消息：${lastIncomingAt ? fmtTime(lastIncomingAt) : '还没有'}${lastIncomingAt && since && lastIncomingAt > since ? '（进入待填报名之后发的，可以去后台核对）' : ''}` });
+  const last = el('div', { className: 'muted', textContent: `对方最近消息：${lastIncomingAt ? fmtTime(lastIncomingAt) : '还没有'}${lastIncomingAt && since && lastIncomingAt > since ? '（标记待审核之后发的，可以去后台核对）' : ''}` });
   const sent = el('div', { className: 'muted', textContent: '报名链接：正在读取聊天记录…' });
   box.append(sent, last);
   const paint = (c) => {
@@ -203,14 +237,14 @@ function signupBox(phone, since, lastIncomingAt = 0) {
       sent.textContent = `报名链接：读不到聊天记录（${c.error}）`;
       return;
     }
-    const mine = c.items.filter((m) => m.fromMe && (!since || !Number.isFinite(m.at) || m.at >= since) && findLinks(m.text).length);
+    const mine = c.items.filter((m) => m.fromMe && findLinks(m.text).length);
     if (mine.length) {
       const m = mine[mine.length - 1];
       sent.className = 'muted';
       sent.textContent = `报名链接：已发（${fmtTime(m.at)} 我发过链接，按聊天记录判断）`;
     } else {
       sent.className = 'review-warn';
-      sent.textContent = since ? '报名链接：进入待填报名之后还没看到我发过链接' : '报名链接：最近的聊天里没看到我发过链接';
+      sent.textContent = '报名链接：最近的聊天里没看到我发过链接';
     }
   };
   const { cached, promise } = readChat(phone, lastIncomingAt);
@@ -219,27 +253,39 @@ function signupBox(phone, since, lastIncomingAt = 0) {
   return box;
 }
 
-function extraFor(gate, r, contact, enteredAt = null) {
-  if (gate === COOP.signup) return [signupBox(r.手机号, enteredAt, contact?.lastIncomingAt || 0)];
-  if (gate === COOP.profileReview) {
+/** 链接列表（对方发来的、聊天记录里找到的），带时间。 */
+function linksBox(links) {
+  if (!links.length) return null;
+  const fromHistory = links.some((l) => l.history);
+  return el(
+    'div',
+    {},
+    el('div', { className: 'muted', textContent: `${fromHistory ? '对方发来的链接（含历史里找到的）' : '对方发来的链接'}（${links.length}）：` }),
+    ...links.map((l) => el('div', { className: 'review-link' }, el('span', { className: 'muted', textContent: `${fmtTime(l.at)}${l.history ? ' 历史' : ''} ` }), safeLink(l.url) ? anchor(l.url) : l.url)),
+  );
+}
+
+function extraFor(kind, r, contact, since = null) {
+  const lastIn = contact?.lastIncomingAt || 0;
+  const note = r.审核备注 ? el('div', { className: 'muted', textContent: `审核备注：${r.审核备注}` }) : null;
+  if (kind === 'profile') {
     const missing = [!String(r['TK 账号'] ?? '').trim() && '缺 TK 账号', !String(r.亚马逊主页 ?? '').trim() && '缺亚马逊链接'].filter(Boolean);
-    const links = contact?.signals?.links || [];
     return [
+      reviewLine(r),
       missing.length ? el('div', { className: 'review-warn', textContent: `${missing.join(' · ')}（可以照样通过）` }) : null,
       linkLine('亚马逊主页', r.亚马逊主页),
       linkLine('TK 账号', r['TK 账号']),
-      links.length
-        ? el('div', {}, el('div', { className: 'muted', textContent: `对方发来的链接（${links.length}）：` }), ...links.map((l) => el('div', { className: 'review-link' }, el('span', { className: 'muted', textContent: `${fmtTime(l.at)} ` }), safeLink(l.url) ? anchor(l.url) : l.url)))
-        : null,
-      recentBox(r.手机号, contact?.lastIncomingAt || 0),
+      linksBox(contact?.signals?.links || []),
+      recentBox(r.手机号, lastIn),
     ].filter(Boolean);
   }
-  if (gate === COOP.videoReview) return [el('div', { className: 'muted', textContent: '视频在 WhatsApp 对话里，点名字打开后核对。' })];
-  if (r.审核备注) return [el('div', { className: 'muted', textContent: `审核备注：${r.审核备注}` })];
-  return [];
+  if (kind === 'video') {
+    const at = contact?.signals?.video?.at;
+    return [reviewLine(r), el('div', { className: 'muted', textContent: `视频在 WhatsApp 对话里${at ? `（${fmtTime(at)} 发来的）` : ''}，点名字打开后核对。` }), note, recentBox(r.手机号, lastIn)].filter(Boolean);
+  }
+  if (kind === 'signup') return [reviewLine(r), signupBox(r.手机号, since, lastIn)];
+  return [reviewLine(r), note].filter(Boolean);
 }
-
-const SECTIONS = [COOP.profileReview, COOP.videoReview, COOP.signup, COOP.signupReview, COOP.manual];
 
 /** 「待办」里的一个分组：没有内容整个隐藏；n 是标题上的数量（也计入「待办」标签上的总数）。 */
 function fillGroup(key, nodes, n = nodes.length) {
@@ -255,22 +301,49 @@ export async function renderReview() {
   const now = Date.now();
   const enteredAt = (r) => {
     const s = coop.stageAt[r.手机号];
-    return s && s.stage === r.合作阶段 ? s.at : null;
+    return s && s.stage === mapOldStage(r.合作阶段) ? s.at : null;
   };
-  // 待我审核：资料 / 视频 / 报名关卡和人工讲解（人工讲解是长期人工阶段，不计入数量）
+  // 待我审核：主页 / 视频 / 报名各一组（按变成待审核的时间），最后是人工讲解（长期人工阶段，不计入数量）
   const review = [];
   let reviewN = 0;
-  for (const gate of SECTIONS) {
+  const scanPhones = [];
+  for (const kind of REVIEW_KEYS) {
+    const col = REVIEW_COL[kind];
     const rows = records
-      .filter((r) => r.合作阶段 === gate)
-      .map((r) => ({ r, at: enteredAt(r) }))
+      .filter((r) => reviewOf(r, kind) === REVIEW.PENDING && !COOP.endStages.includes(mapOldStage(r.合作阶段)))
+      .map((r) => ({ r, at: coop.reviewAt[r.手机号]?.[col] ?? null }))
       .sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
     if (!rows.length) continue;
-    reviewN += gate === COOP.manual ? 0 : rows.length;
-    review.push(el('div', { className: 'review-group', textContent: `${gate}（${rows.length}）` }));
-    for (const { r, at } of rows.slice(0, 20)) review.push(item(r, { wait: at ? waited(now - at) : '', extra: extraFor(gate, r, ar?.contacts?.[r.手机号], at), buttons: buttonsFor(gate, r) }));
+    reviewN += rows.length;
+    review.push(el('div', { className: 'review-group', textContent: `${REVIEW_LABEL[kind]}（${rows.length}）` }));
+    for (const { r, at } of rows.slice(0, 20)) {
+      review.push(item(r, { wait: at ? waited(now - at) : '', extra: extraFor(kind, r, ar?.contacts?.[r.手机号], at), buttons: buttonsFor(kind, r) }));
+      scanPhones.push(r.手机号);
+    }
+  }
+  const manual = records
+    .filter((r) => mapOldStage(r.合作阶段) === COOP.manual)
+    .map((r) => ({ r, at: enteredAt(r) }))
+    .sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
+  if (manual.length) {
+    review.push(el('div', { className: 'review-group', textContent: `${COOP.manual}（${manual.length}）` }));
+    for (const { r, at } of manual.slice(0, 20)) review.push(item(r, { wait: at ? waited(now - at) : '', extra: extraFor('manual', r, ar?.contacts?.[r.手机号], at), buttons: buttonsFor('manual', r) }));
   }
   fillGroup('review', review, reviewN);
+  scanHistoryOnce(scanPhones);
+  // 资料齐了：三项都已通过、还在已建联 / 收集资料（v0.18.0）
+  const ready = records
+    .filter((r) => reviewsReady(r) && COLLECTING_STAGES.includes(mapOldStage(r.合作阶段)))
+    .map((r) =>
+      item(r, {
+        badge: coop.readyNotified[r.手机号] ? `齐了 ${waited(now - coop.readyNotified[r.手机号]) || '刚刚'}` : '',
+        extra: [reviewLine(r), r.合作政策 ? el('div', { className: 'muted', textContent: `合作政策：${r.合作政策}` }) : null].filter(Boolean),
+        buttons: [actionButton('开始讲解产品', () => startExplain(r.手机号, r.客户名), 'primary small-btn')],
+      }),
+    );
+  fillGroup('ready', ready);
+  // 阶段补判：AI 对空阶段老联系人的判断，等我确认（v0.18.0）
+  await renderInits(records);
   // 该问收货
   const receipt = Object.entries(coop.receipt)
     .filter(([, e]) => e.dueAt)
@@ -335,10 +408,97 @@ export async function renderReview() {
   document.dispatchEvent(new CustomEvent('wa-todo-changed'));
 }
 
-function refresh() {
-  renderReview().catch((err) => log.error('显示「待我审核」失败', err));
+// 显示资料卡片时扫描一次聊天历史（后台同一号码 24 小时一次；这里每个侧边栏页面每个号码只发一次）
+const scanned = new Set();
+function scanHistoryOnce(phones) {
+  for (const phone of phones) {
+    if (scanned.has(phone)) continue;
+    scanned.add(phone);
+    call('history:scan', { phone }).catch((err) => log.warn('扫描聊天历史失败', err.message));
+  }
 }
 
+// ---------- 阶段补判（v0.18.0） ----------
+
+const initEditing = new Map(); // 正在编辑的补判回复：号码 → 文字（重画时保留）
+
+async function renderInits(records) {
+  let items = [];
+  try {
+    items = (await call('ai:inits', {})).items || [];
+  } catch (err) {
+    log.warn('读取阶段补判失败', err.message);
+  }
+  const nodes = items.map((it) => initCard(it, records.find((r) => r.手机号 === it.phone) || { 手机号: it.phone, 客户名: it.name }));
+  fillGroup('init', nodes);
+}
+
+function initCard(it, r) {
+  const option = (key, label) => {
+    const box = el('input', { type: 'checkbox', checked: true });
+    box.dataset.key = key;
+    return el('label', { className: 'draft-sugg-item' }, box, ` ${label}`);
+  };
+  const extra = [];
+  if (!it.ok) {
+    extra.push(el('div', { className: 'review-warn', textContent: `校验没通过：${(it.errors || []).join('；')}` }));
+    return item(r, { badge: 'AI 补判', extra, buttons: [actionButton('忽略', () => call('ai:ignoreInit', { phone: it.phone, id: it.id }))] });
+  }
+  if (it.reason) extra.push(el('div', { className: 'muted', textContent: `AI：${it.reason}` }));
+  const checks = el('div', { className: 'draft-sugg' }, el('div', { className: 'muted', textContent: '勾选的会写进数据表：' }), option('stage', `合作阶段 → ${it.stage}（必选）`));
+  const pending = Object.entries(it.reviews || {})
+    .filter(([, v]) => v === REVIEW.PENDING)
+    .map(([c]) => c);
+  if (pending.length) checks.append(option('reviews', `${pending.join('、')} → 待审核（进「待我审核」）`));
+  if (it.intent && it.intent !== String(r.意向 ?? '').trim()) checks.append(option('intent', `意向 → ${it.intent}`));
+  extra.push(checks);
+  let text = null;
+  if (it.reply) {
+    text = el('textarea', { className: 'draft-text', rows: 4, value: initEditing.get(it.phone) ?? it.reply });
+    text.addEventListener('input', () => initEditing.set(it.phone, text.value));
+    extra.push(el('div', { className: 'muted', textContent: 'AI 写的回复（可以改）：' }), text);
+  } else extra.push(el('div', { className: 'muted', textContent: it.lastFromThem ? 'AI 认为现在不用回复。' : '最后一条是我发的，不用回复。' }));
+  const imgs = (it.images || []).map((i) => {
+    const box = el('input', { type: 'checkbox', checked: true });
+    box.dataset.img = i.id;
+    return el('label', { className: 'draft-sugg-item' }, box, ` 图片：${i.name}`);
+  });
+  if (imgs.length) extra.push(el('div', { className: 'draft-sugg' }, ...imgs));
+  const chosen = () => [...checks.querySelectorAll('input[data-key]')].filter((b) => b.checked).map((b) => b.dataset.key);
+  const imageIds = () => imgs.map((l) => l.querySelector('input')).filter((b) => b.checked).map((b) => b.dataset.img);
+  const confirmInit = async (send) => {
+    if (!chosen().includes('stage')) throw new Error('要先勾选合作阶段');
+    const res = await call('ai:confirmInit', { phone: it.phone, id: it.id, chosen: chosen(), send, text: text?.value || '', imageIds: imageIds() });
+    initEditing.delete(it.phone);
+    if (res.sendError) alert(`阶段已经写进表格，但回复没发出去：${res.sendError}`);
+  };
+  const buttons = [];
+  if (text) buttons.push(actionButton('确认并发送', () => confirmInit(true), 'primary small-btn'));
+  buttons.push(actionButton(text ? '只确认，不回复' : '确认', () => confirmInit(false), text ? 'small-btn' : 'primary small-btn'));
+  buttons.push(
+    actionButton('忽略', async () => {
+      await call('ai:ignoreInit', { phone: it.phone, id: it.id });
+      initEditing.delete(it.phone);
+    }),
+  );
+  return item(r, { badge: 'AI 补判', extra, buttons });
+}
+
+let painting = false;
+function refresh() {
+  // 正在编辑补判回复时不重画（和草稿一样）
+  const active = document.activeElement;
+  if (active?.tagName === 'TEXTAREA' && active.closest?.('#initList')) return;
+  if (painting) return;
+  painting = true;
+  renderReview()
+    .catch((err) => log.error('显示「待我审核」失败', err))
+    .finally(() => {
+      painting = false;
+    });
+}
+
+onKeyChanged(KEYS.AI_INIT, refresh);
 onKeyChanged(KEYS.COOP_STATE, refresh);
 onKeyChanged(KEYS.AUTOREPLY_STATE, refresh);
 ds.onChange(refresh);

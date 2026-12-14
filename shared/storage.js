@@ -27,7 +27,13 @@ export const KEYS = Object.freeze({
   UI_COLLAPSED: 'ui_collapsed', // 侧边栏各分组的展开 / 收起（分组名 → true 展开 / false 收起）
   UI_FOCUS: 'ui_focus', // 点桌面通知时让侧边栏切到「对话」：{ tab, at }
   AI_DRAFTS: 'ai_drafts', // v0.17.0 草稿确认：号码 → 一份草稿或「需要你处理」（shared/ai-drafts.js，background/ai-reply.js）
+  AI_INIT: 'ai_init', // v0.18.0 AI 补判的结果，等我确认：号码 → { id, at, stage, reviews, intent, action, reply, images, reason, ok, errors }（background/ai-reply.js）
+  AI_INIT_IGNORED: 'ai_init_ignored', // 我点了「忽略」的补判：号码 → 时间（收到消息时不再自动补判；批量补判照样包括）
+  HISTORY_SCAN: 'history_scan', // v0.18.0 扫描聊天历史的时间：号码 → 时间（同一号码 24 小时一次，background/history-scan.js）
+  BATCH_JOB: 'batch_job', // v0.18.0 批量扫描 / 批量补判的进度：{ id, kind, phones, done, found, errors, stop, startedAt, finishedAt }
   AI_PENDING: 'ai_pending', // 等对方停 2 分钟再调用 AI：号码 → { due, chatId }（background/ai-reply.js）
+  STAGE_BACKUP_V018: 'coop_stage_backup_v018', // v0.18.0 迁移前的旧合作阶段和审核列（datasource/index.js 的 migrateV018Stages，设置页可导出）
+  REVIEW_LOCAL: 'review_local', // 飞书表格缺少「主页审核」「视频审核」「报名审核」列时，审核状态存在这里：号码 → { 列名: 值 }（v0.18.0）
   STAGE_BACKUP: 'coop_stage_backup_v015', // v0.15.0 迁移前的旧合作阶段（datasource/index.js 的 migrateOldStages，设置页可导出）
   // 发送日志在 events:YYYY-MM-DD、events_days、contacted_phones 键，由 shared/events.js 独占维护
 });
@@ -80,6 +86,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   aiMaxReplyChars: 600,
   aiBlockUrls: true, // 拦截 AI 自己写的网址（只允许 {报名链接}、{品牌链接} 替换出来的），默认开
   aiDailyLimit: 200, // 每天最多调用次数
+  aiChatLimit: 40, // 发给 AI 的最近聊天条数（v0.18.0，20~100）
+  aiDraftDuringTakeover: true, // 人工跟进中也生成草稿 / 影子判断（v0.18.0，草稿标「你正在跟进」；我手动回复照样作废草稿）
   aiTimeoutSec: 30, // 每次请求的超时（秒）
   // 达人合作流程（v0.15.0）
   autoCreateInbound: true, // 不在数据表里的号码主动发来消息：自动建档（来源「主动联系」，合作阶段「收集资料」）

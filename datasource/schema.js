@@ -28,6 +28,9 @@ export const COLUMNS = Object.freeze([
   '亚马逊主页', // 达人的亚马逊店铺 / 个人主页链接（v0.15.0）
   '合作政策', // 资料审核通过时填写（v0.15.0）
   '审核备注', // 审核不通过、退回的原因（v0.15.0）
+  '主页审核', // 亚马逊主页 / TK 账号：未提供 / 待审核 / 已通过 / 退回（v0.18.0，三项资料不分先后）
+  '视频审核', // 验证视频：同上
+  '报名审核', // 报名表：同上
   '下单时间', // 改成「已下单」时自动填（v0.15.0）
   '收货时间', // 改成「已收货」时自动填（v0.15.0）
   '款式/颜色',
@@ -65,20 +68,15 @@ export const STATUS = Object.freeze({
 export const SOURCE = Object.freeze({ OPENER: '开场白', INBOUND: '主动联系' });
 
 /**
- * 达人合作流程（「合作阶段」列，v0.15.0 起固定，不能自定义）。每个阶段的属性：
- * - gate：关卡，等我审核（侧边栏「待我审核」）；达人再发消息只通知我，不自动推进；
+ * 达人合作流程（「合作阶段」列，固定，不能自定义；v0.18.0 起三项资料不分先后，不再有审核关卡阶段）。每个阶段的属性：
+ * - gate：关卡（v0.18.0 起没有关卡阶段，审核看「主页审核」「视频审核」「报名审核」三列）；
  * - talker：谁来聊，'ai'（v0.16 起 AI 可以回复）/ 'human'（只有我）；
  * - stopFollowUp：开场白之后的 N 轮跟进停止。
  */
 export const FLOW = Object.freeze([
   { name: '已建联', gate: false, talker: 'ai', stopFollowUp: false },
-  { name: '收集资料', gate: false, talker: 'ai', stopFollowUp: false },
-  { name: '资料待审核', gate: true, talker: 'human', stopFollowUp: true },
-  { name: '待验证视频', gate: false, talker: 'ai', stopFollowUp: true },
-  { name: '视频待审核', gate: true, talker: 'human', stopFollowUp: true },
-  { name: '待填报名', gate: false, talker: 'ai', stopFollowUp: true },
-  { name: '报名待确认', gate: true, talker: 'human', stopFollowUp: true },
-  { name: '人工讲解', gate: false, talker: 'human', stopFollowUp: true },
+  { name: '收集资料', gate: false, talker: 'ai', stopFollowUp: false }, // 亚马逊主页、验证视频、报名表，先给哪个都行
+  { name: '人工讲解', gate: false, talker: 'human', stopFollowUp: true }, // 我决定什么时候开始讲解产品
   { name: '已下单', gate: false, talker: 'ai', stopFollowUp: true },
   { name: '已收货', gate: false, talker: 'ai', stopFollowUp: true },
 ].map(Object.freeze));
@@ -108,12 +106,7 @@ export const COOP = Object.freeze({
   gates: Object.freeze([...FLOW, ...FLOW_END].filter((x) => x.gate).map((x) => x.name)),
   stop: Object.freeze([...FLOW, ...FLOW_END].filter((x) => x.stopFollowUp).map((x) => x.name)),
   first: '已建联', // 第一次发出开场白
-  collect: '收集资料', // 要亚马逊主页和 TK 账号；主动联系的新号码也从这里开始
-  profileReview: '资料待审核',
-  videoPending: '待验证视频',
-  videoReview: '视频待审核',
-  signup: '待填报名',
-  signupReview: '报名待确认',
+  collect: '收集资料', // 亚马逊主页、验证视频、报名表三项不分先后；主动联系的新号码也从这里开始
   manual: '人工讲解', // 永久人工：AI 不回复，离开这个阶段自动解除
   ordered: '已下单',
   received: '已收货',
@@ -129,8 +122,8 @@ export const COOP_END_STAGES = FLOW_END_STAGES;
 export const COOP_STOP = COOP.stop;
 export const COOP_REFUSED = COOP.refused;
 
-/** 旧合作阶段 → 新流程（v0.15.0 迁移）。表里没有的值（自定义过的、已经是新名字的）不动。 */
-export const OLD_STAGE_MAP = Object.freeze({
+/** v0.15.0 迁移的旧合作阶段 → 新流程。 */
+export const V015_STAGE_MAP = Object.freeze({
   有意向: '收集资料',
   已确认: '人工讲解',
   待寄样: '人工讲解',
@@ -139,20 +132,68 @@ export const OLD_STAGE_MAP = Object.freeze({
   已完成: '已收货',
 });
 
+/** 旧合作阶段 → 新流程（v0.15.0 的 + v0.18.0 删掉的五个审核阶段都并进收集资料）。表里没有的值（自定义过的、已经是新名字的）不动。 */
+export const OLD_STAGE_MAP = Object.freeze({
+  ...V015_STAGE_MAP,
+  资料待审核: '收集资料',
+  待验证视频: '收集资料',
+  视频待审核: '收集资料',
+  待填报名: '收集资料',
+  报名待确认: '收集资料',
+});
+
+/** v0.18.0 删掉的阶段。 */
+export const REMOVED_STAGES_V018 = Object.freeze(['资料待审核', '待验证视频', '视频待审核', '待填报名', '报名待确认']);
+
+// ---------- 三项资料（v0.18.0）----------
+
+/** 三项资料的审核列。 */
+export const REVIEW_COL = Object.freeze({ profile: '主页审核', video: '视频审核', signup: '报名审核' });
+export const REVIEW_KEYS = Object.freeze(['profile', 'video', 'signup']);
+export const REVIEW_COLUMNS = Object.freeze(REVIEW_KEYS.map((k) => REVIEW_COL[k]));
+/** 三项资料的名字（界面上用）。 */
+export const REVIEW_LABEL = Object.freeze({ profile: '主页', video: '视频', signup: '报名' });
+/** 审核列的取值；空也算「未提供」。 */
+export const REVIEW = Object.freeze({ NONE: '未提供', PENDING: '待审核', PASSED: '已通过', BACK: '退回' });
+export const REVIEW_VALUES = Object.freeze([REVIEW.NONE, REVIEW.PENDING, REVIEW.PASSED, REVIEW.BACK]);
+
+/** 这一项资料现在的审核状态（空、不认识的写法 → 未提供）。key：profile / video / signup。 */
+export function reviewOf(record, key) {
+  const v = String(record?.[REVIEW_COL[key]] ?? '').trim();
+  return REVIEW_VALUES.includes(v) ? v : REVIEW.NONE;
+}
+
+/** 删掉的阶段 → 三项资料的状态（v0.18.0 迁移；飞书表格还没写回时读出来也按这个补上）。 */
+export const V018_REVIEW_MAP = Object.freeze({
+  资料待审核: { profile: REVIEW.PENDING },
+  待验证视频: { profile: REVIEW.PASSED },
+  视频待审核: { profile: REVIEW.PASSED, video: REVIEW.PENDING },
+  待填报名: { profile: REVIEW.PASSED, video: REVIEW.PASSED },
+  报名待确认: { profile: REVIEW.PASSED, video: REVIEW.PASSED, signup: REVIEW.PENDING },
+});
+
+/** 旧阶段要补上的审核列（只补表里是空的）：{ 主页审核: '已通过', … }。 */
+export function v018ReviewFields(record) {
+  const map = V018_REVIEW_MAP[String(record?.合作阶段 ?? '').trim()];
+  if (!map) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(map)) if (!String(record[REVIEW_COL[k]] ?? '').trim()) out[REVIEW_COL[k]] = v;
+  return out;
+}
+
 /** 读到的合作阶段：旧名字换成新流程里的名字（飞书表格还没写回时，界面照样显示新名字）。 */
 export function mapOldStage(value) {
   const v = String(value ?? '').trim();
   return OLD_STAGE_MAP[v] || v;
 }
 
-/** 谁改的阶段：me 我（手动、审核）/ ai（v0.16）/ rule 插件的规则。 */
-export const BY = Object.freeze({ ME: 'me', AI: 'ai', RULE: 'rule' });
+/** 谁改的阶段：me 我（手动、审核）/ ai（v0.16）/ rule 插件的规则 / ai-init AI 补判（v0.18.0，只能从空阶段出发，我确认后才写）。 */
+export const BY = Object.freeze({ ME: 'me', AI: 'ai', RULE: 'rule', AI_INIT: 'ai-init' });
 const ACTIVE = '*'; // 任意推进中阶段
 
-/** v0.16 的 AI 只能做这些阶段变化（from → to；'*' = 任意推进中阶段）。 */
+/** AI 只能做这些阶段变化（from → to；'*' = 任意推进中阶段）。三项资料的审核 AI 不能改成已通过（v0.18.0）。 */
 export const AI_STAGE_TRANSITIONS = Object.freeze([
   ['已建联', '收集资料'],
-  // 待填报名 → 报名待确认 不给 AI：报名完全由我人工确认（v0.15.0）
   ['已下单', '已收货'],
   [ACTIVE, '不感兴趣'],
 ].map(Object.freeze));
@@ -161,17 +202,18 @@ export const AI_STAGE_TRANSITIONS = Object.freeze([
 export const RULE_STAGE_TRANSITIONS = Object.freeze([
   ['', '已建联'], // 第一次发出开场白
   ['', '收集资料'], // 主动联系的新号码（建档时直接写入，这里兜底）
-  ['已建联', '资料待审核'], // 发来链接（v0.15.0：发了链接就交给我审核）
-  ['收集资料', '资料待审核'], // 发来链接
-  ['待验证视频', '视频待审核'], // 收到视频消息
+  ['已建联', '收集资料'], // 发来亚马逊 / TK 链接或视频（v0.18.0：资料交给我审核，阶段留在收集资料）
   [ACTIVE, '不感兴趣'], // 回复了拒绝词
 ].map(Object.freeze));
 
 const matches = (list, from, to) => list.some(([f, t]) => t === to && (f === from || (f === ACTIVE && FLOW_STAGES.includes(from))));
 
+/** AI 补判（ai-init）能写的阶段：只能从空阶段出发，流程里任意阶段和结束状态，骗子除外（AI 不拉黑）。 */
+export const AI_INIT_TARGETS = Object.freeze([...FLOW_STAGES, ...FLOW_END_STAGES].filter((s) => !STAGE_INFO.get(s)?.blacklist));
+
 /**
  * 这次阶段变化允许吗？返回 { ok: true } 或 { ok: false, reason }。
- * 我（me）可以改成任何流程里的阶段或清空；ai、rule 只能做上面列出的变化。改成一样的值算允许（什么都不做）。
+ * 我（me）可以改成任何流程里的阶段或清空；ai、rule 只能做上面列出的变化；ai-init 只能从空阶段改成 AI_INIT_TARGETS。改成一样的值算允许（什么都不做）。
  */
 export function canChangeStage(from, to, by) {
   const f = String(from ?? '').trim();
@@ -181,6 +223,10 @@ export function canChangeStage(from, to, by) {
   if (by === BY.ME) return { ok: true };
   if (by === BY.AI) return matches(AI_STAGE_TRANSITIONS, f, t) ? { ok: true } : { ok: false, reason: `AI 不能把合作阶段从「${f || '空'}」改成「${t || '空'}」` };
   if (by === BY.RULE) return matches(RULE_STAGE_TRANSITIONS, f, t) ? { ok: true } : { ok: false, reason: `规则不能把合作阶段从「${f || '空'}」改成「${t || '空'}」` };
+  if (by === BY.AI_INIT) {
+    if (f) return { ok: false, reason: `AI 补判只能从空的合作阶段出发（现在是「${f}」）` };
+    return AI_INIT_TARGETS.includes(t) ? { ok: true } : { ok: false, reason: `AI 补判不能把合作阶段改成「${t || '空'}」` };
+  }
   return { ok: false, reason: `不认识的修改来源：${by}` };
 }
 

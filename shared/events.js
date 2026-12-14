@@ -191,7 +191,7 @@ export function buildReport(events, from, to, { dealStage = '已成交' } = {}) 
 
 /**
  * 关卡审核统计（报表「待我审核」部分）：这段时间里每个关卡审完了几个（合作阶段从关卡改走、带 waitMs 的事件），平均等了多久。
- * gates：关卡名列表（datasource/schema.js 的 COOP.gates）。返回 { 关卡: { done, avgWaitMs } }，avgWaitMs 没有数据时为 null。
+ * gates：关卡名列表（v0.18.0 起没有关卡阶段，报表改用 reviewStats；保留给旧数据）。返回 { 关卡: { done, avgWaitMs } }，avgWaitMs 没有数据时为 null。
  * 正在等的个数要看当前数据表，不在这里算（sidepanel/report.js）。
  */
 export function gateStats(events, from, to, gates) {
@@ -206,6 +206,32 @@ export function gateStats(events, from, to, gates) {
     }
   }
   return Object.fromEntries(Object.entries(out).map(([g, x]) => [g, { done: x.done, avgWaitMs: x.waits ? Math.round(x.totalWait / x.waits) : null }]));
+}
+
+/** v0.18.0 以前的审核关卡阶段 → 现在的审核列（报表把旧事件也算进对应的资料）。 */
+const OLD_GATE_COLUMN = Object.freeze({ 资料待审核: '主页审核', 视频待审核: '视频审核', 报名待确认: '报名审核' });
+
+/**
+ * 三项资料的审核统计（v0.18.0，报表「待我审核」）：这段时间每一项审完了几个（审核列从「待审核」改走的事件，
+ * 和 v0.18 以前从对应关卡改走的合作阶段事件），平均等了多久。columns：['主页审核', '视频审核', '报名审核']。
+ * 返回 { 列名: { done, avgWaitMs } }。正在等的个数看当前数据表（sidepanel/report.js）。
+ */
+export function reviewStats(events, from, to, columns) {
+  const days = new Set(daysBetween(from, to));
+  const out = Object.fromEntries(columns.map((c) => [c, { done: 0, totalWait: 0, waits: 0 }]));
+  for (const ev of events) {
+    if (ev.type !== EVENT.STAGE || !days.has(dayKey(ev.at))) continue;
+    let col = '';
+    if (out[ev.field] && ev.from === '待审核') col = ev.field;
+    else if (ev.field === '合作阶段' && out[OLD_GATE_COLUMN[ev.from]]) col = OLD_GATE_COLUMN[ev.from];
+    if (!col) continue;
+    out[col].done += 1;
+    if (Number.isFinite(ev.waitMs)) {
+      out[col].totalWait += ev.waitMs;
+      out[col].waits += 1;
+    }
+  }
+  return Object.fromEntries(Object.entries(out).map(([c, x]) => [c, { done: x.done, avgWaitMs: x.waits ? Math.round(x.totalWait / x.waits) : null }]));
 }
 
 export function runSelfTests() {
@@ -249,6 +275,19 @@ export function runSelfTests() {
     ['资料待审核', '视频待审核', '报名待确认'],
   );
   check('关卡：审完的个数和平均等待', g, { 资料待审核: { done: 2, avgWaitMs: 5_400_000 }, 视频待审核: { done: 1, avgWaitMs: null }, 报名待确认: { done: 0, avgWaitMs: null } });
+  const rs = reviewStats(
+    [
+      { at: t('2026-03-01'), type: EVENT.STAGE, phone: 'a', field: '主页审核', from: '待审核', to: '已通过', by: 'me', waitMs: 1000 },
+      { at: t('2026-03-01'), type: EVENT.STAGE, phone: 'b', field: '主页审核', from: '待审核', to: '退回', by: 'me', waitMs: 3000 },
+      { at: t('2026-03-01'), type: EVENT.STAGE, phone: 'c', field: '主页审核', from: '未提供', to: '待审核', by: 'rule' }, // 进待审核不算
+      { at: t('2026-03-02'), type: EVENT.STAGE, phone: 'd', field: '合作阶段', from: '视频待审核', to: '待填报名', by: 'me', waitMs: 500 }, // 旧事件
+      { at: t('2026-03-02'), type: EVENT.STAGE, phone: 'e', field: '报名审核', from: '待审核', to: '已通过' },
+    ],
+    '2026-03-01',
+    '2026-03-03',
+    ['主页审核', '视频审核', '报名审核'],
+  );
+  check('三项资料：审完的个数和平均等待（旧关卡事件也算）', rs, { 主页审核: { done: 2, avgWaitMs: 2000 }, 视频审核: { done: 1, avgWaitMs: 500 }, 报名审核: { done: 1, avgWaitMs: null } });
   console.log(`events.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

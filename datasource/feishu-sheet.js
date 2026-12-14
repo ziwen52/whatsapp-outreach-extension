@@ -391,6 +391,12 @@ const impl = {
     return clone((await readTableCached(cfg)).records);
   },
 
+  /** 表格缺少的可选列（v0.18.0：提示我加「主页审核」等列）。 */
+  async missingColumns() {
+    const cfg = await loadConfig();
+    return [...(await readTableCached(cfg)).header.optionalMissing];
+  },
+
   async listPending() {
     return (await impl.listAll()).filter((r) => r.状态 === STATUS.PENDING);
   },
@@ -473,7 +479,7 @@ const impl = {
         // 表格里没有的列没写进去：告诉调用方（例如缺少跟进所需的列时不安排跟进）
         updated.skippedColumns = Object.keys(patch).filter((col) => !(col in table.header.index));
         // 改之前的状态 / 阶段 / 合作阶段（index.js 据此写日志）
-        updated.previous = { 状态: rec.状态 ?? '', 意向: rec.意向 ?? '', 阶段: rec.阶段 ?? '', 合作阶段: rec.合作阶段 ?? '' };
+        updated.previous = { 状态: rec.状态 ?? '', 意向: rec.意向 ?? '', 阶段: rec.阶段 ?? '', 合作阶段: rec.合作阶段 ?? '', 主页审核: rec.主页审核 ?? '', 视频审核: rec.视频审核 ?? '', 报名审核: rec.报名审核 ?? '' };
         log.step('写入飞书表格', { phone: updated.手机号, result: `第 ${target} 行：${Object.keys(patch).join('、')}` });
         return updated;
       }),
@@ -535,7 +541,7 @@ const impl = {
 
 // ---------- 对外接口 ----------
 
-const RPC_METHODS = new Set(['listAll', 'listPending', 'addRecords', 'updateRecord', 'deleteRecords', 'testConnection', 'testWrite', 'migrateFromLocal']);
+const RPC_METHODS = new Set(['listAll', 'listPending', 'addRecords', 'updateRecord', 'deleteRecords', 'testConnection', 'testWrite', 'migrateFromLocal', 'missingColumns']);
 
 /** 后台收到 ds:feishu 消息时调用。 */
 export function handleRpc(method, args) {
@@ -556,6 +562,7 @@ async function rpc(method, args) {
 
 export const listAll = () => rpc('listAll', []);
 export const listPending = () => rpc('listPending', []);
+export const missingColumns = () => rpc('missingColumns', []);
 export const addRecords = (rows) => rpc('addRecords', [rows]);
 export const updateRecord = (id, fields) => rpc('updateRecord', [id, fields]);
 export const deleteRecords = (ids) => rpc('deleteRecords', [ids]);

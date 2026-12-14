@@ -1,6 +1,6 @@
 // 设置页：数据源、发送驱动、品牌、默认称呼、收到达人消息（人工接管、自动推进）、自动跟进、AI 助手（options/ai-settings.js）、日志、发送节奏。
 // 开场白、跟进话术和参考素材在「话术管理」页（scripts/）。
-import { DATA_SOURCE_OPTIONS, getStageBackup, intentOptions, INTENT_UNKNOWN } from '../datasource/index.js';
+import { DATA_SOURCE_OPTIONS, getStageBackup, getStageBackupV018, intentOptions, INTENT_UNKNOWN } from '../datasource/index.js';
 import * as feishu from '../datasource/feishu-sheet.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
 import { getLibrary, PURPOSE, MAX_BRAND_IMAGES, normalizeBrand, usedImageIds } from '../shared/scripts.js';
@@ -411,6 +411,9 @@ async function init() {
   const backup = await getStageBackup();
   $('stageBackupInfo').textContent = backup?.records?.length ? `共 ${backup.records.length} 条。` : '（这台电脑上没有需要迁移的旧阶段。）';
   $('btnStageBackup').disabled = !backup?.records?.length;
+  const b18 = await getStageBackupV018();
+  $('stageBackupV018Info').textContent = b18?.records?.length ? `共 ${b18.records.length} 条。` : '（这台电脑上没有需要迁移的旧阶段。）';
+  $('btnStageBackupV018').disabled = !b18?.records?.length;
   await initAiSettings();
 }
 
@@ -506,4 +509,17 @@ $('btnStageBackup').addEventListener('click', async () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   log.step('导出合作阶段迁移备份', { result: `${backup.records.length} 条` });
+});
+
+// v0.18.0 迁移备份：删掉的审核阶段和原来的审核列（只在本机，含手机号，妥善保管）
+$('btnStageBackupV018').addEventListener('click', async () => {
+  const backup = await getStageBackupV018();
+  if (!backup?.records?.length) return;
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `合作阶段迁移备份-v0.18.0.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  log.step('导出 v0.18.0 合作阶段迁移备份', { result: `${backup.records.length} 条` });
 });

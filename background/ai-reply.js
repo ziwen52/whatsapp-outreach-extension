@@ -17,13 +17,14 @@
 import * as ds from '../datasource/index.js';
 import { mapOldStage, intentOptions, normalizeIntent } from '../datasource/index.js';
 import { KEYS, get, update, withLock, getSettings } from '../shared/storage.js';
-import { BY, canChangeStage } from '../datasource/index.js';
+import { BY, canChangeStage, normalizeStatus, REVIEW, REVIEW_COLUMNS, AI_INIT_TARGETS } from '../datasource/index.js';
 import { draftFromResult, draftInvalidReason, isEdited, planApply, makeRevisit, outcomeOf, DRAFT_KIND, DRAFT_STATUS, OUTCOME } from '../shared/ai-drafts.js';
 import { addAction, patchCoopState } from '../shared/coop-state.js';
 import { logEvent, EVENT } from '../shared/events.js';
 import { patchAiState } from '../shared/ai.js';
 import { getRules } from '../shared/ai-rules.js';
-import { buildSystem, buildMaterial, validateOutput, aiTargets, placeholderValues, checkOptions, assetsFromLibrary, aiEligibility, mergeDue, MERGE_WAIT_MS, AI_SKIP, aiStatusText, AI_MODE, aiModeOf } from '../shared/ai-reply.js';
+import { buildSystem, buildMaterial, validateOutput, aiTargets, placeholderValues, checkOptions, assetsFromLibrary, aiEligibility, initEligibility, aiChatLimit, AI_INIT_CHAT, mergeDue, MERGE_WAIT_MS, AI_SKIP, aiStatusText, AI_MODE, aiModeOf } from '../shared/ai-reply.js';
+import { scanPhone } from './history-scan.js';
 import { brandOf, getLibrary } from '../shared/scripts.js';
 import { blacklistSet } from '../shared/blacklist.js';
 import { withTimeout } from '../content/drivers/common.js';
@@ -39,7 +40,7 @@ export const ALARM_AI = 'wa-outreach:ai-due';
 export const AI_LOG_MAX = 1000;
 const LATEST_MAX = 500;
 const REPLY_MAX_TOKENS = 4000; // 思考也算在里面（MiniMax），太小会截断成空回复
-const SOURCE = Object.freeze({ TEST: '测试', SHADOW: '影子', DRAFT: '草稿' });
+const SOURCE = Object.freeze({ TEST: '测试', SHADOW: '影子', DRAFT: '草稿', INIT: '补判' });
 const SENDING_STUCK_MS = 10 * 60_000; // 「发送中」超过 10 分钟没有结果：按「可能已发出」处理，等我核对
 
 // ---------- AI 日志 ----------
@@ -92,8 +93,8 @@ async function whatsappTab() {
   return tab || null;
 }
 
-/** 实时读最近的聊天（wa-js，只读）：[{ fromMe, at, type, text }]。 */
-async function readChat(phone, limit = 20, chatId = '') {
+/** 实时读最近的聊天（wa-js，只读）：[{ fromMe, at, type, text }]。扫描聊天历史（history-scan.js）也用。 */
+export async function readChat(phone, limit = 20, chatId = '') {
   const tab = await whatsappTab();
   if (!tab) throw new Error('没有打开 WhatsApp 网页版');
   const res = await withTimeout(chrome.tabs.sendMessage(tab.id, { type: 'wa:recentMessages', phone, chatId, limit, driver: 'wajs' }), 60_000, 'WhatsApp 页面 60 秒没有响应');
@@ -109,19 +110,21 @@ async function context(record, settings) {
 }
 
 /** 跑一次：拼材料 → 调 AI → 校验。不写任何东西（调用方决定写日志）。 */
-async function runOnce({ record, stage, intent, messages, settings, signals = {}, now = new Date() }) {
+async function runOnce({ record, stage, intent, messages, settings, signals = {}, now = new Date(), init = false }) {
   const rules = await getRules();
   const { brand, assets, values } = await context(record, settings);
   const options = intentOptions(settings);
-  const system = buildSystem({ judgeRules: rules.judge, replyRules: rules.reply, stage });
-  const material = buildMaterial({ stage, intent, intentOptions: options, record, signals, brand, assets, messages, now });
+  const system = buildSystem({ judgeRules: rules.judge, replyRules: rules.reply, stage, init });
+  const chatLimit = init ? AI_INIT_CHAT : aiChatLimit(settings);
+  const material = buildMaterial({ stage, intent, intentOptions: options, record, signals, brand, assets, messages, now, chatLimit, init });
   const input = JSON.stringify(material, null, 1);
   const base = { rulesVersion: rules.version, material: { system, user: input }, assets };
   try {
-    const out = await callAi({ purpose: 'AI 判断', system, input, json: true, maxTokens: REPLY_MAX_TOKENS, retries: 1 }, settings);
+    const out = await callAi({ purpose: init ? 'AI 补判' : 'AI 判断', system, input, json: true, maxTokens: REPLY_MAX_TOKENS, retries: 1 }, settings);
     const v = validateOutput(out.json, {
+      init,
       intentOptions: options,
-      allowedStages: aiTargets(stage),
+      allowedStages: init ? [...AI_INIT_TARGETS] : aiTargets(stage),
       assetIds: assets.map((a) => a.id),
       values,
       orderedAt: record?.下单时间,
@@ -130,7 +133,7 @@ async function runOnce({ record, stage, intent, messages, settings, signals = {}
     });
     return { ...base, ok: v.ok, errors: v.errors, out: v.out, final: v.final, text: out.text, reasoning: out.reasoning || '', ms: out.ms, usage: out.usage, model: out.model, attempts: out.attempts };
   } catch (err) {
-    return { ...base, ok: false, errors: [`AI 请求失败：${err.message}`], out: null, final: { action: 'handoff', reply: '', images: [], intent: '', stage: '', receivedDate: '', revisitDays: null }, text: '', reasoning: '', ms: err.ms || 0, usage: err.usage || { input: 0, output: 0 }, model: '', failed: true };
+    return { ...base, ok: false, errors: [`AI 请求失败：${err.message}`], out: null, final: { action: 'handoff', reply: '', images: [], intent: '', stage: '', receivedDate: '', revisitDays: null, signupClaimed: false, reviews: {} }, text: '', reasoning: '', ms: err.ms || 0, usage: err.usage || { input: 0, output: 0 }, model: '', failed: true };
   }
 }
 
@@ -212,6 +215,9 @@ export async function loadCurrentChat() {
 
 // ---------- 真实消息：把关、合并等待、影子模式 ----------
 
+/** 人工跟进中也生成草稿 / 影子判断（v0.18.0，设置 aiDraftDuringTakeover，默认开；工作模式关闭时不算）。 */
+const takeoverAllowed = (settings) => settings.aiDraftDuringTakeover !== false && aiModeOf(settings) !== AI_MODE.OFF;
+
 async function eligibility(phone, record, settings) {
   return aiEligibility({
     aiEnabled: settings.aiEnabled,
@@ -220,7 +226,19 @@ async function eligibility(phone, record, settings) {
     blacklisted: (await blacklistSet()).has(phone),
     blocked: Boolean((await getRunState()).blocked),
     takeover: record ? (await coop.takeoverStatus(phone, record)).active : false,
+    takeoverAllowed: takeoverAllowed(settings),
     stage: mapOldStage(record?.合作阶段 || ''),
+  });
+}
+
+async function initCheck(phone, record, settings) {
+  return initEligibility({
+    aiEnabled: settings.aiEnabled,
+    consent: Boolean(settings.aiDataConsentAt),
+    stage: mapOldStage(record?.合作阶段 || ''),
+    status: normalizeStatus(record?.状态),
+    blacklisted: (await blacklistSet()).has(phone),
+    blocked: Boolean((await getRunState()).blocked),
   });
 }
 
@@ -266,6 +284,18 @@ export async function onIncoming(phone, record, at = Date.now(), chatId = '') {
     const settings = await getSettings();
     const aiEnabled = Boolean(settings.aiEnabled);
     const mode = aiModeOf(settings);
+    // 合作阶段为空的老联系人（v0.18.0）：影子 / 草稿模式下自动 AI 补判一次（我忽略过的不再自动补判）
+    if (record && !mapOldStage(record.合作阶段) && mode !== AI_MODE.OFF) {
+      const ic = await initCheck(phone, record, settings);
+      const ignored = (await get(KEYS.AI_INIT_IGNORED, {}))?.[phone];
+      const done = (await getInits())[phone];
+      if (ic.ok && !ignored && !done) {
+        const due = mergeDue(Math.max(at, Date.now()));
+        await update(KEYS.AI_PENDING, {}, (p) => ({ value: { ...(p || {}), [phone]: { due, at, chatId: chatId || p?.[phone]?.chatId || '', kind: 'init' } }, result: null }));
+        await scheduleAlarm();
+        return { scheduled: true, due, aiEnabled, init: true };
+      }
+    }
     const e = await eligibility(phone, record, settings);
     const hasDraft = Boolean((await getDrafts())[phone]);
     if (!e.ok) {
@@ -314,14 +344,15 @@ export function runDue() {
     const now = Date.now();
     const due = await update(KEYS.AI_PENDING, {}, (p) => {
       const next = { ...(p || {}) };
-      const ready = Object.keys(next).filter((k) => Number(next[k].due) <= now).map((k) => ({ phone: k, chatId: next[k].chatId || '' }));
+      const ready = Object.keys(next).filter((k) => Number(next[k].due) <= now).map((k) => ({ phone: k, chatId: next[k].chatId || '', kind: next[k].kind || '' }));
       for (const { phone } of ready) delete next[phone];
       return { value: next, result: ready };
     });
-    for (const { phone, chatId } of due) {
+    for (const { phone, chatId, kind } of due) {
       try {
         const mode = aiModeOf(await getSettings());
-        if (mode === AI_MODE.DRAFT) await runDraft(phone, chatId);
+        if (kind === 'init' && mode !== AI_MODE.OFF) await runInit(phone, { chatId, notify: true });
+        else if (mode === AI_MODE.DRAFT) await runDraft(phone, chatId);
         else if (mode === AI_MODE.SHADOW) await runShadow(phone, chatId);
         else log.step('到点不再调用 AI', { phone, result: AI_SKIP.MODE_OFF });
       } catch (err) {
@@ -340,7 +371,7 @@ async function runShadow(phone, chatId = '') {
   const stage = mapOldStage(record.合作阶段);
   let messages;
   try {
-    messages = await readChat(phone, 20, chatId);
+    messages = await readChat(phone, aiChatLimit(settings), chatId);
   } catch (err) {
     return log.step('影子模式读不到聊天记录，跳过', { phone, result: err.message, level: 'warn' });
   }
@@ -348,7 +379,7 @@ async function runShadow(phone, chatId = '') {
   const res = await runOnce({ record, stage, intent: normalizeIntent(record.意向), messages, settings, signals });
   const entry = logEntry({ source: SOURCE.SHADOW, phone, record, stage, messages, res });
   await appendLog(entry);
-  await saveLatest(phone, { at: entry.at, stage, intent: entry.intent, stageOut: entry.stageOut, action: entry.finalAction, aiAction: entry.action, reason: entry.reason, reply: entry.reply || entry.aiReply, ok: entry.ok, errors: entry.errors.slice(0, 3) });
+  await saveLatest(phone, { at: entry.at, stage, intent: entry.intent, stageOut: entry.stageOut, action: entry.finalAction, aiAction: entry.action, reason: entry.reason, reply: entry.reply || entry.aiReply, ok: entry.ok, errors: entry.errors.slice(0, 3), ...(e.takeover ? { takeover: true } : {}) });
   log.step('影子模式 AI 判断', { phone, result: `${stage}：${res.final.action}${res.ok ? '' : `（校验没通过：${res.errors.length} 条）`}，只写 AI 日志，不发送` });
 }
 
@@ -436,7 +467,7 @@ async function runDraft(phone, chatId = '', { regenerate = false } = {}) {
   chatId = chatId || old?.chatId || '';
   let messages;
   try {
-    messages = await readChat(phone, 20, chatId);
+    messages = await readChat(phone, aiChatLimit(settings), chatId);
   } catch (err) {
     if (regenerate) throw new Error(`读不到聊天记录：${err.message}`);
     log.step('读不到聊天记录，没有写草稿', { phone, result: err.message, level: 'warn' });
@@ -452,7 +483,8 @@ async function runDraft(phone, chatId = '', { regenerate = false } = {}) {
     await appendLog({ ...entry, outcome: '重新生成失败' });
     throw new Error(res.errors[0] || 'AI 请求失败');
   }
-  const { draft, notify, outcome, event } = draftFromResult({ phone, chatId, record, stage, res, images: draftImages(res.final.images, res.assets), logId: entry.id, at: entry.at });
+  const { draft, notify, outcome, event } = draftFromResult({ phone, chatId, record, stage, res, images: draftImages(res.final.images, res.assets), logId: entry.id, at: entry.at, takeover: Boolean(e.takeover) });
+  if (notify && e.takeover) notify.title = `${notify.title}（你正在跟进）`;
   await appendLog({ ...entry, outcome });
   await putDraft(phone, draft, { regenerate });
   await saveLatest(phone, { at: entry.at, stage, intent: entry.intent, stageOut: entry.stageOut, action: entry.finalAction, aiAction: entry.action, reason: entry.reason, reply: entry.reply || entry.aiReply, ok: entry.ok, errors: entry.errors.slice(0, 3), draft: true });
@@ -469,6 +501,7 @@ export async function sweepDrafts() {
   if (!phones.length) return 0;
   const records = await ds.listAll();
   const black = await blacklistSet();
+  const settings = await getSettings();
   const pending = (await get(KEYS.AUTOREPLY_STATE, {}))?.pending || [];
   let dropped = 0;
   for (const phone of phones) {
@@ -477,7 +510,7 @@ export async function sweepDrafts() {
     const reason =
       d.status === DRAFT_STATUS.SENDING
         ? ''
-        : draftInvalidReason({ inTable: Boolean(record), blacklisted: black.has(phone), takeover: record ? (await coop.takeoverStatus(phone, record)).active : false, stage: mapOldStage(record?.合作阶段 || '') });
+        : draftInvalidReason({ inTable: Boolean(record), blacklisted: black.has(phone), takeover: record && !takeoverAllowed(settings) ? (await coop.takeoverStatus(phone, record)).active : false, stage: mapOldStage(record?.合作阶段 || '') });
     if (reason) {
       await dropDraft(phone, OUTCOME.INELIGIBLE, reason);
       dropped += 1;
@@ -519,7 +552,7 @@ async function applySuggestions(phone, d, chosen = []) {
       throw new Error(`合作阶段没改（其他建议也没应用）：${err.message}`);
     }
   } else if (Object.keys(plan.fields).length) {
-    await ds.updateRecord(record.id, plan.fields);
+    await ds.updateRecord(record.id, plan.fields, { by: BY.AI });
   }
   let revisitAt = 0;
   if (plan.revisitDays) {
@@ -657,6 +690,223 @@ export async function dismissHandoff({ phone, id }) {
   if (d.kind !== DRAFT_KIND.HANDOFF) throw new Error('这一条是回复草稿，用「不用了」');
   await dropDraft(phone, OUTCOME.HANDOFF, '我关掉了');
   return {};
+}
+
+// ---------- 漏回的消息、让 AI 现在看一下（v0.18.0） ----------
+
+/**
+ * 可能漏回的消息：人工跟进结束、合作阶段改成 AI 负责的阶段、号码移出黑名单之后，
+ * 如果聊天里最后一条是达人发的（我还没回），2 分钟后让 AI 看一下（和收到新消息一样排进合并等待）。不读聊天就不排。
+ */
+export async function checkMissed(phone, why = '') {
+  try {
+    const settings = await getSettings();
+    if (aiModeOf(settings) === AI_MODE.OFF) return false;
+    const record = (await ds.listAll()).find((r) => r.手机号 === phone) || null;
+    if (!record) return false;
+    const empty = !mapOldStage(record.合作阶段);
+    const ok = empty ? (await initCheck(phone, record, settings)).ok : (await eligibility(phone, record, settings)).ok;
+    if (!ok) return false;
+    let messages;
+    try {
+      messages = await readChat(phone, 5);
+    } catch (err) {
+      log.step('检查漏回的消息：读不到聊天记录', { phone, result: err.message });
+      return false;
+    }
+    const last = [...messages].reverse().find((m) => m && (m.text || m.type));
+    if (!last || last.fromMe) return false;
+    const due = mergeDue(Date.now());
+    await update(KEYS.AI_PENDING, {}, (p) => ({ value: { ...(p || {}), [phone]: { due, at: last.at || Date.now(), chatId: p?.[phone]?.chatId || '', ...(empty ? { kind: 'init' } : {}) } }, result: null }));
+    await scheduleAlarm();
+    log.step('最后一条是达人发的、还没回：2 分钟后让 AI 看一下', { phone, result: why });
+    return true;
+  } catch (err) {
+    log.step('检查漏回的消息出错', { phone, result: err.message, level: 'warn' });
+    return false;
+  }
+}
+
+/** 「让 AI 现在看一下」：马上按当前工作模式调用一次（计入每日上限）；合作阶段为空的做 AI 补判。 */
+export function aiNow(phone) {
+  return withLock('wa-outreach:ai-reply', async () => {
+    const settings = await getSettings();
+    const mode = aiModeOf(settings);
+    if (mode === AI_MODE.OFF) throw new Error('AI 工作模式是「关闭」');
+    const record = (await ds.listAll()).find((r) => r.手机号 === phone) || null;
+    if (!record) throw new Error('数据表里没有这个号码');
+    await update(KEYS.AI_PENDING, {}, (p) => {
+      const next = { ...(p || {}) };
+      delete next[phone];
+      return { value: next, result: null };
+    });
+    if (!mapOldStage(record.合作阶段)) {
+      const r = await runInit(phone, { manual: true });
+      return { kind: 'init', ok: Boolean(r?.ok), reason: r?.reason || '' };
+    }
+    const e = await eligibility(phone, record, settings);
+    if (!e.ok) throw new Error(`AI 不处理：${e.reason}`);
+    if (mode === AI_MODE.DRAFT) {
+      const draft = await runDraft(phone, '', { regenerate: true });
+      return { kind: 'draft', draft: draft || null };
+    }
+    await runShadow(phone);
+    return { kind: 'shadow' };
+  });
+}
+
+// ---------- AI 补判（v0.18.0）：合作阶段为空的老联系人 ----------
+
+export async function getInits() {
+  const d = await get(KEYS.AI_INIT, {});
+  return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+}
+
+function patchInits(fn) {
+  return update(KEYS.AI_INIT, {}, (d) => {
+    const cur = { ...(d && typeof d === 'object' ? d : {}) };
+    const result = fn(cur);
+    return { value: cur, result };
+  });
+}
+
+/**
+ * 补判一个号码：先扫描聊天历史（规则，不用 AI）→ 读最近 60 条 → 调 AI（补判模式）→ 校验 → 结果放进 ai_init 等我确认。
+ * 不写数据表。返回 { ok, reason, entry }。notify：单个号码时通知我（批量时由批量任务合并通知）。
+ */
+export async function runInit(phone, { chatId = '', notify = false, manual = false } = {}) {
+  const settings = await getSettings();
+  const record = (await ds.listAll()).find((r) => r.手机号 === phone) || null;
+  if (!record) return { ok: false, reason: '数据表里没有这个号码' };
+  const ic = await initCheck(phone, record, settings);
+  if (!ic.ok) {
+    if (manual) throw new Error(`不能补判：${ic.reason}`);
+    log.step('不做 AI 补判', { phone, result: ic.reason });
+    return { ok: false, reason: ic.reason };
+  }
+  try {
+    await scanPhone(phone, { force: true, record });
+  } catch (err) {
+    log.step('补判前扫描聊天历史失败', { phone, result: err.message, level: 'warn' });
+  }
+  const fresh = (await ds.listAll()).find((r) => r.手机号 === phone) || record;
+  let messages;
+  try {
+    messages = await readChat(phone, AI_INIT_CHAT, chatId);
+  } catch (err) {
+    if (manual) throw new Error(`读不到聊天记录：${err.message}`);
+    log.step('AI 补判读不到聊天记录', { phone, result: err.message, level: 'warn' });
+    return { ok: false, reason: `读不到聊天记录：${err.message}` };
+  }
+  const signals = (await get(KEYS.AUTOREPLY_STATE, {}))?.contacts?.[phone]?.signals || {};
+  const res = await runOnce({ record: fresh, stage: '', intent: normalizeIntent(fresh.意向), messages, settings, signals, init: true });
+  const entry = logEntry({ source: SOURCE.INIT, phone, record: fresh, stage: '', messages, res });
+  await appendLog({ ...entry, outcome: res.ok ? '等我确认' : '校验没通过' });
+  if (res.failed) return { ok: false, reason: res.errors[0] || 'AI 请求失败' };
+  const at = Date.now();
+  const last = [...messages].reverse().find((m) => m && (m.text || m.type));
+  const item = {
+    id: `i_${at.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    phone,
+    chatId,
+    name: fresh.客户名 || phone,
+    at,
+    logId: entry.id,
+    ok: res.ok,
+    errors: res.errors.slice(0, 5),
+    stage: res.final.stage,
+    reviews: res.final.reviews || {},
+    intent: res.final.intent,
+    action: res.final.action,
+    reply: res.final.action === 'reply' ? res.final.reply : '',
+    images: res.final.action === 'reply' ? draftImages(res.final.images, res.assets) : [],
+    reason: String(res.out?.reason ?? '').slice(0, 300),
+    lastFromThem: Boolean(last && !last.fromMe),
+  };
+  await patchInits((all) => {
+    all[phone] = item;
+  });
+  if (notify) await coop.notify(`init:${phone}`, `${item.name} 的阶段补判好了`, res.ok ? `AI 判断：${item.stage}。在侧边栏「待办」→「阶段补判」里确认。` : '校验没通过，在侧边栏「待办」→「阶段补判」里看。', { group: phone, important: true });
+  log.step('AI 补判', { phone, result: res.ok ? `${item.stage}，等我确认` : `校验没通过：${res.errors.length} 条` });
+  return { ok: res.ok, reason: res.ok ? '' : res.errors[0], entry: item };
+}
+
+/** 侧边栏：补判结果（已经不是空阶段的、不在表里的去掉）。 */
+export async function listInits() {
+  const all = await getInits();
+  const phones = Object.keys(all);
+  if (!phones.length) return [];
+  const records = await ds.listAll();
+  const gone = phones.filter((p) => {
+    const r = records.find((x) => x.手机号 === p);
+    return !r || mapOldStage(r.合作阶段);
+  });
+  if (gone.length) await patchInits((cur) => gone.forEach((p) => delete cur[p]));
+  return Object.values(all).filter((x) => !gone.includes(x.phone)).sort((a, b) => (a.at || 0) - (b.at || 0));
+}
+
+/**
+ * 确认补判：合作阶段经过 changeStage(by: ai-init)（只能从空阶段出发），勾选的审核列（只写待审核）和意向一起写；
+ * send：同时发送回复（编辑过的文字 + 留下的图片，走 queueReply(manual)）。记一条「最近动作」（可撤销）。
+ * chosen：['stage', 'reviews', 'intent']，stage 必须勾。
+ */
+export async function confirmInit({ phone, id, chosen = [], send = false, text = '', imageIds = [] }) {
+  const item = (await getInits())[phone];
+  if (!item || (id && item.id !== id)) throw new Error('这条补判已经变了，请刷新');
+  if (!item.ok) throw new Error('这条补判校验没通过，只能忽略');
+  if (!chosen.includes('stage')) throw new Error('要先勾选合作阶段');
+  const record = (await ds.listAll()).find((r) => r.手机号 === phone);
+  if (!record) throw new Error('数据表里找不到这位达人了');
+  const fields = {};
+  if (chosen.includes('reviews')) for (const [col, v] of Object.entries(item.reviews || {})) if (REVIEW_COLUMNS.includes(col) && v === REVIEW.PENDING) fields[col] = REVIEW.PENDING;
+  if (chosen.includes('intent') && item.intent && item.intent !== String(record.意向 ?? '').trim()) fields.意向 = item.intent;
+  const body = String(text ?? '').trim();
+  if (send && !body) throw new Error('回复是空的');
+  await ds.changeStage(record, item.stage, { by: BY.AI_INIT, reason: `AI 补判：${item.reason}`.slice(0, 200), fields });
+  const prev = { 合作阶段: '', ...Object.fromEntries(Object.keys(fields).map((k) => [k, String(record[k] ?? '')])) };
+  const next = { 合作阶段: item.stage, ...fields };
+  const labels = [`合作阶段 → ${item.stage}`, ...Object.entries(fields).map(([k, v]) => `${k} → ${v}`)];
+  await addAction({ kind: 'ai', phone, name: record.客户名 || phone, label: `确认 AI 补判：${labels.join('，')}`, prev, next });
+  await patchInits((all) => {
+    if (all[phone]?.id === item.id) delete all[phone];
+  });
+  await updateLog(item.logId, { outcome: send ? '确认补判并发送' : '确认补判', applied: labels });
+  log.step('确认 AI 补判', { phone, result: labels.join('，') });
+  let sendError = '';
+  if (send) {
+    const keep = (item.images || []).filter((i) => imageIds.includes(i.id)).map((i) => i.id);
+    sendError = (await queueReply({ phone, chatId: item.chatId, name: item.name, ruleId: '', ruleLabel: 'AI 补判', text: body, images: keep, stage: item.stage, manual: true, via: 'ai-init' })) || '';
+    if (sendError) log.step('补判的回复没能发送', { phone, result: sendError, level: 'warn' });
+  }
+  return { labels, sendError };
+}
+
+/** 忽略补判：去掉这条结果，以后收到消息不再自动补判（批量补判照样包括）。 */
+export async function ignoreInit({ phone, id }) {
+  const item = await patchInits((all) => {
+    const had = all[phone];
+    if (!had || (id && had.id !== id)) return null;
+    delete all[phone];
+    return had;
+  });
+  if (!item) throw new Error('这条补判已经变了，请刷新');
+  await update(KEYS.AI_INIT_IGNORED, {}, (m) => ({ value: { ...(m || {}), [phone]: Date.now() } }));
+  await updateLog(item.logId, { outcome: '忽略补判' });
+  log.step('忽略 AI 补判', { phone });
+  return {};
+}
+
+/** 批量补判前：符合补判条件的号码（不包括已经有补判结果的）。 */
+export async function initCandidates() {
+  const settings = await getSettings();
+  const records = await ds.listAll();
+  const inits = await getInits();
+  const out = [];
+  for (const r of records) {
+    if (!r.手机号 || inits[r.手机号]) continue;
+    if ((await initCheck(r.手机号, r, settings)).ok) out.push(r.手机号);
+  }
+  return [...new Set(out)];
 }
 
 // ---------- 测试用例 ----------

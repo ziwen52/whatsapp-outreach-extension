@@ -14,11 +14,20 @@
 // - 数据表的合作阶段：先备份旧值（coop_stage_backup_v015，设置页可导出），再写回新名字（datasource/index.js 的 migrateOldStages）；
 //   飞书表格写不进去（没联网、凭证不对）的下次启动再试，在那之前读的时候按新名字处理。
 // 旧版因为「不感兴趣」加进黑名单的号码不自动移除（CHANGELOG 里说明了怎么手动移除）。
+//
+// v0.18.0 升级迁移（migrateV018，在 migrateV015 之后，同样可重复运行）：
+// - 数据表：删掉的五个审核阶段（资料待审核、待验证视频、视频待审核、待填报名、报名待确认）先备份（coop_stage_backup_v018），
+//   再写回「收集资料」并补上三项资料的审核状态（datasource/index.js 的 migrateV018Stages；飞书缺审核列的存在本机）；
+// - coop_state：进入阶段的时间（stageAt）里的旧阶段改成收集资料，原来在关卡里等的时间记成对应资料的「待审核」时间（reviewAt），
+//   回访记下的阶段（revisit[号码].stage）换新名字；
+// - 话术「适用阶段」里的旧名字由 migrateLibraryStages 换成收集资料（去重，和 v0.15 共用对照表）；
+// - AI 回复规则里以删掉的阶段命名的小节不动，在设置页标黄、不发给 AI，等我合并进「## 收集资料」。
+// 「阶段变化」历史事件保留旧名字（报表按旧名字统计那段时间）。
 import { KEYS, get, update, REMOVED_SETTINGS, DEFAULT_SETTINGS, OLD_DEFAULT_REFUSAL } from '../shared/storage.js';
-import { OLD_STAGE_MAP, mapOldStage } from '../datasource/schema.js';
-import { migrateOldStages } from '../datasource/index.js';
+import { OLD_STAGE_MAP, mapOldStage, REMOVED_STAGES_V018, V018_REVIEW_MAP, REVIEW_COL, REVIEW } from '../datasource/schema.js';
+import { migrateOldStages, migrateV018Stages } from '../datasource/index.js';
 import { normalizeScript } from '../shared/scripts.js';
-import { REMOVED_COOP_FIELDS } from '../shared/coop-state.js';
+import { REMOVED_COOP_FIELDS, patchCoopState } from '../shared/coop-state.js';
 import { REMOVED_AI_FIELDS } from '../shared/ai.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -152,6 +161,51 @@ export async function migrateV015() {
   return notes;
 }
 
+/**
+ * v0.18.0 的 coop_state：stageAt 里的旧阶段 → 收集资料（关卡里开始等的时间记成对应资料的待审核时间），revisit 的阶段换新名字。
+ * 纯函数，返回 { value: { stageAt, reviewAt, revisit }, changed }。
+ */
+export function migrateCoopStateV018(state) {
+  const stageAt = { ...(state?.stageAt || {}) };
+  const reviewAt = { ...(state?.reviewAt || {}) };
+  const revisit = { ...(state?.revisit || {}) };
+  let changed = 0;
+  for (const [phone, entry] of Object.entries(stageAt)) {
+    const old = String(entry?.stage ?? '').trim();
+    if (!REMOVED_STAGES_V018.includes(old)) continue;
+    stageAt[phone] = { ...entry, stage: mapOldStage(old) };
+    const pending = Object.entries(V018_REVIEW_MAP[old] || {}).filter(([, v]) => v === REVIEW.PENDING);
+    if (pending.length && Number.isFinite(entry.at)) {
+      const mine = { ...(reviewAt[phone] || {}) };
+      for (const [k] of pending) if (!Number.isFinite(mine[REVIEW_COL[k]])) mine[REVIEW_COL[k]] = entry.at;
+      reviewAt[phone] = mine;
+    }
+    changed += 1;
+  }
+  for (const [phone, entry] of Object.entries(revisit)) {
+    const old = String(entry?.stage ?? '').trim();
+    if (!OLD_STAGE_MAP[old]) continue;
+    revisit[phone] = { ...entry, stage: mapOldStage(old) };
+    changed += 1;
+  }
+  return { value: { stageAt, reviewAt, revisit }, changed };
+}
+
+export async function migrateV018() {
+  const notes = [];
+  const res = await migrateV018Stages();
+  if (res.local) notes.push(`本地数据表 ${res.local} 条删掉的审核阶段改成「收集资料」并补上审核状态（旧值已备份）`);
+  if (res.feishu) notes.push(`飞书表格 ${res.feishu} 条删掉的审核阶段改成「收集资料」并补上审核状态（旧值已备份）`);
+  if (res.errors.length) log.warn(`v0.18 合作阶段迁移有 ${res.errors.length} 条没写进去，下次启动再试`, res.errors.slice(0, 5).join('；'));
+  const n = await patchCoopState((s) => {
+    const m = migrateCoopStateV018(s);
+    return m.changed ? { ...m.value, result: m.changed } : { result: 0 };
+  });
+  if (n) notes.push(`${n} 条进入阶段时间 / 回访换成新阶段`);
+  if (notes.length) log.info(`升级到 v0.18.0：${notes.join('；')}`);
+  return notes;
+}
+
 // ---- 自测 ----
 // 运行方式（在项目根目录）：node -e "import('./background/migrate.js').then(m => m.runSelfTests())"
 export function runSelfTests() {
@@ -205,6 +259,16 @@ export function runSelfTests() {
   const l2 = migrateLibraryStages(lib2);
   check('v0.15 话术适用阶段：旧名换新名并去重，新名不动', l2.changed === 1 && l2.value.items[0].stages.join() === '收集资料,人工讲解' && l2.value.items[2].stages.join() === '收集资料' && migrateLibraryStages(l2.value).changed === 0, l2.value);
   check('v0.15 旧阶段对照表', ['有意向', '已确认', '待寄样', '已寄样', '视频已发布', '已完成', '已建联', '已收货', '不感兴趣', '不符合要求'].map(mapOldStage).join(), '收集资料,人工讲解,人工讲解,已下单,已收货,已收货,已建联,已收货,不感兴趣,不符合要求');
+  check('v0.18 旧阶段对照表', ['资料待审核', '待验证视频', '视频待审核', '待填报名', '报名待确认', '人工讲解'].map(mapOldStage).join() === '收集资料,收集资料,收集资料,收集资料,收集资料,人工讲解');
+  const l3 = migrateLibraryStages({ items: [{ id: 'T1', stages: ['资料待审核', '收集资料', '待填报名', '已下单'] }] });
+  check('v0.18 话术适用阶段：删掉的阶段并进收集资料', l3.value.items[0].stages.join() === '收集资料,已下单', l3.value);
+  const c3 = migrateCoopStateV018({ stageAt: { 15550001: { stage: '视频待审核', at: 100 }, 15550002: { stage: '已下单', at: 5 }, 15550003: { stage: '资料待审核', at: 7 } }, reviewAt: {}, revisit: { 15550001: { stage: '待填报名', due: 1 } } });
+  check(
+    'v0.18 coop_state：阶段换新名，关卡等待时间记成待审核时间，回访阶段换新名',
+    JSON.stringify([c3.changed, c3.value.stageAt[15550001].stage, c3.value.stageAt[15550002].stage, c3.value.reviewAt[15550001]?.['视频审核'], c3.value.reviewAt[15550003]?.['主页审核'], c3.value.revisit[15550001].stage, migrateCoopStateV018(c3.value).changed]) ===
+      JSON.stringify([3, '收集资料', '已下单', 100, 7, '收集资料', 0]),
+    c3.value,
+  );
   console.log(`migrate.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

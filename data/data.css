@@ -97,3 +97,8 @@ tr[data-status="已拒绝"] td.col-状态 select { color: var(--danger); }
 td.takeover { white-space: nowrap; color: #a36200; }
 td.takeover span { margin-right: 6px; }
 td.takeover button { padding: 0 6px; font-size: 12px; }
+
+/* v0.18.0：开始讲解、批量任务进度 */
+.explain-btn { margin-left: 4px; font-size: 12px; padding: 1px 6px; }
+.batch-bar:not([hidden]) { display: flex; align-items: center; gap: 10px; }
+.batch-bar progress { flex: 0 0 200px; }

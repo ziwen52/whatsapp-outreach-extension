@@ -2,13 +2,14 @@
 // 有 AI 草稿时放在最显眼的位置；AI 状态、人工跟进、不在数据表时一键添加；收起区里是 AI 最近一次判断和这位达人的最近动作。
 // 按号码匹配数据表；DOM 驱动认不出号码时（对话标题是联系人名字），按「客户名」唯一匹配。
 import * as ds from '../datasource/index.js';
-import { STATUS, normalizeStage, COOP, BY, intentOptions, INTENT_UNKNOWN } from '../datasource/index.js';
+import { STATUS, normalizeStage, COOP, BY, intentOptions, INTENT_UNKNOWN, REVIEW, REVIEW_KEYS, REVIEW_LABEL, reviewOf, mapOldStage } from '../datasource/index.js';
 import { KEYS, get, getSettings } from '../shared/storage.js';
 import { getCoopState, takeoverText } from '../shared/coop-state.js';
 import { normalizePhone, asPhone } from '../shared/phone.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { draftOf, draftCard } from './drafts.js';
 import { actionItems } from './actions.js';
+import { startExplain, notifyLocal } from './review.js';
 import { createLogger } from '../shared/logger.js';
 
 const log = createLogger('当前对话');
@@ -62,6 +63,8 @@ async function render(match = {}) {
   const hint = $('contactHint');
   tags.hidden = true;
   missing.hidden = true;
+  $('contactReviews').hidden = true;
+  $('contactCoopActions').hidden = true;
   $('contactMore').hidden = !record;
   hint.textContent = '';
   $('contactPhone').textContent = chat.phone ? `+${chat.phone}` : '';
@@ -77,6 +80,17 @@ async function render(match = {}) {
     fillSelect($('contactIntent'), ['', ...intents], normalizeStage(record.意向));
     fillSelect($('contactCoop'), ['', ...coop.all], normalizeStage(record.合作阶段));
     hint.textContent = `状态：${record.状态}${match.by === 'name' ? '（按名字匹配）' : ''}`;
+    // 三项资料（v0.18.0）和「开始讲解产品」「标记已填报名」「让 AI 现在看一下」
+    const stage = mapOldStage(record.合作阶段);
+    $('contactReviews').hidden = false;
+    $('contactReviews').textContent = REVIEW_KEYS.map((k) => `${REVIEW_LABEL[k]} ${reviewOf(record, k)}`).join(' · ');
+    $('contactCoopActions').hidden = false;
+    $('btnExplain').hidden = stage === coop.manual || coop.endStages.includes(stage);
+    $('btnSignupClaim').hidden = ![REVIEW.NONE, REVIEW.BACK].includes(reviewOf(record, 'signup')) || coop.endStages.includes(stage);
+    const mode = (await getSettings()).aiMode;
+    $('btnAiNow').hidden = !mode || mode === 'off';
+    $('btnAiNow').textContent = stage ? '让 AI 现在看一下' : '让 AI 补判一下';
+    scanOnOpen(record.手机号);
     return;
   }
   if (chat.phone) {
@@ -247,6 +261,63 @@ $('btnResumeContact').addEventListener('click', async () => {
     $('contactHint').textContent = `恢复失败：${err.message}`;
   }
 });
+
+// 打开一个对话时扫描一次聊天历史（后台同一号码 24 小时一次，v0.18.0）
+const scannedPhones = new Set();
+function scanOnOpen(phone) {
+  if (!phone || scannedPhones.has(phone)) return;
+  scannedPhones.add(phone);
+  withTimeout(chrome.runtime.sendMessage({ type: 'history:scan', phone }), 90_000, '后台没有响应')
+    .then((res) => {
+      if (res?.ok && res.labels?.length) $('contactHint').textContent = `聊天记录里找到${res.labels.join('、')}，已放进「待我审核」`;
+    })
+    .catch((err) => log.warn('扫描聊天历史失败', err.message));
+}
+
+async function contactCall(type, data = {}) {
+  const res = await withTimeout(chrome.runtime.sendMessage({ type, ...data }), 120_000, '后台没有响应');
+  if (!res?.ok) throw new Error(res?.error || '后台没有响应');
+  return res;
+}
+
+async function withBusy(btn, fn) {
+  btn.disabled = true;
+  busy = true;
+  try {
+    await fn();
+  } catch (err) {
+    $('contactHint').textContent = `${btn.textContent}失败：${err.message}`;
+  } finally {
+    busy = false;
+    btn.disabled = false;
+    recordsCache.at = 0;
+  }
+}
+
+$('btnExplain').addEventListener('click', (e) =>
+  withBusy(e.currentTarget, async () => {
+    if (!record) return;
+    if (await startExplain(record.手机号, record.客户名)) $('contactHint').textContent = `合作阶段已改为「${coop.manual}」`;
+  }),
+);
+$('btnSignupClaim').addEventListener('click', (e) =>
+  withBusy(e.currentTarget, async () => {
+    if (!record) return;
+    const res = await contactCall('coop:review', { phone: record.手机号, item: 'signup', action: 'claim' });
+    if (res.local?.length) notifyLocal(res.local);
+    $('contactHint').textContent = '报名审核已改为「待审核」，在「待办」→「待我审核」里确认';
+  }),
+);
+$('btnAiNow').addEventListener('click', (e) =>
+  withBusy(e.currentTarget, async () => {
+    if (!record) return;
+    $('contactHint').textContent = 'AI 正在看…';
+    const res = await contactCall('ai:now', { phone: record.手机号 });
+    $('contactHint').textContent =
+      res.kind === 'init' ? (res.ok ? 'AI 补判好了，在「待办」→「阶段补判」里确认' : `AI 补判没成功：${res.reason}`) : res.kind === 'draft' ? (res.draft ? 'AI 看完了，结果在上面' : 'AI 看完了：现在不用回复') : 'AI 看完了（影子模式，结果在「更多」里）';
+    shownDraft = '';
+  }),
+);
 
 $('btnAddContact').addEventListener('click', () => addContact().catch((err) => log.error('添加客户失败', err)));
 ds.onChange(() => {

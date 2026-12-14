@@ -25,6 +25,15 @@
     <label>合作阶段
       <select id="filterCoop"></select>
     </label>
+    <label>资料
+      <select id="filterReview" title="主页、视频、报名三项资料的审核状态">
+        <option value="">全部</option>
+        <option value="pending">有待审核的</option>
+        <option value="back">有退回的</option>
+        <option value="ready">资料齐了</option>
+        <option value="missing">还缺资料</option>
+      </select>
+    </label>
     <label>排序
       <select id="sortBy">
         <option value="">默认顺序</option>
@@ -42,12 +51,22 @@
     <button id="btnCsvExport" type="button" title="导出当前筛选结果">导出 CSV</button>
     <label class="muted" title="「最后客户消息」是客户发来的内容，默认不导出"><input id="exportLastMessage" type="checkbox"> 含最后客户消息</label>
     <span class="sep"></span>
+    <button id="btnBatchScan" type="button" title="读每个对话最近 200 条消息，找亚马逊 / TK 链接和视频（不用 AI）。勾选了就只扫勾选的">扫描聊天历史</button>
+    <button id="btnBatchInit" type="button" title="合作阶段为空的老联系人：让 AI 判断现在在哪一步（计入每日调用上限，你确认后才写表）。勾选了就只做勾选的">AI 补判</button>
+    <span class="sep"></span>
     <span id="selectedInfo" class="muted"></span>
     <select id="bulkIntent" disabled title="把选中的记录改成这个意向"></select>
     <select id="bulkStage" disabled title="把选中的记录改成这个阶段"></select>
     <select id="bulkCoop" disabled title="把选中的达人改成这个合作阶段"></select>
     <button id="btnResetPending" type="button" disabled>选中改回未建联</button>
     <button id="btnDelete" type="button" class="danger" disabled>删除选中</button>
+  </section>
+
+  <section id="batchBar" class="panel batch-bar" hidden>
+    <span id="batchText"></span>
+    <progress id="batchProgress" value="0" max="1"></progress>
+    <button id="btnBatchStop" type="button">停止</button>
+    <button id="btnBatchClear" type="button" hidden>关闭</button>
   </section>
 
   <section id="pastePanel" class="panel" hidden>

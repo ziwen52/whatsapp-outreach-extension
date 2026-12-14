@@ -226,9 +226,11 @@
 
     <h3>合作流程</h3>
     <p class="hint">
-      合作阶段是固定流程：已建联 → 收集资料 → 资料待审核 → 待验证视频 → 视频待审核 → 待填报名 → 报名待确认 → 人工讲解 → 已下单 → 已收货；结束：不感兴趣、不符合要求、骗子（进黑名单）。<br>
-      插件只做有把握的识别（每次都能在侧边栏「最近动作」里撤销）：发来亚马逊主页链接 → 填「亚马逊主页」，发来 TikTok 主页或 @用户名 → 填「TK 账号」（已有不同的值时不覆盖，在「待我审核」里让你选）；
-      「收集资料」时两项都齐了 → 「资料待审核」；「待验证视频」时发来视频 → 「视频待审核」。三个审核关卡都在侧边栏「待我审核」里处理，关卡里达人再发消息只通知你。
+      合作阶段是固定流程：已建联 → 收集资料 → 人工讲解 → 已下单 → 已收货；结束：不感兴趣、不符合要求、骗子（进黑名单）。<br>
+      「收集资料」要三项资料：主页（亚马逊主页 + TK 账号）、验证视频、报名表，<b>先给哪个都行</b>，每项的审核状态在「主页审核」「视频审核」「报名审核」列（未提供 / 待审核 / 已通过 / 退回）。<br>
+      插件只做有把握的识别（每次都能在侧边栏「最近动作」里撤销）：已建联 / 收集资料时发来亚马逊或 TikTok 链接 → 填列、主页审核「待审核」；发来视频 → 视频审核「待审核」（已通过的不改回）；已建联的同时改成收集资料。
+      报名只由你标记（或勾选 AI 的「对方说填好了」建议）。三项都在侧边栏「待办」→「待我审核」里分开审；都通过了提醒你「资料齐了，可以开始讲解产品」。
+      「开始讲解产品」随时可以点（侧边栏「对话」页、数据表），还缺资料会列出来让你确认。
     </p>
     <div class="grid">
       <span>下单后问收货</span>
@@ -276,9 +278,11 @@
     <textarea id="blacklistText" rows="4" spellcheck="false" placeholder="每行一个号码"></textarea>
     <p class="hint">黑名单里的号码不会被发送或跟进，导入时也会自动跳过。每行一个号码，可以手动增删。合作阶段标「骗子」的会自动加进来。<br>
       v0.15.0 以前「不感兴趣」和拒绝词也会拉黑；想再联系这些人，在这里删掉他们的号码再保存。</p>
-    <h3>v0.15.0 迁移备份</h3>
+    <h3>迁移备份</h3>
     <p class="hint">升级到 v0.15.0 时，旧的合作阶段（有意向、已确认、待寄样、已寄样、视频已发布、已完成）换成了新流程里的名字，换之前的值备份在本机。<span id="stageBackupInfo"></span></p>
-    <button id="btnStageBackup" type="button" class="secondary">导出迁移备份（JSON）</button>
+    <button id="btnStageBackup" type="button" class="secondary">导出 v0.15.0 迁移备份（JSON）</button>
+    <p class="hint">升级到 v0.18.0 时，删掉的审核阶段（资料待审核、待验证视频、视频待审核、待填报名、报名待确认）改成了「收集资料」，并按原来的阶段补上了三项资料的审核状态；换之前的值备份在本机。<span id="stageBackupV018Info"></span></p>
+    <button id="btnStageBackupV018" type="button" class="secondary">导出 v0.18.0 迁移备份（JSON）</button>
   </fieldset>
 
   <fieldset id="aiSection">
@@ -314,7 +318,10 @@
         <span><input id="aiDailyLimit" type="number" min="1" max="5000" step="1"> 次</span>
         <span>请求超时</span>
         <span><input id="aiTimeoutSec" type="number" min="5" max="120" step="1"> 秒（失败或超时重试 1 次，仍失败按「转人工」处理）</span>
+        <span>发给 AI 的聊天</span>
+        <span>最近 <input id="aiChatLimit" type="number" min="20" max="100" step="1" class="short"> 条（20~100；插件在聊天记录里找到的链接另外附上，只给类型和时间）</span>
       </div>
+      <label class="inline"><input id="aiDraftDuringTakeover" type="checkbox"> 人工跟进中也生成草稿（草稿确认 / 影子模式；草稿上标「你正在跟进」，你在 WhatsApp 里手动回复了草稿就作废）</label>
       <div class="ai-mode" role="radiogroup" aria-label="AI 工作模式">
         <span>AI 工作模式（真实收到的达人消息，对方停 2 分钟后）</span>
         <label><input type="radio" name="aiMode" value="off"> 关闭：不调用 AI（测试对话框照常能用）</label>

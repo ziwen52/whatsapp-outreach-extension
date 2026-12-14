@@ -8,9 +8,11 @@ import * as autoreply from './autoreply.js';
 import * as coop from './coop.js';
 import * as ai from './ai.js';
 import * as aiReply from './ai-reply.js';
-import { migrateV014, migrateV015 } from './migrate.js';
+import * as historyScan from './history-scan.js';
+import { stageInfo } from '../datasource/schema.js';
+import { migrateV014, migrateV015, migrateV018 } from './migrate.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
-import { KEYS, update, getSettings, saveSettings, DEFAULT_SETTINGS } from '../shared/storage.js';
+import { KEYS, update, getSettings, saveSettings, DEFAULT_SETTINGS, onKeyChanged } from '../shared/storage.js';
 import { asPhone } from '../shared/phone.js';
 import { ensureScriptLibrary } from '../shared/scripts.js';
 import { templateLibrary, libraryToSettings } from '../shared/template.js';
@@ -61,7 +63,29 @@ ensureTemplateIds()
   .catch((err) => log.error('迁移话术库失败', err))
   // v0.15.0：旧合作阶段写回成新流程（先备份旧值；飞书表格写不进去的下次启动再试）
   .then(() => migrateV015())
-  .catch((err) => log.error('v0.15.0 升级迁移失败', err));
+  .catch((err) => log.error('v0.15.0 升级迁移失败', err))
+  // v0.18.0：删掉的审核阶段写回收集资料 + 三项资料的审核状态（先备份）
+  .then(() => migrateV018())
+  .catch((err) => log.error('v0.18.0 升级迁移失败', err));
+
+// v0.18.0：接着做没做完的批量任务
+historyScan.resumeBatch().catch((err) => log.error('继续批量任务失败', err));
+
+// v0.18.0 可能漏回的消息：合作阶段改成 AI 负责的阶段（任何页面改的都会写 coop_state.stageAt）、号码移出黑名单 →
+// 最后一条是达人发的、还没回，2 分钟后让 AI 看一下（人工跟进结束在 coop.resumeTakeover 里）。
+// 只看从人工讲解、结束状态等改回来的（之前没有记录的——第一次发出开场白、确认补判——不算）
+const aiStage = (st) => stageInfo(st)?.talker === 'ai' && !stageInfo(st)?.end;
+onKeyChanged(KEYS.COOP_STATE, (now, before) => {
+  const a = now?.stageAt || {};
+  const b = before?.stageAt || {};
+  for (const phone of Object.keys(a)) {
+    if (a[phone]?.at === b[phone]?.at) continue;
+    if (b[phone]?.stage && aiStage(a[phone]?.stage) && !aiStage(b[phone].stage)) aiReply.checkMissed(phone, `合作阶段改成「${a[phone].stage}」`).catch((err) => log.error(err));
+  }
+});
+onKeyChanged(KEYS.BLACKLIST, (now, before) => {
+  for (const phone of Object.keys(before || {})) if (!(now || {})[phone]) aiReply.checkMissed(phone, '移出黑名单').catch((err) => log.error(err));
+});
 
 chrome.runtime.onInstalled.addListener((details) => {
   log.info('扩展已安装或更新：', details.reason);
@@ -87,6 +111,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   else if (alarm.name === coop.ALARM_RECEIPT) {
     coop.receiptCheck().catch((err) => log.error(err));
     coop.revisitCheck().catch((err) => log.error(err));
+    coop.takeoverSweep().catch((err) => log.error(err));
     aiReply.sweepDrafts().catch((err) => log.error(err));
   }
   else if (alarm.name === aiReply.ALARM_AI) aiReply.runDue().catch((err) => log.error(err));
@@ -125,7 +150,21 @@ const handlers = {
   'coop:ignoreUnknown': (msg) => autoreply.ignoreUnknown(msg),
   // 侧边栏 / 数据表：撤销最近动作、待我审核、问收货、选新值、跳到聊天、结束人工跟进
   'coop:undo': (msg) => coop.undoAction(msg.id),
-  'coop:review': (msg) => coop.reviewAction({ phone: msg.phone, gate: msg.gate, action: msg.action, reason: msg.reason, policy: msg.policy }),
+  'coop:review': (msg) => coop.reviewAction({ phone: msg.phone, item: msg.item, action: msg.action, reason: msg.reason, policy: msg.policy }),
+  'coop:startExplain': (msg) => coop.startExplain({ phone: asPhone(msg.phone), force: Boolean(msg.force) }),
+  // v0.18.0：扫描聊天历史、批量任务、AI 补判、让 AI 现在看一下
+  'history:scan': (msg) => historyScan.scanIfDue(asPhone(msg.phone)),
+  'history:scanNow': (msg) => historyScan.scanPhone(asPhone(msg.phone), { force: true }),
+  'batch:get': async () => ({ job: await historyScan.getJob() }),
+  'batch:estimate': (msg) => historyScan.estimate(String(msg.kind || '')),
+  'batch:start': (msg) => historyScan.startBatch({ kind: String(msg.kind || ''), phones: Array.isArray(msg.phones) ? msg.phones.map(asPhone).filter(Boolean) : null }),
+  'batch:stop': () => historyScan.stopBatch(),
+  'batch:clear': () => historyScan.clearBatch(),
+  'ai:now': (msg) => aiReply.aiNow(asPhone(msg.phone)),
+  'ai:inits': async () => ({ items: await aiReply.listInits() }),
+  'ai:runInit': async (msg) => aiReply.runInit(asPhone(msg.phone), { manual: true }),
+  'ai:confirmInit': (msg) => aiReply.confirmInit({ phone: asPhone(msg.phone), id: String(msg.id || ''), chosen: Array.isArray(msg.chosen) ? msg.chosen.map(String) : [], send: Boolean(msg.send), text: String(msg.text ?? ''), imageIds: Array.isArray(msg.imageIds) ? msg.imageIds.map(String) : [] }),
+  'ai:ignoreInit': (msg) => aiReply.ignoreInit({ phone: asPhone(msg.phone), id: String(msg.id || '') }),
   'coop:receiptAsked': (msg) => coop.receiptAsked(msg.phone),
   'coop:chooseValue': (msg) => autoreply.chooseValue({ phone: msg.phone, column: msg.column, use: Boolean(msg.use) }),
   'coop:openChat': async (msg) => coop.openChat(String(msg.phone || ''), { busy: Boolean((await queue.getRunState()).current) }),

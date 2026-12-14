@@ -56,6 +56,12 @@
           <label>合作阶段 <select id="contactCoop"></select></label>
           <label>意向 <select id="contactIntent"></select></label>
         </div>
+        <div id="contactReviews" class="muted review-states" hidden></div>
+        <div id="contactCoopActions" class="row-actions" hidden>
+          <button id="btnExplain" type="button" title="合作阶段改成「人工讲解」；还缺资料时会列出来让你确认">开始讲解产品</button>
+          <button id="btnSignupClaim" type="button" title="对方说填好了报名：报名审核改成「待审核」，进「待我审核」" hidden>标记已填报名</button>
+          <button id="btnAiNow" type="button" title="马上让 AI 看这段对话（计入每日调用上限）" hidden>让 AI 现在看一下</button>
+        </div>
         <div id="contactDraft" class="contact-draft" hidden></div>
         <div id="contactAiStatus" class="contact-ai-status" hidden></div>
         <div id="contactTakeover" class="row-actions takeover" hidden>
@@ -90,6 +96,14 @@
     <details id="reviewCard" class="card group review-card" data-fold="review" data-todo open hidden>
       <summary>待我审核<span id="reviewCount" class="n"></span></summary>
       <div id="reviewList"></div>
+    </details>
+    <details id="readyCard" class="card group review-card" data-fold="ready" data-todo open hidden>
+      <summary>资料齐了<span id="readyCount" class="n"></span></summary>
+      <div id="readyList"></div>
+    </details>
+    <details id="initCard" class="card group review-card" data-fold="init" data-todo open hidden>
+      <summary>阶段补判<span id="initCount" class="n"></span></summary>
+      <div id="initList"></div>
     </details>
     <details id="receiptCard" class="card group review-card" data-fold="receipt" data-todo open hidden>
       <summary>该问收货<span id="receiptCount" class="n"></span></summary>
@@ -208,7 +222,7 @@
     <div class="report-wrap">
       <table class="report-table">
         <thead>
-          <tr><th>关卡</th><th title="现在合作阶段是这个关卡的达人数">在等</th><th title="在等的达人里等得最久的">最久</th><th title="这段时间审完（从关卡改走）的个数">审完</th><th title="审完的那些平均等了多久（进关卡到我处理）">平均等待</th></tr>
+          <tr><th>资料</th><th title="现在这一项是「待审核」的达人数">在等</th><th title="在等的达人里等得最久的">最久</th><th title="这段时间审完（从待审核改成已通过、退回等）的个数，包括 v0.18 以前的审核关卡">审完</th><th title="审完的那些平均等了多久（变成待审核到我处理）">平均等待</th></tr>
         </thead>
         <tbody id="gateBody"></tbody>
       </table>
@@ -227,7 +241,7 @@
       回复率 = 收到回复数 ÷ 当天被联系的人数；只统计被插件联系过的客户，客户主动发来的不计入。<br>
       合计行的人数在整个范围内按号码去重（同一客户两天都回复只算 1 人）。<br>
       新增成交：当天「阶段」被改成「已成交」的客户数。数据来自发送日志（v0.9.0 起记录）。<br>
-      待我审核：「在等」「最久」看现在的数据表；「审完」「平均等待」按这段时间里合作阶段从关卡改走的记录算，在飞书表格里直接改的没有等待时间，不计入平均。
+      待我审核：主页、视频、报名三项。「在等」「最久」看现在的数据表；「审完」「平均等待」按这段时间里从「待审核」改走的记录算（v0.18 以前的审核关卡也算进对应的一项），在飞书表格里直接改的没有等待时间，不计入平均。
     </p>
   </div>
 

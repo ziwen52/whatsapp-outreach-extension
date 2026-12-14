@@ -6,11 +6,14 @@
 //   notified:   { 通知 key: 时间 }  —— 桌面通知去重
 //   stageAt:    { 号码: { stage, at } }  —— 最近一次通过插件改合作阶段的时间（「待我审核」的等待时间、报表的平均等待）（v0.15.0）
 //   receipt:    { 号码: { orderedAt, days, sent, next, dueAt } }  —— 下单后问收货的提醒（shared/flow.js 的 planReceipt / receiptTick）
+//   reviewAt:   { 号码: { 审核列名: 变成待审核的时间 } }  —— 三项资料的等待时间（「待我审核」、报表的平均等待）（v0.18.0）
+//   readyNotified: { 号码: 时间 }  —— 「资料齐了」已经提醒过（v0.18.0）
 // }
 import { KEYS, get, update } from './storage.js';
+import { REVIEW } from '../datasource/schema.js';
 
 // revisit（v0.17.0）：号码 → { at, due, days, stage（设定时、应用完建议之后的合作阶段）, name, notified }，AI 建议的回访提醒
-const DEFAULT = Object.freeze({ takeover: {}, actions: [], pluginSends: {}, notified: {}, stageAt: {}, receipt: {}, revisit: {} });
+const DEFAULT = Object.freeze({ takeover: {}, actions: [], pluginSends: {}, notified: {}, stageAt: {}, receipt: {}, revisit: {}, reviewAt: {}, readyNotified: {} });
 /** v0.14.0 删掉的字段（停留提醒、回复后跟进），升级时清掉（background/migrate.js）。 */
 export const REMOVED_COOP_FIELDS = Object.freeze(['stageSince', 'lastOut', 'replyFollow']);
 export const ACTIONS_LIMIT = 40;
@@ -81,6 +84,25 @@ export function takeoverText(until) {
   if (!until) return '人工跟进中（永久）';
   const d = new Date(until);
   return `人工跟进中（至 ${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}）`;
+}
+
+/**
+ * 审核列变了（v0.18.0）：变成「待审核」记下时间；从「待审核」变走返回等了多久（毫秒），否则 undefined。
+ */
+export function noteReviewChange(phone, column, from, to, at = Date.now()) {
+  if (!phone || from === to) return Promise.resolve(undefined);
+  return patchCoopState((s) => {
+    const mine = { ...(s.reviewAt[phone] || {}) };
+    const started = mine[column];
+    let waitMs;
+    if (from === REVIEW.PENDING && Number.isFinite(started)) waitMs = Math.max(0, at - started);
+    if (to === REVIEW.PENDING) mine[column] = at;
+    else delete mine[column];
+    const reviewAt = { ...s.reviewAt };
+    if (Object.keys(mine).length) reviewAt[phone] = mine;
+    else delete reviewAt[phone];
+    return { reviewAt, result: waitMs };
+  });
 }
 
 /** 记下这个号码进入某个合作阶段的时间，返回之前的记录（{ stage, at } 或 null）。 */

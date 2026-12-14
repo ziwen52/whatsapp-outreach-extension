@@ -5,10 +5,9 @@
 //   只改 未建联 / 已建联·等待回复 / 发送失败 / 跳过 / 待跟进 / 已结束-无回复；「发送中」和自定义状态只写时间）
 //   → 拒绝词（状态「已拒绝」+ 合作阶段「不感兴趣」，不拉黑）/ 黑名单：到此为止
 //   → 识别规则（shared/flow.js 的 readIncoming）：亚马逊主页、TK 账号写进空列或替换不如它可信的（一样可信的存成「新值」待我选），
-//     已建联 / 收集资料 + 消息里有任何链接 → 资料待审核，待验证视频 + 视频消息 → 视频待审核，都通知我；
-//     识别结果和最近 20 条链接存在 contacts[号码].signals（不存消息原文）
-//   → 关卡阶段（等我审核）：只通知我（同一达人 10 分钟一次），不推进
-//   同一达人 2 分钟内连着发的几条只弹一次通知（进关卡的通知替换前面那条）
+//     已建联 / 收集资料时：亚马逊 / TK 链接 → 主页审核待审核，视频消息 → 视频审核待审核（v0.18.0，三项资料不分先后；已通过的不改），
+//     已建联的改成收集资料，都通知我；识别结果和最近 20 条链接存在 contacts[号码].signals（不存消息原文）
+//   同一达人 2 分钟内连着发的几条只弹一次通知（收到资料的通知替换前面那条）
 //   → 人工接管中就不打扰，否则弹桌面通知让我处理；联系人的第一次回复时间、最后一条消息时间记在 autoreply_state。
 // 我手动发了消息 → 人工接管（background/coop.js 的 onOutgoing）。
 //
@@ -20,7 +19,7 @@
 //                         signals: { amazon: { value, at }, tk: { value, at }, video: { at }, pending: { 列名: { value, at } }, links: [{ url, at }] } } },
 //     pending: [待发送的回复], sentLog: [最近一小时的发送时间], recent: [最近 10 条记录], seenIds: [] }
 import * as ds from '../datasource/index.js';
-import { STATUS, REPLY_UPDATABLE, COOP, SOURCE, BY, FLOW_STAGES, stageInfo, mapOldStage } from '../datasource/index.js';
+import { STATUS, REPLY_UPDATABLE, COOP, SOURCE, BY, FLOW_STAGES, stageInfo, mapOldStage, REVIEW_COL, REVIEW_KEYS, REVIEW_LABEL } from '../datasource/index.js';
 import { readIncoming, shouldCreateRecord, formatTime } from '../shared/flow.js';
 import { onlyLinks } from '../shared/coop-detect.js';
 import { matchRefusal, lastMessageText, parseDateTime } from '../shared/followup.js';
@@ -45,7 +44,7 @@ const LOCK = 'wa-outreach:autoreply';
 const VIA_LABEL = { 'ai-draft': '我确认发送' }; // AI 回复的来源说明（「最近动作」里显示）
 const NOTIFY_MS = 10 * 60_000; // 同一达人「发来消息」的通知 10 分钟内只弹一次
 const MERGE_MS = 2 * 60_000; // 同一达人 2 分钟内连着发的几条合并成一次通知
-const LINKS_MAX = 20; // 每个号码记住最近多少条链接（「待我审核」资料卡片用）
+const LINKS_MAX = 30; // 每个号码记住最近多少条链接（「待我审核」资料卡片用）
 const HOUR_MS = 3600_000;
 const RECENT_LIMIT = 10;
 const SEEN_LIMIT = 300;
@@ -184,13 +183,40 @@ async function createInboundRecord(phone, at) {
   }
 }
 
-const GATE_NOTICE = {
-  [COOP.profileReview]: (who, r) => {
-    const missing = [!String(r?.亚马逊主页 ?? '').trim() && '亚马逊链接', !String(r?.['TK 账号'] ?? '').trim() && 'TK 账号'].filter(Boolean);
-    return [`${who} 发来了链接，请审核资料`, `${missing.length ? `还缺${missing.join('、')}。` : ''}在侧边栏「待我审核」里看。`];
-  },
-  [COOP.videoReview]: (who) => [`${who} 发来了视频，请审核`, '在侧边栏「待我审核」里核对后点通过、重录或标记骗子。'],
-};
+/**
+ * 三项资料到了（v0.18.0，不分先后）：改审核列（待审核），阶段是已建联的改成收集资料，记「最近动作」（可撤销），通知我审核。
+ * 收到消息、扫描聊天历史都用这里。reviews：{ 主页审核: '待审核', … }；advance：要改成的阶段（没有为空）。
+ * 返回 { record（更新后的）, labels（['主页', '视频']，没改为空） }。
+ */
+export async function applyMaterials(record, phone, { reviews = {}, advance = '', reason = '', notify = true, fromHistory = false } = {}) {
+  if (!record || (!Object.keys(reviews).length && !advance)) return { record, labels: [] };
+  let current = record;
+  try {
+    const updated = advance
+      ? await ds.changeStage(current, advance, { by: BY.RULE, reason: reason || '收到资料', fields: reviews })
+      : await ds.updateRecord(current.id, reviews, { by: BY.RULE });
+    current = { ...current, ...updated };
+  } catch (err) {
+    log.warn('改审核状态失败', err.message);
+    return { record, labels: [] };
+  }
+  const labels = REVIEW_KEYS.filter((k) => Object.hasOwn(reviews, REVIEW_COL[k])).map((k) => REVIEW_LABEL[k]);
+  const prev = Object.fromEntries(Object.keys(reviews).map((c) => [c, record[c] ?? '']));
+  const next = { ...reviews };
+  if (advance) {
+    prev.合作阶段 = record.合作阶段 || '';
+    next.合作阶段 = advance;
+  }
+  const who = record.客户名 || phone;
+  const what = labels.length ? `${labels.join('、')}待审核` : '';
+  await addAction({ kind: 'stage', phone, name: who, label: `${fromHistory ? '聊天记录里找到资料：' : ''}${[what, advance ? `${record.合作阶段 || '空'} → ${advance}` : ''].filter(Boolean).join('，')}`, prev, next });
+  log.step(fromHistory ? '聊天记录里找到资料，等我审核' : '收到资料，等我审核', { phone, result: [what, advance].filter(Boolean).join('，') });
+  if (notify && labels.length) {
+    const title = fromHistory ? `${who} 的聊天记录里有${labels.join('、')}，请审核` : `${who} 发来了${labels.join('、')}，请审核`;
+    await coop.notify(`review:${phone}:${labels.join('')}`, title, '在侧边栏「待办」→「待我审核」里看。', { group: phone, important: true });
+  }
+  return { record: current, labels };
+}
 
 /**
  * 识别规则：写亚马逊主页 / TK 账号（空列或更可信的直接写，一样可信的新值存起来待选），记住发来的链接，满足条件时推进到关卡并通知我。
@@ -243,20 +269,35 @@ async function applySignals(record, phone, text, type, at) {
   }
   if (Object.keys(read.pending).length) log.step('识别到和表里不一样的新值，等我选', { phone, result: Object.keys(read.pending).join('、') });
   if (newLinks.length) log.step('收到链接', { phone, result: `${newLinks.length} 条` });
-  // 推进只看消息里有没有链接 / 视频（不看列有没有写进去：飞书表格缺列也照样交给我审核）
-  const { advance } = read;
-  if (!advance) return { record: current, advanced: '', repeat: Boolean(nothingNew && onlyLinks(text)) };
-  try {
-    const from = current.合作阶段;
-    const updated = await ds.changeStage(current, advance, { by: BY.RULE, reason: advance === COOP.videoReview ? '收到视频消息' : '发来链接' });
-    await addAction({ kind: 'stage', phone, name: current.客户名 || phone, label: `${from} → ${advance}`, prev: { 合作阶段: from }, next: { 合作阶段: advance } });
-    const [title, body] = GATE_NOTICE[advance](current.客户名 || phone, current);
-    await coop.notify(`gate:${phone}:${advance}`, title, body, { group: phone, important: true });
-    return { record: { ...current, ...updated }, advanced: advance };
-  } catch (err) {
-    log.warn('推进到审核关卡失败', err.message);
-    return { record: current, advanced: '' };
-  }
+  // 三项资料（v0.18.0）：只看消息里有没有亚马逊 / TK 链接、视频（不看列有没有写进去：飞书表格缺列也照样交给我审核）
+  const { reviews, advance } = read;
+  if (!Object.keys(reviews).length && !advance) return { record: current, labels: [], repeat: Boolean(nothingNew && onlyLinks(text)) };
+  const res = await applyMaterials(current, phone, { reviews, advance, reason: found.video ? '收到视频消息' : '发来亚马逊 / TK 链接' });
+  return { record: res.record, labels: res.labels };
+}
+
+/**
+ * 扫描聊天历史（v0.18.0，background/history-scan.js）找到的链接和资料记进 contacts[号码].signals：
+ * 链接带消息时间（不存消息原文），已经记过的不重复；亚马逊 / TK / 视频只在比记下的更新时更新时间。
+ */
+export function mergeHistorySignals(phone, { links = [], seen = {}, values = {} } = {}) {
+  return patchState((s) => ({
+    contacts: contactWith(s, phone, (c) => {
+      const sig = { ...(c.signals || {}) };
+      const known = new Set((sig.links || []).map((l) => l.url.toLowerCase()));
+      const add = [];
+      for (const l of links) {
+        const k = String(l.url).toLowerCase();
+        if (known.has(k)) continue;
+        known.add(k);
+        add.push({ url: l.url, at: l.at, history: true });
+      }
+      if (add.length) sig.links = [...(sig.links || []), ...add].sort((x, y) => (x.at || 0) - (y.at || 0)).slice(-LINKS_MAX);
+      for (const key of ['amazon', 'tk']) if (seen[key] && seen[key] > (sig[key]?.at || 0)) sig[key] = { value: values[key] || sig[key]?.value || '', at: seen[key] };
+      if (seen.video && seen.video > (sig.video?.at || 0)) sig.video = { at: seen.video };
+      return { ...c, signals: sig };
+    }),
+  }));
 }
 
 /**
@@ -284,7 +325,7 @@ export function chooseValue({ phone, column, use }) {
       const record = (await ds.listAll()).find((r) => r.手机号 === phone);
       if (!record) throw new Error('数据表里找不到这位达人');
       const prev = record[column] ?? '';
-      await ds.updateRecord(record.id, { [column]: pending.value });
+      await ds.updateRecord(record.id, { [column]: pending.value }, { by: BY.ME });
       await addAction({ kind: 'stage', phone, name: record.客户名 || phone, label: `${column}换成新值`, prev: { [column]: prev }, next: { [column]: pending.value } });
       log.step('换成识别到的新值', { phone, result: column });
     }
@@ -463,36 +504,21 @@ async function handleIncoming(msg) {
       return {};
     }
 
-    // 识别规则：亚马逊主页、TK 账号、视频消息 → 填表、推进到审核关卡并通知我
+    // 识别规则（v0.18.0，三项资料不分先后）：亚马逊 / TK 链接、视频消息 → 填表、审核列改待审核并通知我（AI 照常处理）
     const sig = await applySignals(record, phone, text, type, at);
     record = sig.record;
-    if (sig.advanced) {
-      aiNote = aiReply.skipEarly(phone, AI_SKIP.GATE, settings);
-      await note(`已推进到「${sig.advanced}」，等我审核`);
-      return {};
-    }
     // 只是把已经识别过的链接又发了一遍（对方常连发两次）：不再提示
     if (sig.repeat) {
       aiNote = aiReply.skipEarly(phone, AI_SKIP.REPEAT, settings);
       await note('重复发来已识别的链接，不再提示');
       return {};
     }
-    // 关卡阶段（等我审核）：只通知，不推进
-    if (record && stageInfo(record.合作阶段)?.gate) {
-      aiNote = aiReply.skipEarly(phone, AI_SKIP.GATE, settings);
-      await coop.notify(`gatewait:${phone}`, `${name || phone} 又发来消息（${record.合作阶段}，等你审核）`, String(text).slice(0, 80), { throttleMs: NOTIFY_MS, group: phone, mergeMs: MERGE_MS });
-      await note(`${record.合作阶段}，已通知我`);
-      return {};
-    }
 
-    // AI 判断（v0.16.0）：符合条件就排进 2 分钟合并等待；只有影子模式会真正调用，结果只写 AI 日志，不发送、不改表。下面的通知照常
+    // AI 判断：符合条件就排进 2 分钟合并等待（影子模式只写 AI 日志；草稿确认写草稿等我确认）。下面的通知照常
     const ai = await aiReply.onIncoming(phone, record, at, chatId);
     if (ai.aiEnabled) aiNote = aiStatusText(ai);
-
-    // 待填报名：报名完全由我确认。对方发来消息时通知我去后台核对（同一人 10 分钟一次，人工接管中也通知）
-    if (record && mapOldStage(record.合作阶段) === COOP.signup) {
-      await coop.notify(`signup:${phone}`, `${name || phone} 发来消息（${COOP.signup}）`, '可能已经填好报名，去后台核对后在侧边栏「待我审核」里确认。', { throttleMs: NOTIFY_MS, group: phone, mergeMs: MERGE_MS });
-      await note(`${COOP.signup}，已通知我去核对报名`);
+    if (sig.labels?.length) {
+      await note(`收到${sig.labels.join('、')}，等我审核`); // 审核通知已经弹过
       return {};
     }
 

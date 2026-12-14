@@ -220,3 +220,10 @@ details.fold[open] > summary { margin-bottom: 6px; }
 
 /* 「对话」页里的草稿：名字和尾号卡片头已经有了 */
 .contact-draft .review-head .review-name, .contact-draft .review-head > .muted { display: none; }
+
+/* v0.18.0：三项资料的状态、「显示更多」、草稿标「你正在跟进」 */
+.review-states { font-size: 12px; }
+.link-btn { background: none; border: none; padding: 2px 0; color: #2563eb; cursor: pointer; font: inherit; font-size: 12px; }
+.link-btn:hover { text-decoration: underline; }
+.takeover-tag { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 8px; background: #fef3c7; color: #92400e; font-size: 11px; }
+.explain-btn { margin-top: 4px; }

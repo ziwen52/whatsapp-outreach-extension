@@ -1,7 +1,7 @@
 // 达人合作流程（v0.15.0）的纯函数：阶段变化的附带改动、收到消息后的识别结果、主动联系的号码要不要建档、
 // 下单后问收货的提醒安排。都不碰存储，可在 Node 里自测；读写在 datasource/index.js（changeStage）和 background/autoreply.js。
 // 阶段本身（名字、属性、允许的变化）在 datasource/schema.js。
-import { COOP, FLOW_END_STAGES, canChangeStage, mapOldStage, BY, stageInfo, AI_STAGE_TRANSITIONS } from '../datasource/schema.js';
+import { COOP, FLOW_END_STAGES, canChangeStage, mapOldStage, BY, stageInfo, AI_STAGE_TRANSITIONS, REVIEW, REVIEW_COL, REVIEW_KEYS, REVIEW_COLUMNS, REVIEW_LABEL, reviewOf } from '../datasource/schema.js';
 import { findAmazonProfile, findTikTokProfile, findLinks, isVideoMessage, linkRank } from './coop-detect.js';
 
 const DAY_MS = 86_400_000;
@@ -63,13 +63,20 @@ export function receiptTick(entry, now = Date.now()) {
   return { entry: { ...entry, sent, next, dueAt: now }, fire: true };
 }
 
+/** 识别规则会处理资料的合作阶段（v0.18.0）：已建联、收集资料。 */
+export const COLLECTING_STAGES = Object.freeze([COOP.first, COOP.collect]);
+
+/** 又收到这一项资料时审核列改成什么：未提供 / 退回 → 待审核；待审核、已通过不变（返回 ''）。 */
+export function nextReview(current) {
+  return current === REVIEW.NONE || current === REVIEW.BACK ? REVIEW.PENDING : '';
+}
+
 /**
- * 收到一条消息后的识别结果（只看文字和消息类型）：
- * - fill：要写进列的值（亚马逊主页、TK 账号）：空列直接写；比列里的更可信（主页 > 评论 > 待核对 / 商品）也直接替换；
- * - pending：和列里的一样可信、但不一样的值（不覆盖，存起来让我选）；不如列里可信的忽略；
- * - found：识别到了什么（links 是消息里所有的链接；存进 contacts[号码].signals）；
- * - advance：要推进到的阶段（已建联 / 收集资料 + 消息里有任何链接 → 资料待审核；待验证视频 + 视频消息 → 视频待审核），没有就空。
- *   只发 @用户名（没有链接）不推进，只填 TK 账号。
+ * 收到一条消息后的识别结果（只看文字和消息类型），v0.18.0 起三项资料不分先后：
+ * - fill：直接写的列（亚马逊主页 / TK 账号：空列或更可信的）；pending：一样可信但不同的新值，等我选；
+ * - reviews：要改的审核列（{ 主页审核: '待审核' } 等）。只在已建联 / 收集资料时：收到亚马逊或 TK 链接 → 主页审核待审核，
+ *   视频消息 → 视频审核待审核（已通过的、已经待审核的不改）。报名不由规则识别；
+ * - advance：要推进到的阶段（有审核要改、阶段是已建联 → 收集资料）。
  */
 export function readIncoming(record, text, type = '') {
   const found = { links: findLinks(text), amazon: findAmazonProfile(text), tk: findTikTokProfile(text), video: isVideoMessage(type) };
@@ -87,10 +94,57 @@ export function readIncoming(record, text, type = '') {
     }
   }
   const stage = mapOldStage(record?.合作阶段);
+  const reviews = {};
   let advance = '';
-  if (record && (stage === COOP.first || stage === COOP.collect) && found.links.length) advance = COOP.profileReview;
-  else if (record && stage === COOP.videoPending && found.video) advance = COOP.videoReview;
-  return { found, fill, pending, advance };
+  if (record && COLLECTING_STAGES.includes(stage)) {
+    if (found.amazon || (found.tk && found.links.length)) { // 只发 @用户名（没有链接）只填 TK 账号
+      const next = nextReview(reviewOf(record, 'profile'));
+      if (next) reviews[REVIEW_COL.profile] = next;
+    }
+    if (found.video) {
+      const next = nextReview(reviewOf(record, 'video'));
+      if (next) reviews[REVIEW_COL.video] = next;
+    }
+    if (Object.keys(reviews).length && stage === COOP.first) advance = COOP.collect;
+  }
+  return { found, fill, pending, reviews, advance };
+}
+
+/** 三项资料都已通过。 */
+export function reviewsReady(record) {
+  return REVIEW_KEYS.every((k) => reviewOf(record, k) === REVIEW.PASSED);
+}
+
+/** 开始讲解产品前还缺什么：['视频：待审核', '合作政策：空', …]；齐了返回空数组。 */
+export function explainMissing(record) {
+  const out = REVIEW_KEYS.filter((k) => reviewOf(record, k) !== REVIEW.PASSED).map((k) => `${REVIEW_LABEL[k]}：${reviewOf(record, k)}`);
+  if (!String(record?.合作政策 ?? '').trim()) out.push('合作政策：空');
+  return out;
+}
+
+/**
+ * 扫描聊天历史（v0.18.0，规则，不用 AI）：messages 是 { fromMe, at, type, text }（从旧到新）。
+ * 按 readIncoming 一条条看对方发来的消息，返回和现在的记录比要改的：
+ * { fill（亚马逊主页 / TK 账号）, reviews（审核列）, advance（阶段）, links: [{ url, at }], seen: { amazon, tk, video }（最近一次的消息时间） }。
+ * 合作阶段为空的只补链接列，不改审核和阶段（留给 AI 补判）。不保存消息内容。
+ */
+export function scanHistory(record, messages) {
+  let rec = { ...(record || {}) };
+  const links = [];
+  const seen = { amazon: 0, tk: 0, video: 0 };
+  for (const m of messages || []) {
+    if (!m || m.fromMe) continue;
+    const r = readIncoming(rec, String(m.text ?? ''), m.type || '');
+    const at = Number.isFinite(m.at) ? m.at : 0;
+    for (const url of r.found.links) links.push({ url, at });
+    if (r.found.amazon) seen.amazon = at || seen.amazon;
+    if (r.found.tk) seen.tk = at || seen.tk;
+    if (r.found.video) seen.video = at || seen.video;
+    rec = { ...rec, ...r.fill, ...r.reviews, ...(r.advance ? { 合作阶段: r.advance } : {}) };
+  }
+  const diff = (cols) => Object.fromEntries(cols.filter((c) => String(rec[c] ?? '') !== String(record?.[c] ?? '')).map((c) => [c, rec[c]]));
+  const advance = mapOldStage(rec.合作阶段) !== mapOldStage(record?.合作阶段) ? rec.合作阶段 : '';
+  return { fill: diff(['亚马逊主页', 'TK 账号']), reviews: diff(REVIEW_COLUMNS), advance, links, seen };
 }
 
 /**
@@ -116,30 +170,33 @@ export function runSelfTests() {
   check('AI 只能做规定的三种变化', [
     ok('已建联', '收集资料', BY.AI),
     ok('已下单', '已收货', BY.AI),
-    ok('视频待审核', '不感兴趣', BY.AI),
+    ok('收集资料', '不感兴趣', BY.AI),
   ], [true, true, true]);
-  check('报名完全由我确认：AI 不能推进报名', [ok('待填报名', '报名待确认', BY.AI), ok('待填报名', '人工讲解', BY.AI), ok('待填报名', '人工讲解', BY.ME), ok('待填报名', '报名待确认', BY.ME)], [false, false, true, true]);
-  check('AI 不能过关卡、不能改结束状态', [
-    ok('收集资料', '资料待审核', BY.AI),
-    ok('资料待审核', '待验证视频', BY.AI),
-    ok('视频待审核', '待填报名', BY.AI),
-    ok('报名待确认', '人工讲解', BY.AI),
+  check('AI 不能改到人工讲解、不能改结束状态', [
+    ok('收集资料', '人工讲解', BY.AI),
     ok('人工讲解', '已下单', BY.AI),
     ok('收集资料', '骗子', BY.AI),
     ok('不感兴趣', '收集资料', BY.AI),
     ok('骗子', '不感兴趣', BY.AI),
     ok('', '收集资料', BY.AI),
-  ], [false, false, false, false, false, false, false, false, false]);
+  ], [false, false, false, false, false, false]);
   check('AI 的变化清单就是三条', AI_STAGE_TRANSITIONS.length, 3);
-  check('规则：开场白、建档、发链接、视频、拒绝词', [
+  check('删掉的五个阶段不能再改进去', ['资料待审核', '待验证视频', '视频待审核', '待填报名', '报名待确认'].map((x) => ok('收集资料', x, BY.ME)), [false, false, false, false, false]);
+  check('规则：开场白、建档、收到资料、拒绝词', [
     ok('', '已建联', BY.RULE),
     ok('', '收集资料', BY.RULE),
-    ok('收集资料', '资料待审核', BY.RULE) && ok('已建联', '资料待审核', BY.RULE),
-    ok('待验证视频', '视频待审核', BY.RULE),
-    ok('已下单', '不感兴趣', BY.RULE),
-    ok('资料待审核', '待验证视频', BY.RULE),
     ok('已建联', '收集资料', BY.RULE),
-  ], [true, true, true, true, true, false, false]);
+    ok('已下单', '不感兴趣', BY.RULE),
+    ok('收集资料', '人工讲解', BY.RULE),
+  ], [true, true, true, true, false]);
+  check('AI 补判只能从空阶段出发、不能标骗子', [
+    ok('', '收集资料', BY.AI_INIT),
+    ok('', '已下单', BY.AI_INIT),
+    ok('', '不感兴趣', BY.AI_INIT),
+    ok('', '骗子', BY.AI_INIT),
+    ok('已建联', '收集资料', BY.AI_INIT),
+    ok('', '', BY.AI_INIT),
+  ], [true, true, true, false, false, true]);
   check('我可以随便改，但必须是流程里的阶段', [ok('人工讲解', '收集资料', BY.ME), ok('骗子', '', BY.ME), ok('已建联', '有意向', BY.ME), ok('x', 'x', BY.AI)], [true, true, false, true]);
   check('旧阶段换成新流程', ['已建联', '有意向', '已确认', '待寄样', '已寄样', '已收货', '视频已发布', '已完成', '不感兴趣', '不符合要求', '自定义', ''].map(mapOldStage), [
     '已建联', '收集资料', '人工讲解', '人工讲解', '已下单', '已收货', '已收货', '已收货', '不感兴趣', '不符合要求', '自定义', '',
@@ -166,25 +223,27 @@ export function runSelfTests() {
   check('提醒完不再提醒', receiptTick(r2.entry, t0 + 30 * DAY_MS).fire, false);
   check('天数为空不安排', planReceipt(t0, []), null);
 
-  const empty = (stage) => ({ 合作阶段: stage, 亚马逊主页: '', 'TK 账号': '' });
+  const empty = (stage, more = {}) => ({ 合作阶段: stage, 亚马逊主页: '', 'TK 账号': '', ...more });
+  const P = '主页审核';
+  const V = '视频审核';
   const a = readIncoming(empty('已建联'), 'my store https://www.amazon.com/shop/amyhair');
-  check('已建联：发单个亚马逊链接 → 填入并进资料待审核', [a.fill, a.advance], [{ 亚马逊主页: 'https://www.amazon.com/shop/amyhair' }, '资料待审核']);
+  check('已建联：发亚马逊链接 → 填入、主页待审核、改收集资料', [a.fill, a.reviews, a.advance], [{ 亚马逊主页: 'https://www.amazon.com/shop/amyhair' }, { [P]: '待审核' }, '收集资料']);
   const a2 = readIncoming(empty('收集资料'), 'https://amzn.eu/d/abc1');
-  check('收集资料：只发亚马逊短链接 → 资料待审核（待核对）', [a2.fill, a2.advance], [{ 亚马逊主页: '[待核对] https://amzn.eu/d/abc1' }, '资料待审核']);
+  check('收集资料：亚马逊短链接 → 主页待审核（待核对），阶段不变', [a2.fill, a2.reviews, a2.advance], [{ 亚马逊主页: '[待核对] https://amzn.eu/d/abc1' }, { [P]: '待审核' }, '']);
   const t = readIncoming(empty('收集资料'), 'https://www.tiktok.com/@amy_hair');
-  check('只发 TK 链接 → 资料待审核', [t.fill, t.advance], [{ 'TK 账号': '@amy_hair' }, '资料待审核']);
+  check('只发 TK 链接 → 主页待审核', [t.fill, t.reviews], [{ 'TK 账号': '@amy_hair' }, { [P]: '待审核' }]);
   const b = readIncoming(empty('收集资料'), 'tiktok @amy_hair');
-  check('只发 @用户名：填 TK 账号，不进关卡', [b.fill, b.advance], [{ 'TK 账号': '@amy_hair' }, '']);
+  check('只发 @用户名：填 TK 账号，不改审核', [b.fill, b.reviews, b.advance], [{ 'TK 账号': '@amy_hair' }, {}, '']);
   const o = readIncoming(empty('已建联'), 'my insta https://www.instagram.com/amy');
-  check('其他链接：不填列，也进资料待审核', [o.fill, o.advance, o.found.links], [{}, '资料待审核', ['https://www.instagram.com/amy']]);
+  check('其他链接：只记住，不改审核和阶段', [o.fill, o.reviews, o.advance, o.found.links], [{}, {}, '', ['https://www.instagram.com/amy']]);
   const p = readIncoming(empty('收集资料'), 'https://www.amazon.com/dp/B0ABC12345?th=1');
-  check('商品链接加「[商品] 」也填进来', [p.fill, p.advance], [{ 亚马逊主页: '[商品] https://www.amazon.com/dp/B0ABC12345' }, '资料待审核']);
+  check('商品链接加「[商品] 」填进来，也算主页待审核', [p.fill, p.reviews], [{ 亚马逊主页: '[商品] https://www.amazon.com/dp/B0ABC12345' }, { [P]: '待审核' }]);
   const c = readIncoming({ 合作阶段: '已建联', 亚马逊主页: 'https://www.amazon.com/shop/old1', 'TK 账号': '@amy' }, 'new one https://www.amazon.com/shop/new2 and @bea');
   check('一样可信的不覆盖，存成新值待选', [c.fill, c.pending], [{}, { 亚马逊主页: 'https://www.amazon.com/shop/new2', 'TK 账号': '@bea' }]);
   const rv = '[评论] https://amazon.com/gp/customer-reviews/R3TKUMTZ1P1K42';
   const d = readIncoming(empty('收集资料'), 'https://amazon.com/gp/customer-reviews/R3TKUMTZ1P1K42?ref=pf_ov_at_pdctrvw_srp');
-  check('评论链接：带前缀填入并进资料待审核', [d.fill.亚马逊主页, d.advance], [rv, '资料待审核']);
-  const in2 = (cur, text) => readIncoming({ 合作阶段: '资料待审核', 亚马逊主页: cur, 'TK 账号': '@amy' }, text);
+  check('评论链接：带前缀填入，主页待审核', [d.fill.亚马逊主页, d.reviews], [rv, { [P]: '待审核' }]);
+  const in2 = (cur, text, more = {}) => readIncoming({ 合作阶段: '收集资料', 亚马逊主页: cur, 'TK 账号': '@amy', 主页审核: '待审核', ...more }, text);
   check('优先级：高的直接替换低的（不进待选）', [
     in2(rv, 'https://www.amazon.com/shop/amyhair').fill,
     in2('[待核对] https://a.co/d/1', 'https://amazon.com/gp/customer-reviews/R9').fill,
@@ -192,14 +251,37 @@ export function runSelfTests() {
   ], [{ 亚马逊主页: 'https://www.amazon.com/shop/amyhair' }, { 亚马逊主页: '[评论] https://amazon.com/gp/customer-reviews/R9' }, { 亚马逊主页: '[待核对] https://a.co/d/2' }]);
   const f = in2('https://www.amazon.com/shop/amyhair', 'https://amazon.com/gp/customer-reviews/R9XYZ https://a.co/d/3 https://amazon.com/dp/B02');
   check('低的不替换高的，也不进待选', [f.fill, f.pending], [{}, {}]);
-  const tk = readIncoming({ 合作阶段: '资料待审核', 亚马逊主页: '', 'TK 账号': '[待核对] https://vm.tiktok.com/ZM1/' }, '@amy_hair');
+  const tk = readIncoming({ 合作阶段: '收集资料', 亚马逊主页: '', 'TK 账号': '[待核对] https://vm.tiktok.com/ZM1/' }, '@amy_hair');
   check('TK：@用户名替换待核对的短链接', tk.fill, { 'TK 账号': '@amy_hair' });
   const g = in2(rv, 'https://amazon.com/gp/customer-reviews/R3TKUMTZ1P1K42?ref=x');
   check('同一个链接重复发：不填、不待选', [g.fill, g.pending], [{}, {}]);
-  check('资料待审核里再发链接：填列但不再推进', [in2('', 'https://a.co/d/5').fill, in2('', 'https://a.co/d/5').advance], [{ 亚马逊主页: '[待核对] https://a.co/d/5' }, '']);
-  check('其他阶段发链接不触发', ['待验证视频', '人工讲解', '已下单', '不感兴趣', ''].map((st) => readIncoming(empty(st), 'https://www.amazon.com/shop/x').advance), ['', '', '', '', '']);
-  check('待验证视频 + 视频消息 → 视频待审核', [readIncoming({ 合作阶段: '待验证视频' }, '[video]', 'video').advance, readIncoming({ 合作阶段: '待验证视频' }, 'photo', 'image').advance, readIncoming({ 合作阶段: '收集资料' }, '', 'video').advance], ['视频待审核', '', '']);
-  check('旧阶段名「有意向」按收集资料处理', readIncoming({ 合作阶段: '有意向', 亚马逊主页: '', 'TK 账号': '' }, 'a.co/d/1').advance, '资料待审核');
+  check('主页已经待审核 / 已通过：再发链接不改审核', [in2('', 'https://a.co/d/5').reviews, in2('', 'https://a.co/d/5', { 主页审核: '已通过' }).reviews], [{}, {}]);
+  check('主页退回后再发链接 → 又待审核', in2('', 'https://a.co/d/5', { 主页审核: '退回' }).reviews, { [P]: '待审核' });
+  check('其他阶段发链接、视频不触发', ['人工讲解', '已下单', '不感兴趣', ''].map((st) => [readIncoming(empty(st), 'https://www.amazon.com/shop/x').reviews, readIncoming(empty(st), '', 'video').reviews]), [[{}, {}], [{}, {}], [{}, {}], [{}, {}]]);
+  const v1 = readIncoming(empty('已建联'), '[video]', 'video');
+  check('先发视频（不分先后）：视频待审核、改收集资料', [v1.reviews, v1.advance], [{ [V]: '待审核' }, '收集资料']);
+  check('视频：已通过的不改，退回的重新待审核，图片不算', [readIncoming(empty('收集资料', { 视频审核: '已通过' }), '', 'video').reviews, readIncoming(empty('收集资料', { 视频审核: '退回' }), '', 'video').reviews, readIncoming(empty('收集资料'), 'photo', 'image').reviews], [{}, { [V]: '待审核' }, {}]);
+  check('旧阶段名「有意向」「视频待审核」按收集资料处理', [readIncoming(empty('有意向'), 'a.co/d/1').reviews, readIncoming(empty('待验证视频', { 主页审核: '已通过' }), '', 'video').reviews], [{ [P]: '待审核' }, { [V]: '待审核' }]);
+  check('报名不由规则识别', readIncoming(empty('收集资料'), 'I filled the form https://forms.gle/abc').reviews, {});
+
+  const ready = { 主页审核: '已通过', 视频审核: '已通过', 报名审核: '已通过', 合作政策: '10% off' };
+  check('资料齐了', [reviewsReady(ready), reviewsReady({ ...ready, 报名审核: '待审核' }), reviewsReady({})], [true, false, false]);
+  check('开始讲解前缺什么', [explainMissing(ready), explainMissing({ 视频审核: '待审核' })], [[], ['主页：未提供', '视频：待审核', '报名：未提供', '合作政策：空']]);
+
+  const hist = [
+    { fromMe: true, at: 1, text: 'hi https://www.amazon.com/shop/mine' },
+    { fromMe: false, at: 2, text: 'here https://www.amazon.com/shop/amyhair' },
+    { fromMe: false, at: 3, type: 'video', text: '' },
+    { fromMe: false, at: 4, text: 'and https://www.instagram.com/amy' },
+  ];
+  const h1 = scanHistory(empty('已建联'), hist);
+  check('扫描历史：只看对方的消息，填列、审核、阶段，链接带时间', [h1.fill, h1.reviews, h1.advance, h1.links, h1.seen], [
+    { 亚马逊主页: 'https://www.amazon.com/shop/amyhair' }, { [P]: '待审核', [V]: '待审核' }, '收集资料',
+    [{ url: 'https://www.amazon.com/shop/amyhair', at: 2 }, { url: 'https://www.instagram.com/amy', at: 4 }], { amazon: 2, tk: 0, video: 3 },
+  ]);
+  const h2 = scanHistory(empty(''), hist);
+  check('扫描历史：合作阶段为空只补链接列，留给 AI 补判', [h2.fill, h2.reviews, h2.advance], [{ 亚马逊主页: 'https://www.amazon.com/shop/amyhair' }, {}, '']);
+  check('扫描历史：已通过的不改回待审核', scanHistory(empty('收集资料', { 主页审核: '已通过', 亚马逊主页: 'https://www.amazon.com/shop/amyhair' }), hist).reviews, { [V]: '待审核' });
 
   const base = { phone: '15550001234', chatId: '15550001234@c.us', exists: false, blacklisted: false, enabled: true };
   check('主动联系的新号码建档', shouldCreateRecord(base), true);

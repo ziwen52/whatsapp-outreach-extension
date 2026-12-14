@@ -8,12 +8,12 @@
 // 合作阶段「人工讲解」本身就是永久人工（schema.js 里 talker: 'human'，v0.16 的 AI 不回复），离开这个阶段自动解除，不写「人工跟进」列。
 import { revisitTick, OUTCOME } from '../shared/ai-drafts.js';
 import * as ds from '../datasource/index.js';
-import { COOP, BY, mapOldStage } from '../datasource/index.js';
+import { COOP, BY, mapOldStage, REVIEW, REVIEW_COL, reviewOf } from '../datasource/index.js';
 import { getSettings, set, KEYS } from '../shared/storage.js';
 import { asPhone } from '../shared/phone.js';
 import * as aiReply from './ai-reply.js';
 import { getCoopState, patchCoopState, addAction, consumePluginEcho, takeoverText, setReceipt } from '../shared/coop-state.js';
-import { receiptTick } from '../shared/flow.js';
+import { receiptTick, reviewsReady, explainMissing, COLLECTING_STAGES } from '../shared/flow.js';
 import { logEvent, EVENT } from '../shared/events.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -107,7 +107,7 @@ export async function undoAction(id) {
     throw new Error(`合作阶段后来又改成了「${mapOldStage(record.合作阶段) || '空'}」，不能撤销这一步`);
   }
   if (stage !== undefined) await ds.changeStage(record, stage, { by: BY.ME, reason: `撤销：${action.label}`, fields: rest });
-  else if (Object.keys(rest).length) await ds.updateRecord(record.id, rest);
+  else if (Object.keys(rest).length) await ds.updateRecord(record.id, rest, { by: BY.ME });
   // 应用 AI 建议时设的回访：还是那一次设的就一起撤掉
   if (action.revisitAt) await patchCoopState((s) => (s.revisit?.[action.phone]?.at === action.revisitAt ? { revisit: Object.fromEntries(Object.entries(s.revisit).filter(([p]) => p !== action.phone)) } : {}));
   await patchCoopState((s) => ({ actions: s.actions.map((a) => (a.id === id ? { ...a, undone: true } : a)) }));
@@ -118,57 +118,101 @@ export async function undoAction(id) {
 // ---------- 待我审核 ----------
 
 /**
- * 每个关卡（和「人工讲解」）能做的操作：to 改成的阶段，need 必须填的（policy 合作政策 / reason 原因），field 原因写进哪一列。
- * 骗子在侧边栏要二次确认。
+ * 「待我审核」的操作（v0.18.0 按资料分开：主页 / 视频 / 报名，不分先后；另有「人工讲解」→ 已下单）。
+ * value：审核列改成的值；to：同时改成的合作阶段；need：必须填的（policy 合作政策 / reason 原因，写进「审核备注」）；
+ * from：要求这一项现在是什么（防止期间被改过；空 = 不限）。骗子在侧边栏要二次确认。
  */
 export const REVIEW_ACTIONS = Object.freeze({
-  [COOP.profileReview]: {
-    pass: { to: COOP.videoPending, label: '资料审核通过', need: 'policy' },
-    reject: { to: COOP.unqualified, label: '资料审核不通过', need: 'reason' },
-    back: { to: COOP.collect, label: '资料有误，退回', need: 'reason' },
+  profile: {
+    pass: { value: REVIEW.PASSED, label: '主页审核通过', need: 'policy', from: [REVIEW.PENDING] },
+    back: { value: REVIEW.BACK, label: '主页有误，退回', need: 'reason', from: [REVIEW.PENDING] },
+    reject: { to: COOP.unqualified, label: '主页不通过', need: 'reason', from: [REVIEW.PENDING] },
   },
-  [COOP.videoReview]: {
-    pass: { to: COOP.signup, label: '视频审核通过' },
-    redo: { to: COOP.videoPending, label: '请对方重录', need: 'reason' },
-    scam: { to: COOP.scam, label: '标记骗子' },
+  video: {
+    pass: { value: REVIEW.PASSED, label: '视频审核通过', from: [REVIEW.PENDING] },
+    redo: { value: REVIEW.BACK, label: '请对方重录', need: 'reason', from: [REVIEW.PENDING] },
+    scam: { to: COOP.scam, label: '标记骗子', from: [REVIEW.PENDING] },
   },
-  // 待填报名：报名完全由我人工确认（AI 不能推进）。确认了直接进人工讲解；要稍后去后台核对的先放进「报名待确认」
-  [COOP.signup]: {
-    confirm: { to: COOP.manual, label: '已确认报名' },
-    filled: { to: COOP.signupReview, label: '标记已填写，稍后核对' },
+  signup: {
+    pass: { value: REVIEW.PASSED, label: '确认已报名', from: [REVIEW.PENDING] },
+    back: { value: REVIEW.BACK, label: '报名没收到，退回', from: [REVIEW.PENDING] },
+    claim: { value: REVIEW.PENDING, label: '标记已填报名，等我核对', from: [REVIEW.NONE, REVIEW.BACK] },
+    confirm: { value: REVIEW.PASSED, label: '确认已报名', from: [REVIEW.NONE, REVIEW.BACK] }, // 我已经在后台核对过了
   },
-  [COOP.signupReview]: {
-    confirm: { to: COOP.manual, label: '已确认收到报名' },
-    back: { to: COOP.signup, label: '报名没收到，退回' },
-  },
-  [COOP.manual]: {
-    ordered: { to: COOP.ordered, label: '已下单' },
+  manual: {
+    ordered: { to: COOP.ordered, label: '已下单', stage: COOP.manual },
   },
 });
 
-/** 「待我审核」里点的操作：gate 是我看到的阶段（防止期间被改过），action 见 REVIEW_ACTIONS。 */
-export async function reviewAction({ phone, gate, action, reason = '', policy = '' }) {
-  const spec = REVIEW_ACTIONS[gate]?.[action];
+/** 「待我审核」里点的操作：item 是 profile / video / signup / manual，action 见 REVIEW_ACTIONS。 */
+export async function reviewAction({ phone, item, action, reason = '', policy = '' }) {
+  const spec = REVIEW_ACTIONS[item]?.[action];
   if (!spec) throw new Error('不认识的审核操作');
   const record = await recordByPhone(phone);
   if (!record) throw new Error('数据表里找不到这位达人');
   const stage = mapOldStage(record.合作阶段);
-  if (stage !== gate) throw new Error(`这位达人的合作阶段已经变成「${stage || '空'}」了，请刷新`);
+  if (spec.stage && stage !== spec.stage) throw new Error(`这位达人的合作阶段已经变成「${stage || '空'}」了，请刷新`);
+  const column = REVIEW_COL[item];
+  const current = column ? reviewOf(record, item) : '';
+  if (spec.from && !spec.from.includes(current)) throw new Error(`这一项现在是「${current}」，已经处理过了，请刷新`);
   reason = String(reason ?? '').trim();
   policy = String(policy ?? '').trim();
   if (spec.need === 'policy' && !policy) throw new Error('请先填写合作政策');
   if (spec.need === 'reason' && !reason) throw new Error('请填写原因');
   const fields = {};
+  if (spec.value) fields[column] = spec.value;
   if (spec.need === 'policy') fields.合作政策 = policy;
   if (spec.need === 'reason') fields.审核备注 = reason;
-  const prev = { 合作阶段: stage, ...Object.fromEntries(Object.keys(fields).map((k) => [k, record[k] ?? ''])) };
-  const updated = await ds.changeStage(record, spec.to, { by: BY.ME, reason: reason || spec.label, fields });
-  if (gate !== COOP.manual) await logEvent({ type: EVENT.REVIEW, phone, gate, result: spec.label, ...(reason ? { reason: reason.slice(0, 100) } : {}) });
-  const label = `${spec.label}：${stage} → ${spec.to}`;
-  await addAction({ kind: 'review', phone, name: who(record), label, prev, next: { 合作阶段: spec.to, ...fields } });
+  const prev = Object.fromEntries(Object.keys(fields).map((k) => [k, record[k] ?? '']));
+  const next = { ...fields };
+  let updated;
+  if (spec.to) {
+    prev.合作阶段 = stage;
+    next.合作阶段 = spec.to;
+    updated = await ds.changeStage(record, spec.to, { by: BY.ME, reason: reason || spec.label, fields });
+  } else {
+    updated = await ds.updateRecord(record.id, fields, { by: BY.ME });
+  }
+  if (item !== 'manual') await logEvent({ type: EVENT.REVIEW, phone, gate: column, result: spec.label, ...(reason ? { reason: reason.slice(0, 100) } : {}) });
+  const label = spec.to ? `${spec.label}：${stage || '空'} → ${spec.to}` : spec.label;
+  await addAction({ kind: 'review', phone, name: who(record), label, prev, next });
   log.step('审核', { phone, result: label });
   const skipped = updated?.skippedColumns || [];
-  return { skipped: Object.keys(fields).filter((k) => skipped.includes(k)) };
+  if (spec.value === REVIEW.PASSED) await checkReady({ ...record, ...updated });
+  return { skipped: Object.keys(fields).filter((k) => skipped.includes(k)), local: updated?.reviewLocal || [] };
+}
+
+/** 三项资料都通过了：提醒我开始讲解产品（每人一次；还在已建联 / 收集资料才提醒）。返回是否提醒了。 */
+export async function checkReady(record) {
+  if (!record?.手机号 || !reviewsReady(record) || !COLLECTING_STAGES.includes(mapOldStage(record.合作阶段))) return false;
+  const phone = record.手机号;
+  const fresh = await patchCoopState((s) => (s.readyNotified[phone] ? { result: false } : { readyNotified: { ...s.readyNotified, [phone]: Date.now() }, result: true }));
+  if (!fresh) return false;
+  await notify(`ready:${phone}`, `${who(record)} 资料齐了，可以开始讲解产品`, '主页、视频、报名都已通过。在侧边栏「待办」→「资料齐了」或「对话」页点「开始讲解产品」。', { group: phone, important: true });
+  log.step('资料齐了，提醒开始讲解', { phone });
+  return true;
+}
+
+/**
+ * 「开始讲解产品」（v0.18.0，对话页、待办、数据表都有）：合作阶段改成人工讲解（by me）。
+ * 还缺资料（explainMissing）又没有 force 时不改，返回 { missing }，页面弹窗列出来让我确认后带 force 再调。
+ */
+export async function startExplain({ phone, force = false }) {
+  const record = await recordByPhone(phone);
+  if (!record) throw new Error('数据表里找不到这位达人');
+  const stage = mapOldStage(record.合作阶段);
+  if (stage === COOP.manual) throw new Error('已经在人工讲解了');
+  const missing = explainMissing(record);
+  if (missing.length && !force) return { missing };
+  await ds.changeStage(record, COOP.manual, { by: BY.ME, reason: missing.length ? `开始讲解产品（还缺：${missing.join('；')}）` : '开始讲解产品' });
+  await addAction({ kind: 'stage', phone, name: who(record), label: `开始讲解产品：${stage || '空'} → ${COOP.manual}`, prev: { 合作阶段: stage }, next: { 合作阶段: COOP.manual } });
+  await patchCoopState((s) => {
+    const readyNotified = { ...s.readyNotified };
+    delete readyNotified[phone];
+    return { readyNotified };
+  });
+  log.step('开始讲解产品', { phone, result: missing.length ? `缺 ${missing.length} 项，我确认了` : '资料齐了' });
+  return { missing: [], started: true };
 }
 
 // ---------- 下单后问收货 ----------
@@ -328,7 +372,20 @@ export async function resumeTakeover(phone, { reason = '手动结束' } = {}) {
     await addAction({ kind: 'takeover', phone, name: who(record) || phone, label: `结束人工跟进（${reason}）` });
     log.step('结束人工跟进', { phone, result: reason });
   }
+  // 人工跟进结束（v0.18.0）：最后一条是达人发的、还没回，2 分钟后让 AI 看一下（不等它，免得和把关互相调用）
+  if (had) aiReply.checkMissed(phone, '人工跟进结束').catch((err) => log.warn('检查漏回的消息失败', err.message));
   return {};
+}
+
+/** 30 分钟闹钟：到期的人工跟进结束掉（结束时检查有没有漏回的消息）。 */
+export async function takeoverSweep() {
+  const state = await getCoopState();
+  const phones = Object.keys(state.takeover);
+  if (!phones.length) return 0;
+  const now = Date.now();
+  const due = phones.filter((p) => state.takeover[p].until && state.takeover[p].until <= now);
+  for (const phone of due) await resumeTakeover(phone, { reason: '时间到了' });
+  return due.length;
 }
 
 /**

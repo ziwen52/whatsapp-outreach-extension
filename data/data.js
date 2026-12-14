@@ -1,12 +1,13 @@
 // 数据表页面：导入（粘贴 / CSV）、导出、筛选、搜索、单元格编辑、批量删除和改回未建联。
 // 所有数据读写都通过 datasource/index.js。
 import * as ds from '../datasource/index.js';
-import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted, normalizeStage, STAGE_LIST, STOP_STAGES, DEAL_STAGE, COOP, BY, VIDEO_REVIEW_OPTIONS, intentOptions, normalizeIntent, INTENT_UNKNOWN } from '../datasource/index.js';
+import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted, normalizeStage, STAGE_LIST, STOP_STAGES, DEAL_STAGE, COOP, BY, VIDEO_REVIEW_OPTIONS, intentOptions, normalizeIntent, INTENT_UNKNOWN, REVIEW, REVIEW_KEYS, REVIEW_COLUMNS, REVIEW_VALUES, reviewOf, mapOldStage } from '../datasource/index.js';
+import { reviewsReady, COLLECTING_STAGES } from '../shared/flow.js';
 import { ADDRESS_FIELDS, saveAddress, getAddress, deleteAddress, formatAddress } from '../shared/address.js';
 import { normalizePhone } from '../shared/phone.js';
 import { parseCSV, toCSV } from '../shared/csv.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
-import { getSettings, saveSettings, onKeyChanged, KEYS } from '../shared/storage.js';
+import { get, getSettings, saveSettings, onKeyChanged, KEYS } from '../shared/storage.js';
 import { blacklistSet } from '../shared/blacklist.js';
 import { typeName } from '../shared/followup.js';
 
@@ -20,12 +21,13 @@ let brandNames = []; // 设置里配置的品牌（「合作品牌」下拉框�
 let intents = intentOptions({}); // 意向选项（设置里可自定义，最后一个是「未判断」）
 const coop = COOP; // 合作阶段（固定流程，改阶段一律经过 ds.changeStage）
 /** 用下拉框修改的列。 */
-const SELECT_COLUMNS = ['意向', '阶段', '合作阶段', '合作品牌', '视频审核结果'];
+const SELECT_COLUMNS = ['意向', '阶段', '合作阶段', '合作品牌', '视频审核结果', ...REVIEW_COLUMNS];
 function selectOptions(col) {
   if (col === '意向') return ['', ...intents.filter((v) => v !== INTENT_UNKNOWN)];
   if (col === '阶段') return ['', ...tags.stages];
   if (col === '合作阶段') return ['', ...coop.all];
   if (col === '合作品牌') return ['', ...brandNames];
+  if (REVIEW_COLUMNS.includes(col)) return ['', ...REVIEW_VALUES.filter((v) => v !== REVIEW.NONE)]; // 空 = 未提供
   return ['', ...VIDEO_REVIEW_OPTIONS];
 }
 
@@ -36,6 +38,7 @@ const state = {
   filterStage: '', // '' 全部 / NO_STAGE 空 / 阶段名
   filterCoop: '', // 合作阶段：'' 全部 / NO_STAGE 空 / 阶段名
   filterIntent: '', // 意向：'' 全部 / 意向名（「未判断」包括空的）
+  filterReview: '', // 三项资料（v0.18.0）：'' 全部 / pending 有待审核 / back 有退回 / ready 资料齐了 / missing 还缺资料
   sortBy: '',
   search: '',
   dirty: false, // 编辑单元格期间收到数据变化，等编辑结束再刷新
@@ -62,6 +65,72 @@ async function init() {
     if (!isEditing()) render();
   });
   await reload();
+  checkReviewColumns(); // v0.18.0
+}
+
+// ---------- v0.18.0：审核列提示、开始讲解产品、批量扫描聊天历史 / AI 补判 ----------
+
+/** 飞书表格缺三项资料的审核列：审核状态只存在这台电脑，提示我加列。 */
+function checkReviewColumns() {
+  ds.missingReviewColumns()
+    .then((cols) => {
+      if (cols.length) toast(`飞书表格缺少列：${cols.join('、')}。审核状态只存在这台电脑上，请在飞书表格里加上这几列（列名一字不差）。`, 'error');
+    })
+    .catch((err) => log.warn('检查审核列失败', err.message));
+}
+
+async function bg(type, data = {}) {
+  const res = await chrome.runtime.sendMessage({ type, ...data });
+  if (!res?.ok) throw new Error(res?.error || '后台没有响应');
+  return res;
+}
+
+async function startExplain(rec) {
+  const who = rec.客户名 || `尾号 ${String(rec.手机号).slice(-4)}`;
+  let res = await bg('coop:startExplain', { phone: rec.手机号 });
+  if (!res.started && res.missing?.length) {
+    if (!confirm(`${who} 还缺：\n${res.missing.map((m) => `· ${m}`).join('\n')}\n\n仍然开始讲解产品？（合作阶段改成「${coop.manual}」）`)) return;
+    res = await bg('coop:startExplain', { phone: rec.手机号, force: true });
+  }
+  if (res.started) {
+    toast(`${who}：合作阶段已改为「${coop.manual}」`);
+    scheduleReload();
+  }
+}
+
+const BATCH_LABEL = { scan: '扫描聊天历史', init: 'AI 补判' };
+
+/** 批量任务：勾选了就只做勾选的，否则做全部符合条件的；先说要处理几个（AI 补判还说要调用几次 AI）。 */
+async function startBatch(kind) {
+  const phones = state.records.filter((r) => state.selected.has(r.id)).map((r) => r.手机号);
+  const est = await bg('batch:estimate', { kind });
+  const n = phones.length ? phones.length : est.count;
+  if (!n) throw new Error(kind === 'init' ? '没有符合 AI 补判条件的号码（合作阶段为空、已经建联过）' : '没有建联过的号码');
+  const scope = phones.length ? `勾选的 ${phones.length} 个号码（不符合条件的会跳过）` : `全部符合条件的 ${est.count} 个号码`;
+  const msg =
+    kind === 'init'
+      ? `AI 补判${scope}：\n先扫描聊天历史，再把最近 60 条聊天发给 AI 判断合作阶段。\n最多调用 AI ${n} 次（今天还能调用 ${est.left} 次，到上限自动停止）。\n结果放进侧边栏「待办」→「阶段补判」，你确认后才写表。开始吗？`
+      : `扫描聊天历史：${scope}。\n每个对话读最近 200 条消息（不用 AI），约 1 秒一个，需要 WhatsApp 网页版开着。开始吗？`;
+  if (!confirm(msg)) return;
+  await bg('batch:start', { kind, phones: phones.length ? phones : null });
+  toast(`开始${BATCH_LABEL[kind]}`);
+}
+
+function renderBatch(job) {
+  const bar = $('batchBar');
+  bar.hidden = !job;
+  if (!job) return;
+  const total = job.phones?.length || 0;
+  const label = BATCH_LABEL[job.kind] || '批量任务';
+  const counts = `${job.done}/${total}，找到 ${job.found}${job.errors ? `，失败 ${job.errors}` : ''}`;
+  $('batchText').textContent = job.running ? `${label}：${counts}${job.stop ? '（正在停止…）' : ''}` : `${label}${job.note ? `（${job.note}）` : '做完了'}：${counts}`;
+  $('batchProgress').max = total || 1;
+  $('batchProgress').value = job.done;
+  $('btnBatchStop').hidden = !job.running;
+  $('btnBatchClear').hidden = Boolean(job.running);
+  $('btnBatchScan').disabled = Boolean(job.running);
+  $('btnBatchInit').disabled = Boolean(job.running);
+  if (!job.running) scheduleReload();
 }
 
 // ---------- 加载与渲染 ----------
@@ -166,6 +235,13 @@ const stageRank = (r) => {
   return s === '' ? tags.stages.length + 1 : i < 0 ? tags.stages.length : i; // 空的排最后
 };
 
+const REVIEW_FILTERS = {
+  pending: (r) => REVIEW_KEYS.some((k) => reviewOf(r, k) === REVIEW.PENDING),
+  back: (r) => REVIEW_KEYS.some((k) => reviewOf(r, k) === REVIEW.BACK),
+  ready: (r) => reviewsReady(r),
+  missing: (r) => !reviewsReady(r) && COLLECTING_STAGES.includes(mapOldStage(r.合作阶段)), // 已建联 / 收集资料
+};
+
 function visibleRecords() {
   const query = state.search.trim();
   const digits = query.replace(/\D/g, '');
@@ -174,6 +250,7 @@ function visibleRecords() {
     if (state.filterStage === NO_STAGE ? normalizeStage(r.阶段) !== '' : state.filterStage && normalizeStage(r.阶段) !== state.filterStage) return false;
     if (state.filterCoop === NO_STAGE ? normalizeStage(r.合作阶段) !== '' : state.filterCoop && normalizeStage(r.合作阶段) !== state.filterCoop) return false;
     if (state.filterIntent && normalizeIntent(r.意向) !== state.filterIntent) return false;
+    if (state.filterReview && !REVIEW_FILTERS[state.filterReview](r)) return false;
     if (query && !(digits && String(r.手机号).includes(digits))) return false;
     return true;
   });
@@ -291,6 +368,16 @@ function renderRow(record, index) {
       for (const v of options) sel.append(new Option(v || '—', v));
       sel.value = value;
       td.append(sel);
+      // 「开始讲解产品」（v0.18.0）：还没开始讲解的（空、已建联、收集资料）随时可以点；缺资料时列出来让我确认
+      const stage = mapOldStage(record.合作阶段);
+      if (col === '合作阶段' && (!stage || COLLECTING_STAGES.includes(stage))) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'explain-btn';
+        btn.textContent = '开始讲解';
+        btn.title = '开始讲解产品：合作阶段改成「人工讲解」；还缺资料时会列出来让你确认';
+        td.append(btn);
+      }
     } else {
       td.classList.add('cell');
       td.dataset.col = col;
@@ -340,6 +427,7 @@ function bindEvents() {
     ['filterStage', 'filterStage'],
     ['filterCoop', 'filterCoop'],
     ['filterIntent', 'filterIntent'],
+    ['filterReview', 'filterReview'],
     ['sortBy', 'sortBy'],
   ]) {
     $(id).addEventListener('change', (e) => {
@@ -347,6 +435,12 @@ function bindEvents() {
       render();
     });
   }
+  $('btnBatchScan').addEventListener('click', (e) => withBusy(e.currentTarget, () => startBatch('scan')));
+  $('btnBatchInit').addEventListener('click', (e) => withBusy(e.currentTarget, () => startBatch('init')));
+  $('btnBatchStop').addEventListener('click', (e) => withBusy(e.currentTarget, () => bg('batch:stop')));
+  $('btnBatchClear').addEventListener('click', (e) => withBusy(e.currentTarget, () => bg('batch:clear')));
+  onKeyChanged(KEYS.BATCH_JOB, renderBatch);
+  get(KEYS.BATCH_JOB, null).then(renderBatch);
   $('bulkStage').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('阶段', e.target)));
   $('bulkCoop').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('合作阶段', e.target)));
   $('bulkIntent').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('意向', e.target)));
@@ -391,6 +485,12 @@ function bindEvents() {
             toast(`恢复失败：${err.message}`, 'error');
           });
       }
+      return;
+    }
+    const explain = e.target.closest?.('.explain-btn');
+    if (explain) {
+      const rec = state.records.find((r) => r.id === explain.closest('tr').dataset.id);
+      if (rec) withBusy(explain, () => startExplain(rec));
       return;
     }
     const addr = e.target.closest?.('.address-btn');

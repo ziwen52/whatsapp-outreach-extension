@@ -6,7 +6,7 @@
 //   kind 'handoff' —— AI 判断要我处理（或校验没通过），只显示一条「需要你处理」，可以关掉。
 // status：ready 等我处理 / stale 对方又发来消息，等重新生成 / sending 发送中 / failed 发送失败（可以重试）
 //         / unconfirmed 页面没回报结果、可能已发出（不自动重发，等我核对）。
-import { COOP, stageInfo } from '../datasource/schema.js';
+import { COOP, stageInfo, REVIEW, REVIEW_COL } from '../datasource/schema.js';
 
 export const DRAFT_KIND = Object.freeze({ REPLY: 'reply', HANDOFF: 'handoff' });
 export const DRAFT_STATUS = Object.freeze({ READY: 'ready', STALE: 'stale', SENDING: 'sending', FAILED: 'failed', UNCONFIRMED: 'unconfirmed' });
@@ -47,6 +47,9 @@ export function suggestionsOf(final, record) {
   if (date) out.push({ key: 'receivedDate', label: `收货时间 → ${date}`, value: date });
   const days = Number(final?.revisitDays);
   if (final?.revisitDays !== null && final?.revisitDays !== undefined && final?.revisitDays !== '' && Number.isFinite(days) && days > 0) out.push({ key: 'revisitDays', label: `建议 ${days} 天后回访`, value: days });
+  // 对方说已经填好报名（v0.18.0）：报名审核 → 待审核（还没提供或被退回时才建议；AI 不能判已通过）
+  const signup = str(record?.[REVIEW_COL.signup]) || REVIEW.NONE;
+  if (final?.signupClaimed && (signup === REVIEW.NONE || signup === REVIEW.BACK)) out.push({ key: 'signup', label: `${REVIEW_COL.signup} → ${REVIEW.PENDING}`, value: REVIEW.PENDING });
   return out;
 }
 
@@ -54,10 +57,11 @@ export function suggestionsOf(final, record) {
  * 到点调用 AI 后的结果 → 要不要草稿。返回 { draft（没有时 null）, notify: { title, message } | null, outcome（直接写进日志的结果，没有时空）, event }。
  * res：runOnce 的结果（ok、errors、out、final）；images：[{ id 图片 id, asset 素材编号, name }]。
  */
-export function draftFromResult({ phone, chatId = '', record, stage, res, images = [], logId = '', at = Date.now() }) {
+export function draftFromResult({ phone, chatId = '', record, stage, res, images = [], logId = '', at = Date.now(), takeover = false }) {
   const name = str(record?.客户名) || phone;
   const action = res?.final?.action;
-  const base = { phone, chatId, name, stage, logId, at, rulesVersion: res?.rulesVersion ?? 0 };
+  // takeover：人工跟进中也生成的草稿（v0.18.0），侧边栏标「你正在跟进」
+  const base = { phone, chatId, name, stage, logId, at, rulesVersion: res?.rulesVersion ?? 0, ...(takeover ? { takeover: true } : {}) };
   if (action === 'reply' && res.ok) {
     return {
       draft: {
@@ -75,7 +79,17 @@ export function draftFromResult({ phone, chatId = '', record, stage, res, images
       event: DRAFT_EVENT.CREATED,
     };
   }
-  if (action === 'wait' && res.ok) return { draft: null, notify: null, outcome: OUTCOME.WAIT, event: '' };
+  if (action === 'wait' && res.ok) {
+    // 不用回复，但对方说填好了报名：放进「需要你处理」，让我勾选「报名审核 → 待审核」
+    const sug = suggestionsOf(res.final, record);
+    if (!sug.some((x) => x.key === 'signup')) return { draft: null, notify: null, outcome: OUTCOME.WAIT, event: '' };
+    return {
+      draft: { ...base, id: `h_${at.toString(36)}_${Math.random().toString(36).slice(2, 6)}`, kind: DRAFT_KIND.HANDOFF, status: DRAFT_STATUS.READY, reply: '', images: [], reason: str(res.out?.reason) || '对方说已经填好报名表', suggestions: sug },
+      notify: { title: `${name} 说已经填好报名表`, message: '去后台核对；在侧边栏勾选「报名审核 → 待审核」。' },
+      outcome: OUTCOME.HANDOFF,
+      event: DRAFT_EVENT.HANDOFF,
+    };
+  }
   // handoff，或者校验没通过（按 handoff 处理，理由写失败原因）
   const reason = res.ok ? str(res.out?.reason) || 'AI 判断需要你处理' : `校验没通过：${(res.errors || []).join('；') || '未知原因'}`;
   return {
@@ -144,6 +158,15 @@ export function planApply(record, suggestions, chosen = []) {
   if (stage) {
     prev.合作阶段 = curStage;
     next.合作阶段 = stage;
+  }
+  if (pick.has('signup')) {
+    const cur = str(record?.[REVIEW_COL.signup]) || REVIEW.NONE;
+    if (cur === REVIEW.NONE || cur === REVIEW.BACK) {
+      fields[REVIEW_COL.signup] = REVIEW.PENDING;
+      prev[REVIEW_COL.signup] = String(record?.[REVIEW_COL.signup] ?? '');
+      next[REVIEW_COL.signup] = REVIEW.PENDING;
+      labels.push(`${REVIEW_COL.signup} → ${REVIEW.PENDING}`);
+    } else notes.push(`报名审核没改：现在是「${cur}」`);
   }
   const revisitDays = pick.has('revisitDays') ? Number(pick.get('revisitDays')) : 0;
   if (revisitDays > 0) labels.push(`${revisitDays} 天后回访`);
@@ -222,7 +245,7 @@ export function runSelfTests() {
 
   // 作废条件
   const base = { inTable: true, blacklisted: false, takeover: false, stage: COOP.collect };
-  check('作废条件', [draftInvalidReason(base), draftInvalidReason({ ...base, inTable: false }), draftInvalidReason({ ...base, blacklisted: true }), draftInvalidReason({ ...base, takeover: true }), draftInvalidReason({ ...base, stage: COOP.profileReview }), draftInvalidReason({ ...base, stage: COOP.refused }), draftInvalidReason({ ...base, stage: COOP.manual })], ['', '不在数据表', '黑名单', '人工跟进中', `当前阶段「${COOP.profileReview}」不由 AI 负责`, `当前阶段「${COOP.refused}」不由 AI 负责`, `当前阶段「${COOP.manual}」不由 AI 负责`]);
+  check('作废条件', [draftInvalidReason(base), draftInvalidReason({ ...base, inTable: false }), draftInvalidReason({ ...base, blacklisted: true }), draftInvalidReason({ ...base, takeover: true }), draftInvalidReason({ ...base, stage: '' }), draftInvalidReason({ ...base, stage: COOP.refused }), draftInvalidReason({ ...base, stage: COOP.manual })], ['', '不在数据表', '黑名单', '人工跟进中', '当前阶段「空」不由 AI 负责', `当前阶段「${COOP.refused}」不由 AI 负责`, `当前阶段「${COOP.manual}」不由 AI 负责`]);
 
   // 编辑
   const d = { reply: 'Hi  there', images: [{ id: 'img1' }, { id: 'img2' }] };
@@ -244,6 +267,14 @@ export function runSelfTests() {
   check('收货时间：已经是已收货时直接写', planApply({ ...rec, 合作阶段: COOP.received }, s3, ['receivedDate']).fields, { 收货时间: '2026-12-10' });
 
   // 回访：同一份草稿同时应用「阶段 → 不感兴趣」和「30 天后回访」，回访保留；之后阶段改成收集资料，回访取消
+  // 报名（v0.18.0）
+  const s6 = suggestionsOf({ signupClaimed: true }, { ...rec, 报名审核: '' });
+  check('对方说填好了报名：建议报名审核 → 待审核', [s6.map((x) => x.key), suggestionsOf({ signupClaimed: true }, { ...rec, 报名审核: '待审核' }).length, suggestionsOf({ signupClaimed: true }, { ...rec, 报名审核: '退回' }).length, suggestionsOf({ signupClaimed: true }, { ...rec, 报名审核: '已通过' }).length], [['signup'], 0, 1, 0]);
+  check('应用报名建议：只改成待审核', [planApply({ ...rec, 报名审核: '' }, s6, ['signup']).fields, planApply({ ...rec, 报名审核: '已通过' }, s6, ['signup']).fields], [{ 报名审核: '待审核' }, {}]);
+  const w6 = draftFromResult({ phone: '15550009999', record: { ...rec, 报名审核: '' }, stage: COOP.collect, res: { ok: true, final: { action: 'wait', signupClaimed: true }, out: { reason: '' } } });
+  check('wait 但说填好了报名：放进需要你处理', [w6.draft?.kind, w6.draft?.suggestions.map((x) => x.key)], [DRAFT_KIND.HANDOFF, ['signup']]);
+  const t6 = draftFromResult({ phone: '15550009999', record: rec, stage: COOP.collect, takeover: true, res: { ok: true, final: { action: 'reply', reply: 'hi' }, out: {} } });
+  check('人工跟进中生成的草稿带标记', t6.draft.takeover, true);
   const s5 = suggestionsOf({ stage: COOP.refused, revisitDays: 30 }, rec);
   const p5 = planApply(rec, s5, ['stage', 'revisitDays']);
   const rv = makeRevisit({ days: p5.revisitDays, stage: p5.stage || rec.合作阶段, name: 'Amy', now: 0 });

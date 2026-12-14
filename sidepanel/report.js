@@ -1,10 +1,10 @@
 // 侧边栏「报表」页：按天统计新建联、跟进、回复、回复率、新增成交（数据来自 shared/events.js 的发送日志）；
-// 下面是「待我审核」三个关卡：现在等着的个数、这段时间审完的个数和平均等了多久（v0.15.0）。
-import { listEvents, buildReport, gateStats, dayKey, daysBetween, REPORT_COLUMNS } from '../shared/events.js';
+// 下面是「待我审核」三项资料（主页、视频、报名，v0.18.0）：现在等着的个数、这段时间审完的个数和平均等了多久。
+import { listEvents, buildReport, reviewStats, dayKey, daysBetween, REPORT_COLUMNS } from '../shared/events.js';
 import { draftStats, DRAFT_EVENT } from '../shared/ai-drafts.js';
 import { toCSV } from '../shared/csv.js';
 import * as ds from '../datasource/index.js';
-import { DEAL_STAGE, COOP } from '../datasource/index.js';
+import { DEAL_STAGE, REVIEW, REVIEW_KEYS, REVIEW_COL, REVIEW_LABEL, reviewOf } from '../datasource/index.js';
 import { getCoopState } from '../shared/coop-state.js';
 import { waited } from './review.js';
 import { createLogger } from '../shared/logger.js';
@@ -62,7 +62,7 @@ async function refresh() {
   }
   const events = await listEvents(range.from, range.to);
   const report = buildReport(events, range.from, range.to, { dealStage: DEAL_STAGE });
-  const gates = gateStats(events, range.from, range.to, COOP.gates);
+  const gates = reviewStats(events, range.from, range.to, REVIEW_KEYS.map((k) => REVIEW_COL[k]));
   const days = new Set(daysBetween(range.from, range.to));
   const drafts = draftStats(events, (ev) => days.has(dayKey(ev.at)));
   lastReport = { ...report, ...range, gates, drafts };
@@ -77,21 +77,22 @@ async function refresh() {
   $('draftStatsBody').replaceChildren(tr);
 }
 
-/** 关卡统计：正在等的个数（当前数据表）、最久的等了多久、这段时间审完的个数和平均等待。 */
+/** 三项资料的审核统计：正在等的个数（当前数据表）、最久的等了多久、这段时间审完的个数和平均等待。 */
 async function renderGates(gates) {
   const [records, coop] = await Promise.all([ds.listAll(), getCoopState()]);
   const now = Date.now();
   const tbody = $('gateBody');
   tbody.replaceChildren();
-  for (const gate of COOP.gates) {
-    const waiting = records.filter((r) => r.合作阶段 === gate);
-    const ages = waiting.map((r) => coop.stageAt[r.手机号]).filter((s) => s && s.stage === gate).map((s) => now - s.at);
+  for (const k of REVIEW_KEYS) {
+    const col = REVIEW_COL[k];
+    const waiting = records.filter((r) => reviewOf(r, k) === REVIEW.PENDING);
+    const ages = waiting.map((r) => coop.reviewAt[r.手机号]?.[col]).filter(Number.isFinite).map((at) => now - at);
     const tr = document.createElement('tr');
-    cell(tr, gate, { zeroDim: false });
+    cell(tr, REVIEW_LABEL[k], { zeroDim: false });
     cell(tr, waiting.length);
     cell(tr, ages.length ? waited(Math.max(...ages)) : '—');
-    cell(tr, gates[gate].done);
-    cell(tr, gates[gate].avgWaitMs === null ? '—' : waited(gates[gate].avgWaitMs));
+    cell(tr, gates[col].done);
+    cell(tr, gates[col].avgWaitMs === null ? '—' : waited(gates[col].avgWaitMs));
     tbody.append(tr);
   }
 }
@@ -99,10 +100,10 @@ async function renderGates(gates) {
 function exportCsv() {
   if (!lastReport) return;
   const rows = [[...REPORT_COLUMNS], ...lastReport.rows.map((r) => REPORT_COLUMNS.map((c) => r[c])), REPORT_COLUMNS.map((c) => lastReport.total[c])];
-  rows.push([], ['关卡', '审完个数', '平均等待（分钟）']);
-  for (const gate of COOP.gates) {
-    const g = lastReport.gates[gate];
-    rows.push([gate, g.done, g.avgWaitMs === null ? '' : Math.round(g.avgWaitMs / 60_000)]);
+  rows.push([], ['资料', '审完个数', '平均等待（分钟）']);
+  for (const k of REVIEW_KEYS) {
+    const g = lastReport.gates[REVIEW_COL[k]];
+    rows.push([REVIEW_LABEL[k], g.done, g.avgWaitMs === null ? '' : Math.round(g.avgWaitMs / 60_000)]);
   }
   rows.push([], ['AI 草稿', ...Object.values(DRAFT_EVENT)], ['', ...Object.values(DRAFT_EVENT).map((k) => lastReport.drafts[k])]);
   // UTF-8 带 BOM：Excel 打开不乱码

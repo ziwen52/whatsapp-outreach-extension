@@ -51,6 +51,8 @@ export async function initAiSettings() {
   $('aiApiKey').value = '';
   $('aiDailyLimit').value = saved.aiDailyLimit;
   $('aiTimeoutSec').value = saved.aiTimeoutSec;
+  $('aiChatLimit').value = saved.aiChatLimit ?? 40;
+  $('aiDraftDuringTakeover').checked = saved.aiDraftDuringTakeover !== false;
   updatePresetLook();
   updateEnabledLook();
   await renderUsage();
@@ -63,6 +65,7 @@ function readForm() {
   const model = $('aiModel').value.trim();
   const daily = Math.floor(Number($('aiDailyLimit').value));
   const timeout = Math.floor(Number($('aiTimeoutSec').value));
+  const chatLimit = Math.floor(Number($('aiChatLimit').value));
   const enabled = $('aiEnabled').checked;
   // 没开 AI、也没填地址时不校验地址（什么都不保存也行）
   const origin = endpoint ? endpointOrigin(endpoint) : { origin: '', error: enabled ? '开启 AI 助手前请填写接口地址。' : '' };
@@ -70,6 +73,7 @@ function readForm() {
     origin.error ||
     (!(daily >= 1 && daily <= 5000) ? '每天最多调用次数要在 1~5000 之间。' : '') ||
     (!(timeout >= 5 && timeout <= 120) ? '请求超时要在 5~120 秒之间。' : '') ||
+    (!(chatLimit >= 20 && chatLimit <= 100) ? '发给 AI 的聊天条数要在 20~100 之间。' : '') ||
     (enabled && preset === 'custom' && !model ? '开启 AI 助手前请填写模型名称。' : '') ||
     (enabled && !savedKey && !$('aiApiKey').value.trim() ? '开启 AI 助手前请填写 API Key。' : '');
   return {
@@ -84,6 +88,8 @@ function readForm() {
       aiMode: document.querySelector('input[name="aiMode"]:checked')?.value || 'off',
       aiDailyLimit: daily,
       aiTimeoutSec: timeout,
+      aiChatLimit: chatLimit,
+      aiDraftDuringTakeover: $('aiDraftDuringTakeover').checked,
     },
   };
 }

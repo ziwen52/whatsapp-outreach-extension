@@ -54,6 +54,8 @@ export function draftCard(d, { inContact = false } = {}) {
   const old = isOld(d);
   const badge = d.kind === DRAFT_KIND.HANDOFF ? '需要你处理' : STATUS_BADGE[d.status] || (old ? '较早' : `${waited(Date.now() - d.at)}前`);
   const box = item({ 手机号: d.phone, 客户名: d.name }, { badge });
+  // 人工跟进中也生成的草稿（v0.18.0）：标出来，我手动回复了草稿就作废
+  if (d.takeover) box.querySelector('.review-head')?.append(Object.assign(document.createElement('span'), { className: 'takeover-tag', textContent: '你正在跟进', title: '人工跟进中也生成了草稿；你在 WhatsApp 里手动回复的话，这份草稿会作废' }));
   box.classList.add('draft', `draft-${d.kind}`, `draft-${d.status}`);
   box.dataset.draftId = d.id;
   box._draft = d;

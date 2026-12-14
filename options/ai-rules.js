@@ -34,6 +34,7 @@ function renderCoverage() {
   box.replaceChildren(
     el('div', { className: cov.general ? 'ok' : 'miss', textContent: `${cov.general ? '✔' : '缺'} 通用` }),
     ...cov.stages.map((s) => el('div', { className: s.has ? 'ok' : 'miss', textContent: `${s.has ? '✔' : '缺'} ${s.stage}` })),
+    ...cov.removed.map((name) => el('div', { className: 'miss', textContent: `！${name}（v0.18.0 删掉的阶段，内容保留但不会发给 AI：请合并进「## 收集资料」后删掉这一节）` })),
     ...cov.unknown.map((name) => el('div', { className: 'unknown', textContent: `？${name}（不是合作阶段，不会发给 AI）` })),
   );
 }
