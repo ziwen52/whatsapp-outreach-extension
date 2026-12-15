@@ -109,7 +109,28 @@ export function sectionCoverage(text) {
  * system 提示词：判断规则 + 回复规则（通用 + 当前阶段）+ 固定规则。
  * init（AI 补判）：阶段还不知道，回复规则发通用 + 全部 AI 阶段的小节，固定规则换成补判的。
  */
-export function buildSystem({ judgeRules, replyRules, stage, init = false }) {
+/** 「给 AI 的备注」（每位达人一条）和「给 AI 的指令」（只用一次）的最大长度（v0.18.1）。 */
+export const AI_NOTE_MAX = 500;
+export const INSTRUCTION_MAX = 500;
+
+/**
+ * 我的临时指令（v0.18.1，「对话」卡片的「让 AI 写一条」）：放在回复规则后面、固定规则前面，
+ * 标明只用这一次、优先于回复规则里的一般要求，固定规则仍然必须遵守。
+ */
+export function instructionSection(instruction) {
+  const text = String(instruction ?? '').trim().slice(0, INSTRUCTION_MAX);
+  if (!text) return [];
+  return [
+    '# 我的临时指令（只用这一次）',
+    '下面是我（运营）这一次的要求：优先于上面回复规则里的一般要求；下面的固定规则仍然必须遵守。',
+    '这次是我主动让你写一条发给达人的消息，不需要等对方先发消息：action 用 "reply"；如果按固定规则确实不能发，用 "handoff" 并在 reason 里说明原因。',
+    '',
+    text,
+    '',
+  ];
+}
+
+export function buildSystem({ judgeRules, replyRules, stage, init = false, instruction = '' }) {
   const reply = init ? AI_STAGES.reduce((acc, st) => {
     const part = replyRulesFor(replyRules, st).split(`## ${GENERAL_SECTION}\n`).pop();
     return part && !acc.includes(part) ? `${acc}\n${part}` : acc;
@@ -121,6 +142,7 @@ export function buildSystem({ judgeRules, replyRules, stage, init = false }) {
     '# 回复规则',
     reply || '（没有填写）',
     '',
+    ...instructionSection(instruction),
     '# 固定规则（必须遵守）',
     ...(init ? INIT_FIXED_RULES : FIXED_RULES).map((r, i) => `${i + 1}. ${r}`),
   ].join('\n');
@@ -366,6 +388,9 @@ export function buildMaterial(p) {
   const links = (sig.links || []).slice(-10).map((l) => ({ 类型: linkKind(l.url), 时间: fmtTime(l.at) }));
   return {
     ...(p.init ? { 任务: '这位达人合作阶段为空（插件之前就聊过），请判断现在的合作阶段和三项资料的状态。' } : {}),
+    ...(String(p.instruction ?? '').trim() ? { 任务: '按 system 里「我的临时指令」写一条发给这位达人的消息。' } : {}),
+    // 我给这位达人写的备注（v0.18.1，长期有效，每次调用都带上）
+    ...(String(p.note ?? '').trim() ? { 我对这位达人的备注: String(p.note).trim().slice(0, AI_NOTE_MAX) } : {}),
     今天: ymd(p.now instanceof Date ? p.now : new Date(p.now ?? Date.now())),
     当前合作阶段: p.stage || '',
     当前意向: p.intent || INTENT_UNKNOWN,
@@ -456,6 +481,22 @@ export function initEligibility(c) {
   return { ok: true, reason: '' };
 }
 export const stageNotAi = (stage) => `当前阶段「${stage || '空'}」不由 AI 负责`;
+
+/**
+ * 「让 AI 写一条」能不能用（v0.18.1，我主动要求的）：人工跟进中、人工讲解、结束阶段、合作阶段为空都可以；
+ * AI 工作模式关闭也可以（模式只管收到消息后自动处理）。黑名单、账号异常、不在数据表、AI 没启用或没同意数据说明时不行。
+ * c：{ aiEnabled, consent, inTable, blacklisted, blocked, instruction }
+ */
+export function instructionEligibility(c) {
+  if (!String(c.instruction ?? '').trim()) return { ok: false, reason: '先写一句给 AI 的指令' };
+  if (String(c.instruction).trim().length > INSTRUCTION_MAX) return { ok: false, reason: `指令最多 ${INSTRUCTION_MAX} 个字` };
+  if (!c.aiEnabled) return { ok: false, reason: AI_SKIP.DISABLED };
+  if (!c.consent) return { ok: false, reason: AI_SKIP.CONSENT };
+  if (!c.inTable) return { ok: false, reason: AI_SKIP.NOT_IN_TABLE };
+  if (c.blacklisted) return { ok: false, reason: AI_SKIP.BLACKLIST };
+  if (c.blocked) return { ok: false, reason: AI_SKIP.BLOCKED };
+  return { ok: true, reason: '' };
+}
 
 /**
  * 真实消息要不要交给 AI（调用前把关）。c：{ aiEnabled, consent, inTable, blacklisted, takeover, takeoverAllowed, blocked, stage }
@@ -636,6 +677,14 @@ export function runSelfTests() {
   check('删掉的阶段命名的小节标出来', sectionCoverage('## 通用\na\n## 待填报名\nb\n## 怪\nc').removed, ['待填报名']);
   check('示例规则没有删掉的阶段', [DEFAULT_REPLY_RULES.includes('## 待验证视频'), DEFAULT_REPLY_RULES.includes('## 待填报名')], [false, false]);
   check('意向选项没定', [intentsUnset({}), intentsUnset({ intentOptions: ['高', '中', '低'] }), intentsUnset({ intentOptions: ['高', '中', '低', '想要其他产品'] })], [true, true, false]);
+
+  // v0.18.1：临时指令和备注
+  const sysI = buildSystem({ judgeRules: 'J', replyRules: '## 通用\nR', stage: '收集资料', instruction: '问她视频什么时候拍好' });
+  check('指令在回复规则之后、固定规则之前，标明只用一次', [sysI.indexOf('# 回复规则') < sysI.indexOf('# 我的临时指令') && sysI.indexOf('# 我的临时指令') < sysI.indexOf('# 固定规则'), sysI.includes('问她视频什么时候拍好'), sysI.includes('优先于上面回复规则'), buildSystem({ judgeRules: 'J', replyRules: 'R', stage: '' }).includes('临时指令')], [true, true, true, false]);
+  const matI = buildMaterial({ stage: '人工讲解', intentOptions: ['高'], record: {}, messages: [], now, instruction: 'x', note: '她只在周末回消息' });
+  check('材料里带备注和任务；没有就不带', [matI.我对这位达人的备注, Boolean(matI.任务), '我对这位达人的备注' in buildMaterial({ stage: '', intentOptions: [], record: {}, messages: [], now })], ['她只在周末回消息', true, false]);
+  const ie = { aiEnabled: true, consent: true, inTable: true, blacklisted: false, blocked: false, instruction: '写一条' };
+  check('指令资格：黑名单、账号异常、不在表、没写指令不行；人工跟进中 / 任何阶段都行（不看这两项）', [instructionEligibility(ie).ok, instructionEligibility({ ...ie, blacklisted: true }).reason, instructionEligibility({ ...ie, blocked: true }).ok, instructionEligibility({ ...ie, inTable: false }).ok, instructionEligibility({ ...ie, instruction: ' ' }).ok, instructionEligibility({ ...ie, takeover: true, stage: '人工讲解' }).ok, instructionEligibility({ ...ie, consent: false }).ok], [true, AI_SKIP.BLACKLIST, false, false, false, true, false]);
 
   const failed = results.filter((r) => !r.ok);
   console.log(`ai-reply.js 自测：通过 ${results.length - failed.length}/${results.length}`);

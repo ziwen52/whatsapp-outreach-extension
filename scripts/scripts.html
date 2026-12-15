@@ -26,7 +26,7 @@
     <input id="fileZip" type="file" accept=".zip" hidden>
   </section>
 
-  <p class="notice">发送时按达人的「合作品牌」「合作阶段」筛选适用的话术，并替换 {客户名}、{品牌名}、{品牌账号}、{品牌标签}、{视频要求} 等变量。开场白和跟进只发文字。<strong>参考素材</strong>插件不会发送：收着以后给 AI 生成回复时参考，也可以点「复制文字」手动发。</p>
+  <p class="notice">发送时按达人的「合作品牌」「合作阶段」筛选适用的话术，并替换 {客户名}、{品牌名}、{品牌账号}、{品牌标签}、{视频要求} 等变量。开场白和跟进有文字或图片之一就能发：先发文字再按顺序发图片，只有图片时只发图片（图片需要 wa-js 驱动）。<strong>参考素材</strong>插件不会发送：收着以后给 AI 生成回复时参考，也可以点「复制文字」手动发。</p>
 
   <!-- 批量操作 -->
   <section id="bulkBar" class="bulk-bar">
@@ -63,14 +63,14 @@
         <legend>适用品牌 <span class="muted">（不选 = 全部品牌）</span></legend>
         <div id="fBrands" class="chips"></div>
       </fieldset>
-      <label>文字
+      <label>文字 <span class="muted">（文字和图片至少一样；两样都有时先发文字再按顺序发图片；只有图片时只发图片）</span>
         <textarea id="fText" rows="6" placeholder="Hi {客户名}! We are {品牌名} ({品牌账号})…"></textarea>
       </label>
       <p class="hint">变量：{客户名} {TK 账号} {国家} {款式/颜色} {品牌名} {品牌账号} {品牌标签} {视频要求} {品牌链接} {合作标注} {报名链接}，也可以用数据表的其他列名。</p>
       <label>备注 <input id="fNote" type="text" placeholder="例如：中文翻译"></label>
       <div class="images-field">
         <div class="images-head">
-          <span>图片 <span class="muted">（0~5 张；可以直接在这里粘贴；超过 1MB 自动压缩成 JPG）</span></span>
+          <span>图片 <span class="muted">（0~5 张；可以直接在这里粘贴；超过 1MB 自动压缩成 JPG；开场白、跟进的图片只有 wa-js 驱动能发，DOM 驱动只发文字）</span></span>
           <button id="btnAddImage" type="button">上传图片</button>
           <input id="fileImage" type="file" accept="image/*" multiple hidden>
         </div>

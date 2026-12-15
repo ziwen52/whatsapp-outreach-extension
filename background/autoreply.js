@@ -21,7 +21,7 @@
 import * as ds from '../datasource/index.js';
 import { STATUS, REPLY_UPDATABLE, COOP, SOURCE, BY, FLOW_STAGES, stageInfo, mapOldStage, REVIEW_COL, REVIEW_KEYS, REVIEW_LABEL } from '../datasource/index.js';
 import { readIncoming, shouldCreateRecord, formatTime } from '../shared/flow.js';
-import { onlyLinks } from '../shared/coop-detect.js';
+import { onlyLinks, isUserMessage } from '../shared/coop-detect.js';
 import { matchRefusal, lastMessageText, parseDateTime } from '../shared/followup.js';
 import { logEvent, firstContactAt, EVENT } from '../shared/events.js';
 import { blacklistSet } from '../shared/blacklist.js';
@@ -93,6 +93,28 @@ function patchState(fn) {
     const s = normalize(raw);
     const value = { ...s, ...fn(s) };
     return { value, result: value };
+  });
+}
+
+/** 「给 AI 的备注」（v0.18.1）：每位达人一条，存在本地 contacts[号码].aiNote，之后这位达人的所有 AI 调用都带上。 */
+export async function getAiNote(phone) {
+  return String((await getAutoReplyState()).contacts[phone]?.aiNote ?? '');
+}
+
+/** 改 / 清空备注（空 = 清空）。返回保存后的备注。 */
+export function setAiNote(phone, note, max = 500) {
+  const text = String(note ?? '').trim();
+  if (text.length > max) return Promise.reject(new Error(`备注最多 ${max} 个字`));
+  return serial(async () => {
+    await patchState((s) => ({
+      contacts: contactWith(s, phone, (c) => {
+        const next = { ...c };
+        if (text) next.aiNote = text;
+        else delete next.aiNote;
+        return next;
+      }),
+    }));
+    return text;
   });
 }
 
@@ -454,12 +476,17 @@ async function handleIncoming(msg) {
       listen: { ...s.listen, lastEventAt: Date.now(), warning: 0 },
     }));
 
+    // 兜底（v0.18.1）：桥接脚本已经过滤了系统消息，旧页面里还没更新的桥接脚本可能漏过
+    if (!isUserMessage({ type })) {
+      log.step('忽略系统消息', { phone: phone || chatId, result: `类型 ${type}` });
+      return {};
+    }
     if (!phone && /@lid$/.test(chatId)) {
       phone = await lidLookup(chatId);
       if (phone) via = 'lid_map';
     }
     const from = VIA_TEXT[via] ? `，号码来自${VIA_TEXT[via]}` : '';
-    log.step('收到新消息', { phone: phone || chatId, result: `驱动 ${msg.driver || '?'}${from}` });
+    log.step('收到新消息', { phone: phone || chatId, result: `驱动 ${msg.driver || '?'}，类型 ${type || '?'}${from}` });
     if (!phone && /@lid$/.test(chatId) && (await backfillLids())) {
       phone = await lidLookup(chatId);
       if (phone) log.step('补查到对方号码', { phone, result: '来自 lid 对照表' });
@@ -675,14 +702,24 @@ function release(item, result, detail) {
 
 /** 文字发出后按顺序发图片（只有 wa-js 驱动能发）。返回说明文字（例如「图片需要切换到 wa-js 驱动」），全部成功返回空。 */
 async function sendImages(item, settings) {
+  return (await sendImageList(item, settings)).note;
+}
+
+/**
+ * 按顺序发图片（wa-js；AI 草稿和 v0.18.1 起的开场白 / 跟进共用）。item：{ phone, chatId, images: [图片 id] }。
+ * 返回 { sent, total, note（全部成功为空）, error, possiblySent }。某一张失败或可能没发出就停下，后面的不发（避免顺序乱掉或重复）。
+ */
+export async function sendImageList(item, settings, { firstGap = true } = {}) {
   const ids = item.images || [];
-  if (!ids.length) return '';
-  if (settings.sendDriver !== 'wajs') return `有 ${ids.length} 张图片没发：图片需要切换到 wa-js 驱动`;
+  const total = ids.length;
+  const done = (sent, note, extra = {}) => ({ sent, total, note, ...extra });
+  if (!total) return done(0, '');
+  if (settings.sendDriver !== 'wajs') return done(0, `有 ${total} 张图片没发：图片需要切换到 wa-js 驱动`, { error: '图片需要 wa-js 驱动' });
   const tab = await findWhatsAppTab();
-  if (!tab) return '图片没发：WhatsApp 网页版没有打开';
+  if (!tab) return done(0, '图片没发：WhatsApp 网页版没有打开', { error: 'WhatsApp 网页版没有打开' });
   let sent = 0;
-  for (const id of ids) {
-    await sleep(randomMs(settings.autoReplyImageGapMinSec ?? 3, settings.autoReplyImageGapMaxSec ?? 8));
+  for (const [i, id] of ids.entries()) {
+    if (i > 0 || firstGap) await sleep(randomMs(settings.autoReplyImageGapMinSec ?? 3, settings.autoReplyImageGapMaxSec ?? 8));
     const img = await getImage(id);
     if (!img) continue; // 图片被删了
     const image = { base64: await blobToBase64(img.blob), mimetype: img.type || img.blob.type || 'image/jpeg', filename: `${id}.${(img.type || 'image/jpeg').split('/')[1] || 'jpg'}` };
@@ -694,13 +731,14 @@ async function sendImages(item, settings) {
       res = { ok: false, error: err.message === 'TIMEOUT' ? '页面 3 分钟没有回报' : err.message, possiblySent: err.message === 'TIMEOUT' };
     }
     if (!res?.ok) {
-      log.step('自动回复的图片没发出', { phone: item.phone, level: 'warn', result: res?.error || '未知原因' });
+      log.step('图片没发出', { phone: item.phone, level: 'warn', result: res?.error || '未知原因' });
       // 可能已经发出时不再继续发后面的，避免顺序乱掉或重复
-      return `第 ${sent + 1} 张图片${res?.possiblySent ? '可能没发出' : '没发出'}：${res?.error || '未知原因'}${ids.length - sent > 1 ? '，后面的也没发' : ''}`;
+      const note = `第 ${sent + 1} 张图片${res?.possiblySent ? '可能没发出' : '没发出'}：${res?.error || '未知原因'}${ids.length - sent > 1 ? '，后面的也没发' : ''}`;
+      return done(sent, note, { error: res?.error || '未知原因', possiblySent: Boolean(res?.possiblySent) });
     }
     sent += 1;
   }
-  return '';
+  return done(sent, '');
 }
 
 /** AI 草稿没发出去：草稿保留并标红（可以重试）。 */

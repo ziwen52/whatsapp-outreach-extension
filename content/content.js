@@ -332,7 +332,7 @@
     }
 
     if (task.stage === 'checking') {
-      const result = await wajs.findSentMessage(task.phone, task.checkTexts || []);
+      const result = await wajs.findSentMessage(task.phone, task.checkTexts || [], { imageSince: task.imageSince || 0 });
       if (signal.aborted) return;
       await send({ type: 'content:checked', recordId: task.recordId, ...result });
       return;

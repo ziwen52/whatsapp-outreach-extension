@@ -84,6 +84,25 @@
 
   let subscribed = false;
   let forwardIncoming = false;
+  let listenStartedAt = 0;
+
+  // WhatsApp 的系统消息（v0.18.1）：不是对方发的，不能转给扩展当成回复。新对话打开时 WhatsApp 会插入加密提示等，
+  // 它们在 chat.new_message 里不是 fromMe。已对照 4.8.5 核对：chat.new_message 来自 MsgStore 的 add（isNewMsg），
+  // 类型字符串由 WhatsApp 运行时提供（bundle 里只有 MSG_TYPE.REVOKED / CALL_LOG 的引用），所以先看 msg.isNotification
+  // （WhatsApp 消息模型的属性，wa-js 自己也用它判断系统消息），再按类型列表过滤。ciphertext 是还没解密的，
+  // wa-js 解密后会再发一次 chat.new_message。列表和 content/drivers/common.js 的 SYSTEM_MESSAGE_TYPES 相同，改一处要同步。
+  const SYSTEM_TYPES = ['e2e_notification', 'notification', 'notification_template', 'group_notification', 'gp2', 'protocol', 'ciphertext', 'call_log', 'revoked', 'broadcast_notification', 'pinned_message', 'keep_in_chat', 'reaction'];
+  const msgMs = (t) => (Number(t) > 0 ? (Number(t) < 1e12 ? Number(t) * 1000 : Number(t)) : NaN);
+  function isUserMessage(m) {
+    if (!m || m.isNotification) return false;
+    return !SYSTEM_TYPES.includes(String(m.type || '').toLowerCase());
+  }
+  /** 新消息事件里的：真实消息，而且不是监听开始前的历史同步（早于开始 2 分钟以上）。 */
+  function isFreshUserMessage(m) {
+    if (!isUserMessage(m)) return false;
+    const at = msgMs(m.t);
+    return !(listenStartedAt && Number.isFinite(at) && at < listenStartedAt - 120_000);
+  }
   function subscribe() {
     if (subscribed || !isReady()) return;
     subscribed = true;
@@ -97,8 +116,9 @@
     }
     try {
       // 已对照 4.8.5 核对：事件名是 WPP.on('chat.new_message')（没有 WPP.chat.on）。
+      listenStartedAt = Date.now();
       w.on('chat.new_message', (msg) => {
-        if (!forwardIncoming || !msg) return;
+        if (!forwardIncoming || !msg || !isFreshUserMessage(msg)) return;
         // 自己发出的（包括在手机上手动发的）：报告给扩展判断「人工接管」；对方发来的：回复识别、自动回复
         const handler = msg.id?.fromMe ? forwardOutgoingMessage : forwardIncomingMessage;
         handler(msg).catch((err) => console.warn('[建联助手:wa-js] 处理新消息失败', err));
@@ -204,11 +224,13 @@
     const list = await WPP().chat.getMessages(found.id, { count });
     return {
       exists: true,
-      messages: (list || []).map((m) => ({
+      messages: (list || []).filter(isUserMessage).map((m) => ({
         id: idString(m.id),
         fromMe: Boolean(m.id?.fromMe),
         body: String(m.body ?? m.caption ?? ''),
         ack: Number(m.ack ?? 0),
+        type: String(m.type || ''),
+        at: msgMs(m.t),
       })),
     };
   }
@@ -302,8 +324,8 @@
       const found = findChat(target);
       if (!found) return { chatExists: false, messages: [] };
       const list = await WPP().chat.getMessages(found.id, { count: Math.min(Math.max(1, limit), 200) });
-      const toMs = (t) => (Number(t) > 0 ? (Number(t) < 1e12 ? Number(t) * 1000 : Number(t)) : NaN);
-      const messages = (list || []).map((m) => {
+      const toMs = msgMs;
+      const messages = (list || []).filter(isUserMessage).map((m) => {
         const type = String(m.type || '');
         return {
           fromMe: Boolean(m.id?.fromMe),
@@ -329,7 +351,9 @@
     async recentOutgoing({ phone, count = 50 }) {
       const target = await resolveTarget(phone);
       const { exists, messages } = await recentMessages(target, count);
-      return { registered: target.exists, chatExists: exists, bodies: messages.filter((m) => m.fromMe).map((m) => m.body) };
+      const mine = messages.filter((m) => m.fromMe);
+      // images：我发出的图片的时间（只有图片的话术核对是否已发出用，v0.18.1）
+      return { registered: target.exists, chatExists: exists, bodies: mine.filter((m) => m.type !== 'image').map((m) => m.body), images: mine.filter((m) => m.type === 'image').map((m) => m.at) };
     },
 
     async openAndFill({ phone, text }) {

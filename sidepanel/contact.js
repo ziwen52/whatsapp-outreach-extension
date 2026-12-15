@@ -63,6 +63,7 @@ async function render(match = {}) {
   const hint = $('contactHint');
   tags.hidden = true;
   missing.hidden = true;
+  $('contactAiAsk').hidden = true;
   $('contactReviews').hidden = true;
   $('contactCoopActions').hidden = true;
   $('contactMore').hidden = !record;
@@ -90,6 +91,7 @@ async function render(match = {}) {
     const mode = (await getSettings()).aiMode;
     $('btnAiNow').hidden = !mode || mode === 'off';
     $('btnAiNow').textContent = stage ? '让 AI 现在看一下' : '让 AI 补判一下';
+    await renderAiAsk();
     scanOnOpen(record.手机号);
     return;
   }
@@ -318,6 +320,59 @@ $('btnAiNow').addEventListener('click', (e) =>
     shownDraft = '';
   }),
 );
+
+// ---------- 给 AI 的指令和备注（v0.18.1） ----------
+
+let notePhone = ''; // 备注框现在显示的是谁的（换了对话才重新读，正在编辑时不覆盖）
+async function renderAiAsk() {
+  const s = await getSettings();
+  const box = $('contactAiAsk');
+  box.hidden = !s.aiEnabled;
+  if (box.hidden || notePhone === record.手机号) return;
+  notePhone = record.手机号;
+  $('aiInstruction').value = '';
+  $('aiNote').value = '';
+  $('aiNoteState').textContent = '';
+  try {
+    const res = await contactCall('ai:getNote', { phone: record.手机号 });
+    if (notePhone === record?.手机号) $('aiNote').value = res.note || '';
+  } catch (err) {
+    $('aiNoteState').textContent = `读不到备注：${err.message}`;
+  }
+}
+
+$('btnAiInstruct').addEventListener('click', (e) =>
+  withBusy(e.currentTarget, async () => {
+    if (!record) return;
+    const instruction = $('aiInstruction').value.trim();
+    if (!instruction) {
+      $('contactHint').textContent = '先写一句给 AI 的指令';
+      return;
+    }
+    $('contactHint').textContent = 'AI 正在写…';
+    const res = await contactCall('ai:instruct', { phone: record.手机号, instruction });
+    $('aiInstruction').value = '';
+    $('contactHint').textContent = res.draft?.kind === 'reply' ? 'AI 写好了，草稿在上面：确认后再发送' : 'AI 没写草稿，原因在上面「需要你处理」里';
+    shownDraft = ''; // 草稿列表在 storage 变化时自己刷新
+  }),
+);
+
+async function saveNote(btn, note) {
+  await withBusy(btn, async () => {
+    if (!record) return;
+    const res = await contactCall('ai:setNote', { phone: record.手机号, note });
+    $('aiNote').value = res.note || '';
+    $('aiNoteState').textContent = res.note ? '已保存' : '已清空';
+  });
+}
+$('btnAiNoteSave').addEventListener('click', (e) => saveNote(e.currentTarget, $('aiNote').value));
+$('btnAiNoteClear').addEventListener('click', (e) => {
+  if ($('aiNote').value.trim() && !confirm('清空给这位达人的 AI 备注？')) return;
+  saveNote(e.currentTarget, '');
+});
+$('aiNote').addEventListener('input', () => {
+  $('aiNoteState').textContent = '没保存';
+});
 
 $('btnAddContact').addEventListener('click', () => addContact().catch((err) => log.error('添加客户失败', err)));
 ds.onChange(() => {

@@ -176,9 +176,16 @@ function buildHeader() {
   for (const col of COLUMNS) {
     const h = document.createElement('th');
     h.textContent = col;
+    if (COLUMN_TIPS[col]) h.title = COLUMN_TIPS[col];
     tr.append(h);
   }
 }
+
+// 表头的提示（鼠标停在列名上显示）
+const COLUMN_TIPS = {
+  话术模板: '只写文字（多条之间用单独一行 --- 分隔，随机选一条）；要带图片或只发图片的开场白，请在「话术管理」里新建',
+  已发内容: '发出的开场白 / 跟进；带图片时写成「文字 [图片×N]」，只有图片时是「[图片×N]」',
+};
 
 const CUSTOM_STATUS = '__custom__';
 

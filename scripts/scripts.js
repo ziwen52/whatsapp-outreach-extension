@@ -181,7 +181,7 @@ function card(s) {
   if (s.lang) tags.append(chip(s.lang));
   const text = document.createElement('div');
   text.className = 'text';
-  text.textContent = s.text || '（没有文字）';
+  text.textContent = s.text || (s.images.length ? `（只有图片：[图片×${s.images.length}]，只发图片，需要 wa-js 驱动）` : '（没有文字）');
   el.append(head, tags, text);
   const meta = [s.note && `备注：${s.note}`].filter(Boolean);
   if (meta.length) {
@@ -394,8 +394,10 @@ function readEditor() {
   const { purpose, round } = fromPurposeKey($('fPurpose').value);
   const checked = (box) => [...box.querySelectorAll('input:checked')].map((i) => i.value);
   const text = $('fText').value.trim();
-  const name = $('fName').value.trim() || text.replace(/\s+/g, ' ').slice(0, 24);
-  if (!text) return { error: '请填写话术文字。' };
+  const imageCount = state.editImages.length;
+  const name = $('fName').value.trim() || text.replace(/\s+/g, ' ').slice(0, 24) || `图片×${imageCount}`;
+  // v0.18.1：文字和图片至少一样（只有图片时只发图片，需要 wa-js 驱动、不能用人工确认模式）
+  if (!text && !imageCount) return { error: '请填写文字或上传图片（至少一样）。' };
   return {
     script: { ...state.editing, name, purpose, round, lang: $('fLang').value.trim(), enabled: $('fEnabled').checked, stages: checked($('fStages')), brands: checked($('fBrands')), text, note: $('fNote').value.trim() },
   };
@@ -466,6 +468,7 @@ async function onCardAction(e) {
   if (action === 'edit') openEditor(script);
   else if (action === 'copy') openEditor(script, { copy: true });
   else if (action === 'copyText') {
+    if (!script.text) return toast(`${script.id} 只有图片，没有可复制的文字`, 'error');
     await navigator.clipboard.writeText(script.text);
     toast(`已复制 ${script.id} 的文字，可以粘贴到 WhatsApp 发送${script.images.length ? '（图片需要另外发送）' : ''}`);
   }
@@ -536,7 +539,7 @@ async function confirmZipImport() {
     const saved = await saveImage(blob, { id: oldId });
     idMap.set(oldId, saved.id);
   }
-  const incoming = json.items.map((s) => normalizeScript({ ...s, images: (s.images || []).map((id) => idMap.get(id)).filter(Boolean) })).filter((s) => s.id && s.text);
+  const incoming = json.items.map((s) => normalizeScript({ ...s, images: (s.images || []).map((id) => idMap.get(id)).filter(Boolean) })).filter((s) => s.id && (s.text || s.images.length));
   const result = await updateLibrary((lib) => {
     if (replace) lib.items = [];
     let added = 0;

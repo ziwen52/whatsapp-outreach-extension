@@ -65,6 +65,8 @@ export function draftCard(d, { inContact = false } = {}) {
   if (inContact) box.querySelector('.review-head')?.prepend(el('span', { className: 'draft-label', textContent: d.kind === DRAFT_KIND.HANDOFF ? 'AI：需要你处理' : 'AI 草稿' }));
   const parts = [];
   if (!inContact) parts.push(recentBox(d.phone));
+  // 我让 AI 写的（v0.18.1）：显示当时的指令
+  if (d.manual && d.instruction) parts.push(el('div', { className: 'draft-instruction', textContent: `你的指令：${d.instruction}` }));
   if (d.reason) parts.push(el('div', { className: 'muted', textContent: `AI 理由：${d.reason}` }));
   if (d.kind === DRAFT_KIND.REPLY) {
     const ta = el('textarea', { className: 'draft-text', rows: 4, value: e.text, disabled: d.status === DRAFT_STATUS.SENDING });

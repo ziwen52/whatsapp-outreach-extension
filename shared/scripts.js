@@ -13,7 +13,9 @@
 // 话术里的 {品牌名} {品牌账号} {品牌标签} {视频要求} {品牌链接} {合作标注} 按这位达人的「合作品牌」替换；
 // 用到了品牌变量却找不到品牌配置时不发送（返回 error），避免发出缺字的消息。
 //
-// 图片：开场白、跟进目前只发文字；图片留给以后的 AI 回复使用。
+// 图片（v0.18.1）：开场白、跟进只要有文字或图片之一就能用；先发文字再按顺序发图片，只有图片时只发图片。
+// 图片只有 wa-js 驱动能发：DOM 驱动不选只有图片的话术，有文字的只发文字；人工确认模式不选只有图片的（没有可以按回车的内容）。
+// 「已发内容」列：只有图片时写「[图片×N]」，文字 + 图片时写「文字 [图片×N]」（sentLabel）；这个标记不拿去和聊天记录对照。
 import { KEYS, get, update } from './storage.js';
 import { renderTemplate, templateLibrary, enabledItems, splitTemplates } from './template.js';
 import { COOP } from '../datasource/schema.js';
@@ -214,8 +216,49 @@ export function appliesTo(script, record) {
 /** 启用的、适用于这条记录的某种用途的话术（跟进再按轮次）。 */
 export function scriptsFor(lib, purpose, record, { round } = {}) {
   return lib.items.filter(
-    (s) => s.enabled && s.text && s.purpose === purpose && (purpose !== PURPOSE.FOLLOWUP || !round || s.round === round) && appliesTo(s, record),
+    (s) => s.enabled && hasContent(s) && s.purpose === purpose && (purpose !== PURPOSE.FOLLOWUP || !round || s.round === round) && appliesTo(s, record),
   );
+}
+
+/** 话术有可以发的内容：文字或图片至少一样。 */
+export function hasContent(s) {
+  return Boolean(String(s?.text ?? '').trim()) || (Array.isArray(s?.images) && s.images.length > 0);
+}
+
+/** 只有图片、没有文字。 */
+export function isImageOnly(s) {
+  return !String(s?.text ?? '').trim() && Array.isArray(s?.images) && s.images.length > 0;
+}
+
+/** 去掉「[图片×N]」标记，剩下的文字才拿去和聊天记录对照；只有图片时为空。 */
+export function stripImageLabel(text) {
+  return String(text ?? '').replace(/\s*\[图片×\d+\]\s*$/, '').trim();
+}
+
+/** 「已发内容」列和预览：文字 + 「[图片×N]」。 */
+export function sentLabel(text, imageCount = 0) {
+  const t = String(text ?? '').trim();
+  const n = Number(imageCount) || 0;
+  return [t, n ? `[图片×${n}]` : ''].filter(Boolean).join(' ');
+}
+
+/**
+ * 发送方式能发什么（v0.18.1）：images 能发图片（wa-js 驱动）；imageOnly 能发只有图片的（wa-js 且不是人工确认模式）。
+ * 不能发图片时只选有文字的话术，发出时去掉图片。
+ */
+export function sendCaps({ sendDriver, sendMode } = {}) {
+  const images = sendDriver === 'wajs';
+  return { images, imageOnly: images && sendMode !== 'manual' };
+}
+
+function usable(s, caps) {
+  if (!hasContent(s)) return false;
+  return caps.imageOnly || !isImageOnly(s);
+}
+
+/** 替换变量后的结果带上图片（发不了图片时为空）。 */
+function withImages(script, rendered, caps) {
+  return { ...rendered, images: caps.images && !rendered.error ? [...(script.images || [])] : [] };
 }
 
 /**
@@ -223,23 +266,30 @@ export function scriptsFor(lib, purpose, record, { round } = {}) {
  * 否则在适用的开场白里选：侧边栏选定了某条（greetingId）且适用就用它，否则随机。
  * 返回 { text, id } 或 { error }（没有可用的开场白 / 品牌没配置）。
  */
-export function chooseOpener(record, settings, lib, random = Math.random) {
+export function chooseOpener(record, settings, lib, random = Math.random, caps = { images: true, imageOnly: true }) {
   const own = String(record?.话术模板 ?? '').trim();
   if (own) {
+    // 数据表「话术模板」列只能写文字（要带图片的开场白在「话术管理」里建）
     const parts = splitTemplates(own);
     const picked = parts[Math.min(parts.length - 1, Math.floor(random() * parts.length))];
-    return { ...renderScript({ id: '记录自带', text: picked }, record, settings), id: '记录自带' };
+    return { ...renderScript({ id: '记录自带', text: picked }, record, settings), id: '记录自带', images: [] };
   }
-  const pool = scriptsFor(lib, PURPOSE.OPENER, record);
-  if (!pool.length) return { error: '没有可用的开场白：请在「话术管理」里添加（注意适用品牌和阶段），或在数据表的「话术模板」列填写', noScripts: true };
+  const all = scriptsFor(lib, PURPOSE.OPENER, record);
+  const pool = all.filter((s) => usable(s, caps));
+  if (!pool.length) {
+    const why = all.length ? `适用的开场白都只有图片：只有图片的话术需要 wa-js 驱动，并且不能用「人工确认」发送模式` : '没有可用的开场白：请在「话术管理」里添加（注意适用品牌和阶段），或在数据表的「话术模板」列填写';
+    return { error: why, noScripts: true };
+  }
   const fixed = pool.find((s) => s.id === settings?.greetingId);
   const script = fixed || pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))];
-  return { ...renderScript(script, record, settings), id: script.id };
+  return { ...withImages(script, renderScript(script, record, settings), caps), id: script.id };
 }
 
 /** 跟进候选（给 shared/followup.js 的 chooseFollowUp）：适用于这位客户的、启用的跟进话术，已替换变量。 */
-export function followUpCandidates(lib, record, settings) {
-  return scriptsFor(lib, PURPOSE.FOLLOWUP, record).map((s) => ({ id: s.id, round: s.round, ...renderScript(s, record, settings) }));
+export function followUpCandidates(lib, record, settings, caps = { images: true, imageOnly: true }) {
+  return scriptsFor(lib, PURPOSE.FOLLOWUP, record)
+    .filter((s) => usable(s, caps))
+    .map((s) => ({ id: s.id, round: s.round, ...withImages(s, renderScript(s, record, settings), caps) }));
 }
 
 /** 这条记录所有可能发过的开场白（断点续发时核对聊天记录用；包括停用的）。 */
@@ -293,7 +343,15 @@ export function runSelfTests() {
   check('适用品牌和阶段', scriptsFor(lib, 'opener', { 合作品牌: 'REBITA', 合作阶段: '有意向' }).map((s) => s.id), ['T1', 'T3']);
   check('品牌匹配时包含品牌专用话术', scriptsFor(lib, 'opener', amy).map((s) => s.id), ['T1', 'T3', 'T9', 'T10']);
   check('选定的打招呼语', chooseOpener(amy, { ...settings, greetingId: 'T9' }, lib).text, 'fox');
-  check('记录自带模板优先', chooseOpener({ ...amy, 话术模板: '专属 {客户名}' }, settings, lib), { text: '专属 Amy', id: '记录自带' });
+  check('记录自带模板优先', chooseOpener({ ...amy, 话术模板: '专属 {客户名}' }, settings, lib), { text: '专属 Amy', id: '记录自带', images: [] });
+  // v0.18.1：图片或文字至少一样
+  const imgLib = { items: [normalizeScript({ id: 'P1', purpose: 'opener', text: '', images: ['i1', 'i2'] }), normalizeScript({ id: 'P2', purpose: 'opener', text: 'Hi {客户名}', images: ['i3'] }), normalizeScript({ id: 'P3', purpose: 'opener', text: '', images: [] })] };
+  const wajs = sendCaps({ sendDriver: 'wajs', sendMode: 'auto' });
+  check('只有图片的话术可以选（wa-js 自动）；空话术不选', [chooseOpener(amy, settings, imgLib, () => 0, wajs), scriptsFor(imgLib, 'opener', amy).map((x) => x.id)], [{ text: '', images: ['i1', 'i2'], id: 'P1' }, ['P1', 'P2']]);
+  check('DOM 驱动：不选只有图片的，有文字的去掉图片', chooseOpener(amy, settings, imgLib, () => 0, sendCaps({ sendDriver: 'dom', sendMode: 'auto' })), { text: 'Hi Amy', images: [], id: 'P2' });
+  check('人工确认模式：不选只有图片的，文字 + 图片照常', chooseOpener(amy, settings, imgLib, () => 0, sendCaps({ sendDriver: 'wajs', sendMode: 'manual' })), { text: 'Hi Amy', images: ['i3'], id: 'P2' });
+  check('全是只有图片的、又发不了：说明原因', Boolean(chooseOpener(amy, settings, { items: [imgLib.items[0]] }, () => 0, sendCaps({ sendDriver: 'dom' })).error?.includes('wa-js')), true);
+  check('已发内容的写法', [sentLabel('', 2), sentLabel('Hi', 1), sentLabel('Hi', 0), stripImageLabel('Hi [图片×1]'), stripImageLabel('[图片×2]')], ['[图片×2]', 'Hi [图片×1]', 'Hi', 'Hi', '']);
   check('按文字找话术 ID', findScriptId(lib, amy, 'Yo THE FOX', settings), 'T3');
   // v0.14.0：删掉的用途变成参考素材，保留编号、图片、备注；去掉关键词和意图
   const old14 = [
@@ -307,7 +365,7 @@ export function runSelfTests() {
   check('保留图片和备注，去掉关键词和意图', [old14[0].images, old14[0].note, 'keywords' in old14[0], 'intent' in old14[0]], [['i1'], 'n', false, false]);
   check('参考素材不会被选来发送', scriptsFor({ items: old14 }, 'reference', amy).length > 0 && scriptsFor({ items: old14 }, 'opener', amy).length === 0, true);
   check('用途选项和下拉框的值', [purposeOptions().map((o) => o[0]), fromPurposeKey('followup:3'), fromPurposeKey('autoreply').purpose], [['opener', 'followup:2', 'followup:3', 'followup:4', 'followup:5', 'reference'], { purpose: 'followup', round: 3 }, 'reference']);
-  const total = 15;
+  const total = 20;
   console.log(`scripts.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

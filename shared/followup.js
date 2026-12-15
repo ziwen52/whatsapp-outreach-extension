@@ -60,23 +60,25 @@ const normalize = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
  * 从本轮里随机选一条，跳过这位客户已经收到过的（usedTexts）；本轮都用过时，改用其他轮里没用过的。
  * 返回 { text, id } 或 { error }。
  */
+/** 记进「发过的话术」用的键：有文字用文字，只有图片用话术 ID（v0.18.1）。 */
+export function sentKey(text, id) {
+  const t = normalize(text);
+  return t || (id ? `#话术:${id}` : '');
+}
+
 export function chooseFollowUp(round, candidates = [], usedTexts = [], random = Math.random) {
   const used = new Set(usedTexts.map(normalize));
   const ownAll = candidates.filter((c) => c.round === round);
   if (!ownAll.length) return { error: `第 ${round} 轮跟进话术还没有填写（话术管理 → 新建，用途选第 ${round} 轮跟进）` };
-  const own = ownAll.filter((c) => c.text);
+  const ok = (c) => !c.error && (c.text || c.images?.length);
+  const own = ownAll.filter(ok);
   if (!own.length) return { error: ownAll.find((c) => c.error)?.error || `第 ${round} 轮跟进话术不能用` };
   const pick = (list) => list[Math.min(list.length - 1, Math.floor(random() * list.length))];
-  const fresh = own.filter((c) => !used.has(normalize(c.text)));
-  if (fresh.length) {
-    const c = pick(fresh);
-    return { text: c.text, id: c.id };
-  }
-  const others = candidates.filter((c) => c.round !== round && c.text && !used.has(normalize(c.text)));
-  if (others.length) {
-    const c = pick(others);
-    return { text: c.text, id: c.id };
-  }
+  const out = (c) => ({ text: c.text || '', id: c.id, ...(c.images?.length ? { images: c.images } : {}) });
+  const fresh = own.filter((c) => !used.has(sentKey(c.text, c.id)));
+  if (fresh.length) return out(pick(fresh));
+  const others = candidates.filter((c) => c.round !== round && ok(c) && !used.has(sentKey(c.text, c.id)));
+  if (others.length) return out(pick(others));
   return { error: '这位客户已经收到过所有跟进话术，为避免重复不再发送' };
 }
 
@@ -101,6 +103,43 @@ export function matchRefusal(text, keywordsText) {
     }
   }
   return '';
+}
+
+// ---------- v0.18.1：一次性修复「WhatsApp 系统提示被当成回复」 ----------
+
+/** wa-js 驱动开始收消息的日子（之前的「最后回复时间」不是 wa-js 写的，不动）。 */
+export const FAKE_REPLY_SINCE = '2026-12-08';
+export const FAKE_REPLY_WINDOW_MS = 10_000;
+
+/**
+ * 挑出「最后回复时间」和开场白「发送时间」相差 10 秒以内的记录（发送时间在 since 当天或之后）。
+ * 之后有过真实回复的，「最后回复时间」已经被改写成更晚的时间，不会被挑中。
+ */
+export function findFakeReplies(records, { since = FAKE_REPLY_SINCE, windowMs = FAKE_REPLY_WINDOW_MS } = {}) {
+  const from = parseDateTime(since);
+  return (records || []).filter((r) => {
+    const sent = parseDateTime(r?.发送时间);
+    const reply = parseDateTime(r?.最后回复时间);
+    if (Number.isNaN(sent) || Number.isNaN(reply) || sent < from) return false;
+    return Math.abs(reply - sent) <= windowMs;
+  });
+}
+
+/**
+ * 修复一条：状态改回「已建联·等待回复」并按跟进设置重新排（和发送后一样：还有下一轮 → 待跟进 + 下次跟进时间，
+ * 从「上次发送时间」算；已经过了的就是现在到期）；清空最后回复时间、最后客户消息。合作阶段不动。
+ */
+export function fakeReplyFix(record, settings) {
+  const round = sentRounds(record);
+  const total = totalRounds(settings);
+  const last = [record?.上次发送时间, record?.发送时间].map(parseDateTime).find((t) => !Number.isNaN(t));
+  const nextAt = total > 1 && Number.isFinite(last) ? nextFollowUpAt(settings, round, last) : null;
+  return {
+    状态: nextAt === null ? (total > 1 && round >= total ? '已结束-无回复' : '已建联·等待回复') : '待跟进',
+    下次跟进时间: nextAt === null ? '' : formatDateTime(nextAt),
+    最后回复时间: '',
+    最后客户消息: '',
+  };
 }
 
 export { isSystemMessage, repliesSince } from '../content/drivers/common.js';
@@ -155,6 +194,18 @@ export function runSelfTests() {
   const t = parseDateTime('2026-12-03 10:05:06');
   check('时间文字互转', formatDateTime(t) === '2026-12-03 10:05:06' && !Number.isNaN(parseDateTime('2026/12/3 10:05')) && Number.isNaN(parseDateTime('明天')));
   check('已发轮次', sentRounds({ 跟进轮次: '2' }) === 2 && sentRounds({ 跟进轮次: '' }) === 1 && sentRounds({ 跟进轮次: '第3轮' }) === 3);
+  const fr = [
+    { id: 'a', 发送时间: '2026-12-14 18:38:36', 最后回复时间: '2026-12-14 18:38:38' }, // 系统提示：2 秒
+    { id: 'b', 发送时间: '2026-12-14 18:38:36', 最后回复时间: '2026-12-14 18:38:30' }, // 打开对话时（早 6 秒）
+    { id: 'c', 发送时间: '2026-12-14 18:38:36', 最后回复时间: '2026-12-14 18:39:00' }, // 24 秒后：真实回复
+    { id: 'd', 发送时间: '2026-12-07 10:00:00', 最后回复时间: '2026-12-07 10:00:02' }, // wa-js 之前
+    { id: 'e', 发送时间: '2026-12-14 18:38:36', 最后回复时间: '' },
+    { id: 'f', 发送时间: '', 最后回复时间: '2026-12-14 18:38:36' },
+  ];
+  check('修复工具只挑出 12-08 起、10 秒以内的', findFakeReplies(fr).map((r) => r.id).join() === 'a,b', findFakeReplies(fr).map((r) => r.id));
+  const fix = fakeReplyFix({ 发送时间: '2026-12-14 18:38:36', 上次发送时间: '2026-12-14 18:38:36', 跟进轮次: '1', 合作阶段: '已建联' }, s);
+  check('修复：待跟进 + 从发送时间排下次跟进，清空回复，不带合作阶段', fix.状态 === '待跟进' && fix.下次跟进时间 === '2026-12-16 18:38:36' && fix.最后回复时间 === '' && fix.最后客户消息 === '' && !('合作阶段' in fix), fix);
+  check('修复：只发 1 轮的设置 → 已建联·等待回复', fakeReplyFix({ 发送时间: '2026-12-14 18:38:36', 跟进轮次: '1' }, { followUpRounds: 1 }).状态 === '已建联·等待回复');
   const cands = [
     { id: 'T2', round: 2, text: '第二轮A Amy' },
     { id: 'T3', round: 2, text: '第二轮B Amy' },
@@ -165,6 +216,9 @@ export function runSelfTests() {
   check('本轮都用过 → 用其他轮没用过的', chooseFollowUp(2, cands, ['第二轮A Amy', '第二轮B Amy']).id === 'T4');
   check('全部用过 → 不发', Boolean(chooseFollowUp(3, cands, ['第二轮A Amy', '第二轮B Amy', '第三轮A']).error));
   check('话术为空 → 提示；品牌没配置 → 原因', chooseFollowUp(4, cands).error.includes('第 4 轮') && chooseFollowUp(5, [{ id: 'T9', round: 5, error: '找不到品牌' }]).error === '找不到品牌');
+  const imgOnly = [{ id: 'T7', round: 2, text: '', images: ['i1', 'i2'] }];
+  check('只有图片的跟进：可以选，带图片', JSON.stringify(chooseFollowUp(2, imgOnly)) === JSON.stringify({ text: '', id: 'T7', images: ['i1', 'i2'] }));
+  check('只有图片的跟进：按话术 ID 去重', Boolean(chooseFollowUp(2, imgOnly, ['#话术:T7']).error) && sentKey('', 'T7') === '#话术:T7' && sentKey(' Hi  there ', 'T7') === 'Hi there');
   const kw = 'stop, unsubscribe, no thanks, not interested, 不需要, 别发了';
   check('拒绝词：英文整词', matchRefusal('Please STOP texting me', kw) === 'stop' && matchRefusal('I stopped by', kw) === '');
   check('拒绝词：多词与中文', matchRefusal('no  thanks!', kw) === 'no thanks' && matchRefusal('我们不需要，谢谢', kw) === '不需要' && matchRefusal('sounds good', kw) === '');
@@ -177,7 +231,7 @@ export function runSelfTests() {
   ];
   check('since 之后的回复（系统消息不算，表情算）', repliesSince(msgs, 100).length === 1 && repliesSince(msgs, 400).length === 0);
   check('按位置判断回复', repliesSince(msgs, NaN, 0).length === 2 && repliesSince(msgs, NaN, 3).length === 0);
-  const total = 15;
+  const total = 20;
   console.log(`followup.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

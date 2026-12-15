@@ -9,6 +9,7 @@ import * as coop from './coop.js';
 import * as ai from './ai.js';
 import * as aiReply from './ai-reply.js';
 import * as historyScan from './history-scan.js';
+import * as repair from './repair.js';
 import { stageInfo } from '../datasource/schema.js';
 import { migrateV014, migrateV015, migrateV018 } from './migrate.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
@@ -156,11 +157,17 @@ const handlers = {
   'history:scan': (msg) => historyScan.scanIfDue(asPhone(msg.phone)),
   'history:scanNow': (msg) => historyScan.scanPhone(asPhone(msg.phone), { force: true }),
   'batch:get': async () => ({ job: await historyScan.getJob() }),
+  'repair:fakeReplies': () => repair.listFakeReplies(),
+  'repair:fakeRepliesApply': (msg) => repair.repairFakeReplies({ ids: Array.isArray(msg.ids) ? msg.ids.map(String) : [] }),
   'batch:estimate': (msg) => historyScan.estimate(String(msg.kind || '')),
   'batch:start': (msg) => historyScan.startBatch({ kind: String(msg.kind || ''), phones: Array.isArray(msg.phones) ? msg.phones.map(asPhone).filter(Boolean) : null }),
   'batch:stop': () => historyScan.stopBatch(),
   'batch:clear': () => historyScan.clearBatch(),
   'ai:now': (msg) => aiReply.aiNow(asPhone(msg.phone)),
+  // v0.18.1：让 AI 写一条（带我的临时指令）、给 AI 的备注
+  'ai:instruct': (msg) => aiReply.runInstruction({ phone: asPhone(msg.phone), instruction: String(msg.instruction ?? ''), chatId: String(msg.chatId || '') }),
+  'ai:getNote': async (msg) => ({ note: await autoreply.getAiNote(asPhone(msg.phone)) }),
+  'ai:setNote': async (msg) => ({ note: await autoreply.setAiNote(asPhone(msg.phone), String(msg.note ?? '')) }),
   'ai:inits': async () => ({ items: await aiReply.listInits() }),
   'ai:runInit': async (msg) => aiReply.runInit(asPhone(msg.phone), { manual: true }),
   'ai:confirmInit': (msg) => aiReply.confirmInit({ phone: asPhone(msg.phone), id: String(msg.id || ''), chosen: Array.isArray(msg.chosen) ? msg.chosen.map(String) : [], send: Boolean(msg.send), text: String(msg.text ?? ''), imageIds: Array.isArray(msg.imageIds) ? msg.imageIds.map(String) : [] }),

@@ -1,5 +1,6 @@
 // 从达人发来的消息里识别：亚马逊主页链接、TikTok 视频链接、TikTok 主页链接或 @用户名、视频消息、关键词。纯函数，可在 Node 里自测。
 // 只做有把握的识别；拿不准的交给人工。
+import { isSystemMessage, SYSTEM_MESSAGE_TYPES } from '../content/drivers/common.js';
 
 const VIDEO_PATTERNS = [
   /https?:\/\/(?:www\.|m\.)?tiktok\.com\/@[\w.-]+\/(?:video|photo)\/\d+[^\s]*/i,
@@ -145,6 +146,18 @@ export function isVideoMessage(type) {
   return VIDEO_MESSAGE_TYPES.includes(String(type ?? '').toLowerCase());
 }
 
+/**
+ * WhatsApp 的系统消息（v0.18.1）：不是达人发的，不能当成回复。新对话打开时 WhatsApp 会插入加密提示等，
+ * chat.new_message 里它们不是 fromMe。类型名由 WhatsApp 运行时提供（vendor 4.8.5 里只引用 MSG_TYPE.REVOKED / CALL_LOG，
+ * 没有字符串表），所以桥接脚本先看 msg.isNotification，再按 SYSTEM_MESSAGE_TYPES（在 content/drivers/common.js）过滤。
+ * ciphertext：还没解密的消息，wa-js 解密后会再发一次 chat.new_message（那一次才是真正的类型）。
+ */
+/** 是达人真正发的消息吗（文字、图片、视频、语音、文件、贴纸……）。type 为空时当作是（DOM 驱动等不给类型）。 */
+export function isUserMessage({ type = '', isNotification = false } = {}) {
+  return !isSystemMessage({ type, isNotification });
+}
+export { SYSTEM_MESSAGE_TYPES };
+
 /** 关键词列表（逗号、顿号或换行分隔）。 */
 export function keywordList(text) {
   return String(text ?? '')
@@ -220,6 +233,9 @@ export function runSelfTests() {
   check('其他链接不填列', [classifyLink('https://www.instagram.com/amy').kind, classifyLink('https://www.tiktok.com/').kind], ['other', 'other']);
   check('只有链接的消息', [onlyLinks('https://amazon.com/gp/customer-reviews/R3TK?ref=x\nhttps://amazon.com/gp/customer-reviews/R3TK?ref=x'), onlyLinks('@amy_hair www.tiktok.com/@amy_hair 🙂'), onlyLinks('https://amazon.com/shop/amy when will it ship?'), onlyLinks('a.co/d/1')], [true, true, false, true]);
   check('视频消息类型', [isVideoMessage('video'), isVideoMessage('ptv'), isVideoMessage('image'), isVideoMessage('')], [true, true, false, false]);
+  check('系统消息不算达人消息', ['e2e_notification', 'notification_template', 'gp2', 'ciphertext', 'call_log', 'revoked', 'protocol', 'E2E_NOTIFICATION'].map((type) => isUserMessage({ type })), [false, false, false, false, false, false, false, false]);
+  check('真实消息照常（文字、图片、视频、语音、文件、空类型）', ['chat', 'image', 'video', 'ptv', 'ptt', 'document', 'sticker', ''].map((type) => isUserMessage({ type })), [true, true, true, true, true, true, true, true]);
+  check('isNotification 为真的不算', isUserMessage({ type: 'chat', isNotification: true }), false);
   console.log(`coop-detect.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

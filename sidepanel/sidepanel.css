@@ -208,6 +208,11 @@ details.fold[open] > summary { margin-bottom: 6px; }
 .contact-draft { padding: 0 8px; background: #f0f7ff; border: 2px solid #93c5fd; border-radius: 6px; }
 .contact-ai-status { font-size: 12px; color: #6d28d9; }
 .contact-ai-status.no { color: #a36200; }
+.contact-ai-ask { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.contact-ai-ask:not([hidden]) { display: flex; }
+.contact-ai-ask[hidden] { display: none; }
+.contact-ai-ask textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.draft-instruction { font-size: 12px; color: #1d4ed8; background: #eff6ff; border-radius: 4px; padding: 2px 6px; }
 .contact-ai { margin-bottom: 6px; padding: 6px 8px; background: #f5f3ff; border-radius: 6px; font-size: 12px; line-height: 1.6; }
 .contact-ai .ai-head { color: #6d28d9; font-weight: 600; }
 .contact-ai .ai-bad { color: #c0392b; }

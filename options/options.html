@@ -100,6 +100,8 @@
     .ai-coverage .ok { color: #0f766a; }
     .ai-coverage .miss { background: #fef3c7; color: #92400e; padding: 0 4px; border-radius: 4px; }
     .ai-coverage .unknown { color: #6b7280; }
+    .fake-reply-table { border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+    .fake-reply-table th, .fake-reply-table td { border-bottom: 1px solid #e5e7eb; padding: 3px 8px; text-align: left; }
     .ai-fixed { color: #9ca3af; font-size: 12px; margin: 8px 0; }
     .ai-fixed ol { margin: 4px 0; padding-left: 20px; }
     .ai-checks { margin: 8px 0; }
@@ -283,6 +285,15 @@
     <button id="btnStageBackup" type="button" class="secondary">导出 v0.15.0 迁移备份（JSON）</button>
     <p class="hint">升级到 v0.18.0 时，删掉的审核阶段（资料待审核、待验证视频、视频待审核、待填报名、报名待确认）改成了「收集资料」，并按原来的阶段补上了三项资料的审核状态；换之前的值备份在本机。<span id="stageBackupV018Info"></span></p>
     <button id="btnStageBackupV018" type="button" class="secondary">导出 v0.18.0 迁移备份（JSON）</button>
+    <h3>修复：系统提示被当成回复（v0.18.1）</h3>
+    <p class="hint">v0.18.0 及以前，用 wa-js 给新号码发开场白时，WhatsApp 插入的加密提示等系统消息被当成了达人回复：记录被标成已回复、不再跟进，报表的回复率偏高。
+      这里找出 12-08 起「最后回复时间」和「发送时间」相差 10 秒以内的记录（后来真的回复过的不会被找出来），你勾选确认后：状态改回等待回复并按跟进设置重新排下次跟进时间（已经过了的马上到期，仍按每日上限和间隔发），清空「最后回复时间」「最后客户消息」，删掉那条假的「收到回复」日志；合作阶段不动。修复前的值存在本机并自动下载一份备份。</p>
+    <button id="btnFakeReplyFind" type="button" class="secondary">查找</button>
+    <div id="fakeReplyBox" hidden>
+      <p id="fakeReplyInfo" class="hint"></p>
+      <table class="fake-reply-table"><thead><tr><th><input id="fakeReplyAll" type="checkbox" checked title="全选"></th><th>号码</th><th>客户名</th><th>状态</th><th>发送时间</th><th>最后回复时间</th><th>合作阶段</th></tr></thead><tbody id="fakeReplyList"></tbody></table>
+      <button id="btnFakeReplyFix" type="button">备份并修复勾选的</button>
+    </div>
   </fieldset>
 
   <fieldset id="aiSection">
@@ -415,7 +426,7 @@
     <div class="ai-row">
       <select id="aiLogAction"><option value="">全部 action</option><option value="reply">reply</option><option value="handoff">handoff</option><option value="wait">wait</option></select>
       <select id="aiLogStage"><option value="">全部阶段</option></select>
-      <select id="aiLogSource"><option value="">全部来源</option><option value="测试">测试</option><option value="影子">影子</option><option value="草稿">草稿</option></select>
+      <select id="aiLogSource"><option value="">全部来源</option><option value="测试">测试</option><option value="影子">影子</option><option value="草稿">草稿</option><option value="补判">补判</option><option value="指令">指令</option></select>
       <label class="inline"><input id="aiLogBad" type="checkbox"> 只看校验失败</label>
       <label class="inline"><input id="aiLogEdited" type="checkbox"> 只看我改过的</label>
       <button id="btnAiLogExport" type="button" class="secondary small">导出 CSV</button>

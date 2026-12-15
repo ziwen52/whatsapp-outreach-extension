@@ -114,6 +114,27 @@ export async function listEvents(from, to) {
 }
 
 /** 删除超过保留天数的日志，返回删除的天数。 */
+/**
+ * 删掉符合条件的事件（v0.18.1 一次性修复用），只看 days（'YYYY-MM-DD'）这几天。返回删掉的事件（备份用）。
+ */
+export async function removeEvents(days, match) {
+  const keys = [...new Set(days)].map((d) => DAY_PREFIX + d);
+  if (!keys.length) return [];
+  return withWriteLock(async () => {
+    const got = await chrome.storage.local.get(keys);
+    const removed = [];
+    const patch = {};
+    for (const k of keys) {
+      const list = got[k];
+      if (!Array.isArray(list)) continue;
+      const keep = list.filter((e) => !(match(e) && removed.push(e)));
+      if (keep.length !== list.length) patch[k] = keep;
+    }
+    if (Object.keys(patch).length) await chrome.storage.local.set(patch);
+    return removed;
+  });
+}
+
 export async function pruneEvents(retentionDays) {
   const keep = Math.max(1, Math.floor(Number(retentionDays) || DEFAULT_RETENTION_DAYS));
   const cutoff = new Date();

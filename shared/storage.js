@@ -32,6 +32,7 @@ export const KEYS = Object.freeze({
   HISTORY_SCAN: 'history_scan', // v0.18.0 扫描聊天历史的时间：号码 → 时间（同一号码 24 小时一次，background/history-scan.js）
   BATCH_JOB: 'batch_job', // v0.18.0 批量扫描 / 批量补判的进度：{ id, kind, phones, done, found, errors, stop, startedAt, finishedAt }
   AI_PENDING: 'ai_pending', // 等对方停 2 分钟再调用 AI：号码 → { due, chatId }（background/ai-reply.js）
+  FAKE_REPLY_BACKUP: 'fake_reply_backup', // v0.18.1 一次性修复前的旧值和删掉的「收到回复」事件（background/repair.js）
   STAGE_BACKUP_V018: 'coop_stage_backup_v018', // v0.18.0 迁移前的旧合作阶段和审核列（datasource/index.js 的 migrateV018Stages，设置页可导出）
   REVIEW_LOCAL: 'review_local', // 飞书表格缺少「主页审核」「视频审核」「报名审核」列时，审核状态存在这里：号码 → { 列名: 值 }（v0.18.0）
   STAGE_BACKUP: 'coop_stage_backup_v015', // v0.15.0 迁移前的旧合作阶段（datasource/index.js 的 migrateOldStages，设置页可导出）

@@ -15,11 +15,16 @@
 
 export const DRIVER = Object.freeze({ DOM: 'dom', WAJS: 'wajs' });
 
-// 系统消息类型（加密提示、群通知等），不算对方回复
-const SYSTEM_TYPES = new Set(['notification', 'notification_template', 'group_notification', 'gp2', 'broadcast_notification', 'e2e_notification', 'protocol']);
+// 系统消息类型（加密提示、群通知、未解密、通话记录、撤回等），不算对方回复（v0.18.1 补全；说明见 shared/coop-detect.js 的 isUserMessage）。
+// content/drivers/wajs-bridge.js（页面里的普通脚本，不能 import）有同一份，改一处要同步。
+export const SYSTEM_MESSAGE_TYPES = Object.freeze([
+  'e2e_notification', 'notification', 'notification_template', 'group_notification', 'gp2', 'protocol', 'ciphertext', 'call_log',
+  'revoked', 'broadcast_notification', 'pinned_message', 'keep_in_chat', 'reaction',
+]);
+const SYSTEM_TYPES = new Set(SYSTEM_MESSAGE_TYPES);
 
 export function isSystemMessage(msg) {
-  return SYSTEM_TYPES.has(String(msg?.type || ''));
+  return Boolean(msg?.isNotification) || SYSTEM_TYPES.has(String(msg?.type || '').toLowerCase());
 }
 
 /**

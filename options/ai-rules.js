@@ -328,6 +328,8 @@ function renderLog() {
             `${fmtTime(e.at)} · ${e.source}${e.phone4 ? ` · 尾号 ${e.phone4}` : ''}${e.name ? ` · ${e.name}` : ''} · ${e.stage} · 规则 v${e.rulesVersion} · ${(Number(e.ms || 0) / 1000).toFixed(1)} 秒 · ${e.tokens?.input ?? 0}/${e.tokens?.output ?? 0} tokens`,
           ),
           el('div', {}, el('span', { className: `tag${e.ok ? '' : ' bad'}`, textContent: e.finalAction }), `意向 ${e.intent || '空'} · 阶段 ${e.stageOut || '不变'}${e.receivedDate ? ` · 收货 ${e.receivedDate}` : ''}${e.reason ? ` · ${e.reason}` : ''}`),
+          e.instruction ? el('div', { className: 'meta', textContent: `我的指令：${e.instruction}` }) : null,
+          e.note ? el('div', { className: 'meta', textContent: `备注：${e.note}` }) : null,
           e.lastMsg ? el('div', { className: 'meta', textContent: `达人：${e.lastMsg}` }) : null,
           e.reply ? el('div', { textContent: `${e.edited ? 'AI 原文' : '回复'}：${e.reply}` }) : e.aiReply ? el('div', { className: 'meta', textContent: `AI 写的（没通过）：${e.aiReply}` }) : null,
           e.edited && e.sentText ? el('div', { className: 'sent-edited', textContent: `我实际发出的：${e.sentText}` }) : null,
@@ -352,8 +354,8 @@ const cell = (v) => {
 $('btnAiLogExport').addEventListener('click', () => {
   const list = filtered();
   if (!list.length) return alert('没有可以导出的记录。');
-  const head = ['时间', '来源', '尾号', '客户名', '阶段', '达人最新消息', 'AI 意向', 'AI 建议阶段', 'AI action', '最终 action', '理由', 'AI 原文（最终回复）', '我实际发出的', '我改过', '结果', '结果说明', '应用的建议', 'AI 写的回复（未处理）', '图片', '收货日期', '回访天数', '校验通过', '校验问题', '规则版本', '耗时(秒)', '输入 tokens', '输出 tokens', '模型'];
-  const rows = list.map((e) => [fmtTime(e.at), e.source, e.phone4, e.name, e.stage, e.lastMsg, e.intent, e.stageOut, e.action, e.finalAction, e.reason, e.reply, e.sentText || '', e.edited ? '是' : '', e.outcome || '', e.outcomeReason || '', (e.applied || []).join('，'), e.aiReply, (e.images || []).join(' '), e.receivedDate, e.revisitDays ?? '', e.ok ? '是' : '否', (e.errors || []).join('；'), e.rulesVersion, (Number(e.ms || 0) / 1000).toFixed(1), e.tokens?.input ?? '', e.tokens?.output ?? '', e.model].map(cell));
+  const head = ['时间', '来源', '尾号', '客户名', '阶段', '达人最新消息', 'AI 意向', 'AI 建议阶段', 'AI action', '最终 action', '理由', 'AI 原文（最终回复）', '我实际发出的', '我改过', '结果', '结果说明', '应用的建议', 'AI 写的回复（未处理）', '图片', '收货日期', '回访天数', '校验通过', '校验问题', '规则版本', '耗时(秒)', '输入 tokens', '输出 tokens', '模型', '我的指令', '备注'];
+  const rows = list.map((e) => [fmtTime(e.at), e.source, e.phone4, e.name, e.stage, e.lastMsg, e.intent, e.stageOut, e.action, e.finalAction, e.reason, e.reply, e.sentText || '', e.edited ? '是' : '', e.outcome || '', e.outcomeReason || '', (e.applied || []).join('，'), e.aiReply, (e.images || []).join(' '), e.receivedDate, e.revisitDays ?? '', e.ok ? '是' : '否', (e.errors || []).join('；'), e.rulesVersion, (Number(e.ms || 0) / 1000).toFixed(1), e.tokens?.input ?? '', e.tokens?.output ?? '', e.model, e.instruction || '', e.note || ''].map(cell));
   const blob = new Blob(['﻿' + toCSV([head, ...rows])], { type: 'text/csv;charset=utf-8' });
   const a = el('a', { href: URL.createObjectURL(blob), download: `AI日志-${fmtTime(Date.now()).replace(/[: ]/g, '-')}.csv` });
   a.click();

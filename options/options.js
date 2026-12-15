@@ -511,6 +511,68 @@ $('btnStageBackup').addEventListener('click', async () => {
   log.step('导出合作阶段迁移备份', { result: `${backup.records.length} 条` });
 });
 
+// v0.18.1 一次性修复：系统提示被当成回复（查找 → 我勾选 → 备份并修复）
+async function bgCall(type, data = {}) {
+  const res = await chrome.runtime.sendMessage({ type, ...data });
+  if (!res?.ok) throw new Error(res?.error || '后台没有响应');
+  return res;
+}
+function downloadJson(obj, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+$('btnFakeReplyFind').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const { items } = await bgCall('repair:fakeReplies');
+    $('fakeReplyBox').hidden = false;
+    $('fakeReplyInfo').textContent = items.length ? `找到 ${items.length} 条。看一下是不是都没真正回复过，再修复。` : '没有找到符合条件的记录。';
+    $('btnFakeReplyFix').hidden = !items.length;
+    $('fakeReplyAll').closest('table').hidden = !items.length;
+    $('fakeReplyList').replaceChildren(
+      ...items.map((it) => {
+        const tr = document.createElement('tr');
+        const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: true });
+        box.dataset.id = it.id;
+        const td0 = document.createElement('td');
+        td0.append(box);
+        tr.append(td0, ...[`尾号 ${String(it.phone).slice(-4)}`, it.name, it.status, it.sentAt, it.replyAt, it.stage || '—'].map((t) => Object.assign(document.createElement('td'), { textContent: t })));
+        return tr;
+      }),
+    );
+  } catch (err) {
+    alert(`查找失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+$('fakeReplyAll').addEventListener('change', (e) => {
+  for (const b of $('fakeReplyList').querySelectorAll('input[type=checkbox]')) b.checked = e.target.checked;
+});
+$('btnFakeReplyFix').addEventListener('click', async (e) => {
+  const ids = [...$('fakeReplyList').querySelectorAll('input[type=checkbox]:checked')].map((b) => b.dataset.id);
+  if (!ids.length) return alert('没有勾选记录');
+  if (!confirm(`修复勾选的 ${ids.length} 条？状态改回等待回复、重新排跟进，清空最后回复时间和最后客户消息，删掉假的「收到回复」日志。合作阶段不动。修复前的值会自动下载一份备份。`)) return;
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const res = await bgCall('repair:fakeRepliesApply', { ids });
+    downloadJson(res.backup, `修复备份-系统提示被当成回复-${new Date().toISOString().slice(0, 10)}.json`);
+    $('fakeReplyInfo').textContent = `已修复 ${res.fixed} 条，删掉「收到回复」日志 ${res.events} 条${res.skipped.length ? `；跳过 ${res.skipped.length} 条：${res.skipped.map((s) => `尾号 ${String(s.phone).slice(-4)}（${s.reason}）`).join('、')}` : ''}。备份已下载，本机也存了一份。`;
+    $('fakeReplyList').replaceChildren();
+    btn.hidden = true;
+    $('fakeReplyAll').closest('table').hidden = true;
+  } catch (err) {
+    alert(`修复失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 // v0.18.0 迁移备份：删掉的审核阶段和原来的审核列（只在本机，含手机号，妥善保管）
 $('btnStageBackupV018').addEventListener('click', async () => {
   const backup = await getStageBackupV018();

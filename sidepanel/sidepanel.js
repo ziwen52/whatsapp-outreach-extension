@@ -5,7 +5,7 @@ import * as ds from '../datasource/index.js';
 import { STATUS, isFollowUpStopped } from '../datasource/index.js';
 import { withTimeout } from '../content/drivers/common.js';
 import { KEYS, onKeyChanged, getSettings, saveSettings } from '../shared/storage.js';
-import { getLibrary, PURPOSE } from '../shared/scripts.js';
+import { getLibrary, PURPOSE, hasContent, sentLabel } from '../shared/scripts.js';
 import { parseDateTime, sentRounds, totalRounds } from '../shared/followup.js';
 import { createLogger, installGlobalErrorHandlers, getLogs, formatLogs, clearLogs, getAlert, clearAlert, formatTime } from '../shared/logger.js';
 
@@ -51,8 +51,8 @@ async function call(type) {
 function renderGreeting(s) {
   const sel = $('greetingSelect');
   // 话术库里启用的开场白（适用品牌 / 阶段在发送时再按每位达人筛选）
-  const items = (lastLibrary?.items || []).filter((it) => it.purpose === PURPOSE.OPENER && it.enabled && it.text);
-  const list = items.map((it) => it.text);
+  const items = (lastLibrary?.items || []).filter((it) => it.purpose === PURPOSE.OPENER && it.enabled && hasContent(it));
+  const list = items.map((it) => sentLabel(it.text, it.images.length));
   sel.replaceChildren();
   if (!list.length) {
     sel.append(new Option('（还没有开场白，请在「话术管理」里添加）', ''));
@@ -63,7 +63,7 @@ function renderGreeting(s) {
   sel.disabled = false;
   sel.append(new Option(`每次随机（共 ${list.length} 条）`, ''));
   items.forEach((it) => {
-    const oneLine = (it.name || it.text).replace(/\s+/g, ' ');
+    const oneLine = (it.name || sentLabel(it.text, it.images.length)).replace(/\s+/g, ' ');
     sel.append(new Option(`${it.id}：${oneLine.length > 24 ? `${oneLine.slice(0, 24)}…` : oneLine}`, it.id));
   });
   const index = items.findIndex((it) => it.id === s.greetingId);

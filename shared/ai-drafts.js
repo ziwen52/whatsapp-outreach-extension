@@ -108,9 +108,11 @@ export const isOld = (draft, now = Date.now()) => Number.isFinite(draft?.at) && 
  * 只看这几项：不在数据表、黑名单、人工跟进中、合作阶段不由 AI 负责。AI 关了、账号被封不作废（草稿还在，发送时再说）。
  * 返回作废原因，能留着返回空。
  */
-export function draftInvalidReason({ inTable, blacklisted, takeover, stage }) {
+export function draftInvalidReason({ inTable, blacklisted, takeover, stage, manual = false }) {
   if (!inTable) return '不在数据表';
   if (blacklisted) return '黑名单';
+  // 我让 AI 写的（v0.18.1，manual）：人工跟进中、阶段不由 AI 负责也保留
+  if (manual) return '';
   if (takeover) return '人工跟进中';
   const info = stageInfo(stage);
   if (!info || info.gate || info.end || info.talker !== 'ai') return `当前阶段「${stage || '空'}」不由 AI 负责`;
@@ -246,6 +248,7 @@ export function runSelfTests() {
   // 作废条件
   const base = { inTable: true, blacklisted: false, takeover: false, stage: COOP.collect };
   check('作废条件', [draftInvalidReason(base), draftInvalidReason({ ...base, inTable: false }), draftInvalidReason({ ...base, blacklisted: true }), draftInvalidReason({ ...base, takeover: true }), draftInvalidReason({ ...base, stage: '' }), draftInvalidReason({ ...base, stage: COOP.refused }), draftInvalidReason({ ...base, stage: COOP.manual })], ['', '不在数据表', '黑名单', '人工跟进中', '当前阶段「空」不由 AI 负责', `当前阶段「${COOP.refused}」不由 AI 负责`, `当前阶段「${COOP.manual}」不由 AI 负责`]);
+  check('我让 AI 写的草稿：人工跟进中、人工讲解保留，黑名单和不在表作废', [draftInvalidReason({ ...base, manual: true, takeover: true, stage: COOP.manual }), draftInvalidReason({ ...base, manual: true, blacklisted: true }), draftInvalidReason({ ...base, manual: true, inTable: false })], ['', '黑名单', '不在数据表']);
 
   // 编辑
   const d = { reply: 'Hi  there', images: [{ id: 'img1' }, { id: 'img2' }] };

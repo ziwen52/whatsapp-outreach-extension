@@ -29,7 +29,8 @@ import * as ds from '../datasource/index.js';
 import { STATUS, isContacted, FOLLOW_UP_COLUMNS, isFollowUpStopped, COOP, BY, SOURCE, FLOW_STAGES } from '../datasource/index.js';
 import { logEvent, EVENT } from '../shared/events.js';
 import { KEYS, get, update, withLock, getSettings, saveSettings } from '../shared/storage.js';
-import { getLibrary, chooseOpener, allOpenerTexts, followUpCandidates, findScriptId } from '../shared/scripts.js';
+import { getLibrary, chooseOpener, allOpenerTexts, followUpCandidates, findScriptId, sendCaps, sentLabel, stripImageLabel } from '../shared/scripts.js';
+import { sendImageList } from './autoreply.js';
 import { notePluginSend } from '../shared/coop-state.js';
 import { normalizePhone } from '../shared/phone.js';
 import {
@@ -41,6 +42,7 @@ import {
   chooseFollowUp,
   matchRefusal,
   lastMessageText,
+  sentKey,
 } from '../shared/followup.js';
 import { blacklistSet } from '../shared/blacklist.js';
 import { buildSendUrl, REASON, DRIVER, withTimeout } from '../content/drivers/common.js';
@@ -237,8 +239,11 @@ async function runInWhatsAppTab(task, preferredTabId) {
   return tab.id;
 }
 
-function makeTask(record, stage, { text = '', templateId = '', checkTexts = [], retries = 0, round = 1, kind = 'new', prevStatus = STATUS.PENDING, since = 0 } = {}) {
+function makeTask(record, stage, { text = '', images = [], sendingAt = 0, imageSince = 0, templateId = '', checkTexts = [], retries = 0, round = 1, kind = 'new', prevStatus = STATUS.PENDING, since = 0 } = {}) {
   return {
+    images, // 话术的图片 id（v0.18.1，只有 wa-js 驱动发；文字发出后按顺序发，只有图片时只发图片）
+    sendingAt, // 只有图片的话术：开始发送的时间（核对时找这之后我发出的图片）
+    imageSince, // 核对：这之后我发出过图片就算已发出（只有图片的话术）
     templateId, // 这次发的话术 ID（发送日志、话术统计用）
     round, // 这次发的是第几轮（1 = 初次打招呼）
     kind, // new 新建联 / followup 跟进（v0.13.x 留下的 nudge / replyfollow 任务按 LEGACY_KINDS 收尾）
@@ -306,8 +311,8 @@ async function beginTask(task) {
 
 /** 可能已经发出：改为核对阶段，重新打开对话（不预填）看聊天记录。 */
 async function toChecking(task, message) {
-  const t = { ...task, stage: STAGE.CHECKING, checkTexts: unique([task.text, ...(task.checkTexts || [])]), attempts: 1 };
-  if (task.text) await patchRunState((s) => ({ pendingChecks: { ...s.pendingChecks, [task.recordId]: checkInfo(task) } }));
+  const t = { ...task, stage: STAGE.CHECKING, checkTexts: matchTexts([task.text, ...(task.checkTexts || [])]), imageSince: imageOnly(task) ? task.sendingAt || 0 : 0, attempts: 1 };
+  if (task.text || imageOnly(task)) await patchRunState((s) => ({ pendingChecks: { ...s.pendingChecks, [task.recordId]: checkInfo(task) } }));
   await beginTask(t);
   if (message) await patchRunState({ message });
 }
@@ -326,8 +331,11 @@ const WAIT_LABEL = {
 
 /** 中断时记下的核对信息（下次开始先核对，没发过就用同一轮、同一条话术重发）。 */
 function checkInfo(task) {
-  return { text: task.text, templateId: task.templateId || '', round: task.round || 1, kind: task.kind || 'new', prevStatus: task.prevStatus || STATUS.PENDING };
+  return { text: task.text, images: task.images || [], sendingAt: task.sendingAt || 0, since: task.since || 0, templateId: task.templateId || '', round: task.round || 1, kind: task.kind || 'new', prevStatus: task.prevStatus || STATUS.PENDING };
 }
+
+/** 只有图片、没有文字的任务（v0.18.1）。 */
+const imageOnly = (task) => !String(task?.text ?? '').trim() && (task?.images?.length || 0) > 0;
 
 function readCheckInfo(value) {
   if (!value) return null;
@@ -348,6 +356,11 @@ function nextDayStart(settings) {
 /** 跟进历史：每个号码收到过的话术（防止同一客户收到重复话术）。 */
 async function usedTexts(phone) {
   return (await get(KEYS.FOLLOWUP_HISTORY, {}))[phone] || [];
+}
+
+/** 拿去和聊天记录对照的文字：去掉「[图片×N]」标记和只有图片的话术键（「#话术:ID」），去掉空的。 */
+function matchTexts(list) {
+  return unique(list.map(stripImageLabel).filter((t) => t && !t.startsWith('#话术:')));
 }
 
 function rememberText(phone, text) {
@@ -560,13 +573,18 @@ async function advance() {
   }
 
   if (next.kind === 'check') {
-    const info = readCheckInfo(state.pendingChecks[record.id]) || (next.retry ? { text: next.retry.text, round: next.retry.round, kind: next.retry.kind, prevStatus: next.retry.prevStatus } : null);
+    const info = readCheckInfo(state.pendingChecks[record.id]) || (next.retry ? { text: next.retry.text, images: next.retry.images || [], round: next.retry.round, kind: next.retry.kind, prevStatus: next.retry.prevStatus } : null);
     const remembered = info?.text || '';
-    const checkTexts = unique([remembered, record.已发内容, ...allOpenerTexts(record, settings, await getLibrary(settings)), ...(await usedTexts(record.手机号))]);
+    const checkTexts = matchTexts([remembered, record.已发内容, ...allOpenerTexts(record, settings, await getLibrary(settings)), ...(await usedTexts(record.手机号))]);
     await patchRunState({ retry: null });
     await beginTask({
       ...makeTask(record, STAGE.CHECKING, {
         text: remembered,
+        images: info?.images || [],
+        sendingAt: info?.sendingAt || 0,
+        // 只有图片的话术：核对时找开始发送之后我发出的图片（没开始发就不找）
+        imageSince: info?.images?.length && !info?.text ? info?.sendingAt || 0 : 0,
+        since: info?.since || 0,
         templateId: info?.templateId || '',
         checkTexts,
         retries: next.retry?.retries ?? 0,
@@ -592,7 +610,7 @@ async function advance() {
   if (next.kind === 'followup') {
     // 跟进：先实时读聊天记录确认对方没回复，再发（不改状态，确认后才改「发送中」）
     const since = [record.上次发送时间, record.发送时间].map(parseDateTime).find((t) => !Number.isNaN(t)) ?? 0;
-    const checkTexts = unique([record.已发内容, ...(await usedTexts(record.手机号)), ...allOpenerTexts(record, settings, await getLibrary(settings))]);
+    const checkTexts = matchTexts([record.已发内容, ...(await usedTexts(record.手机号)), ...allOpenerTexts(record, settings, await getLibrary(settings))]);
     await patchRunState({ retry: null });
     await beginTask(
       makeTask(record, STAGE.FU_CHECK, { round: sentRounds(record) + 1, kind: 'followup', prevStatus: STATUS.FOLLOW_UP, since, checkTexts }),
@@ -601,12 +619,13 @@ async function advance() {
   }
 
   const retry = next.kind === 'retry' ? next.retry : null;
-  const choice = retry?.text ? { text: retry.text, id: retry.templateId || '' } : chooseOpener(record, settings, await getLibrary(settings));
+  const caps = sendCaps(settings);
+  const choice = retry && (retry.text || retry.images?.length) ? { text: retry.text || '', images: retry.images || [], id: retry.templateId || '' } : chooseOpener(record, settings, await getLibrary(settings), Math.random, caps);
   if (choice.noScripts) {
     await stopInner(`${choice.error}。`);
     return;
   }
-  if (choice.error || !choice.text) {
+  if (choice.error || !(choice.text || choice.images?.length)) {
     // 这一条不能发（例如话术用了品牌变量但品牌没配置）：标记失败，继续下一条
     const why = choice.error || '开场白替换变量后是空的';
     log.step('话术不能用，这一条不发送', { phone: record.手机号, level: 'warn', result: why });
@@ -621,6 +640,7 @@ async function advance() {
   await beginTask({
     ...makeTask(record, STAGE.OPENING, {
       text,
+      images: choice.images || [],
       templateId: choice.id || '',
       retries: retry?.retries ?? 0,
       round: retry?.round || 1,
@@ -671,7 +691,8 @@ async function markSent(task, text, how) {
   const round = task.round || 1;
   log.step(how === 'checked' ? '核对确认已发送' : '已发送', { phone: task.phone, result: `第 ${round} 轮，驱动 ${task.driver || 'dom'}` });
   await scheduler.clearWatchdog();
-  const sentText = text || task.text;
+  const sentText = text || task.text || '';
+  const imageCount = task.images?.length || 0;
   const settings = await getSettings();
   const total = totalRounds(settings);
   const now = Date.now();
@@ -679,7 +700,7 @@ async function markSent(task, text, how) {
   const status = total <= 1 ? STATUS.SENT : nextAt === null ? STATUS.ENDED_NO_REPLY : STATUS.FOLLOW_UP;
   const fields = {
     状态: status,
-    已发内容: sentText,
+    已发内容: sentLabel(sentText, imageCount),
     失败原因: '',
     跟进轮次: String(round),
     上次发送时间: fmt(now),
@@ -705,7 +726,7 @@ async function markSent(task, text, how) {
     await safeUpdateRecord(task.recordId, { 状态: STATUS.SENT });
     log.step('表格缺少跟进所需的列（跟进轮次、上次发送时间、下次跟进时间），这位客户不会被自动跟进', { phone: task.phone, level: 'warn' });
   }
-  await rememberText(task.phone, sentText);
+  await rememberText(task.phone, sentKey(sentText, task.templateId));
   // 发送日志：新建联 / 跟进、轮次、话术 ID、驱动
   const rec = updated || (await findRecord(task.recordId)) || { 手机号: task.phone, 客户名: task.name };
   await logEvent({
@@ -785,6 +806,7 @@ async function handleFailure(task, reason, { possiblySent = false } = {}) {
         recordId: task.recordId,
         retries: task.retries + 1,
         text: task.text,
+        images: task.images || [],
         templateId: task.templateId || '',
         stage: task.stage,
         round: task.round || 1,
@@ -994,7 +1016,8 @@ export function onWatchdog() {
       await notifyCancel(task.tabId);
       await handleFailure(task, REASON.TIMEOUT);
     } else if (task.stage === STAGE.SENDING) {
-      if (age < WATCHDOG.sending - 5000) return scheduler.setWatchdog(WATCHDOG.sending - age);
+      const limit = task.watchdogMs || WATCHDOG.sending;
+      if (age < limit - 5000) return scheduler.setWatchdog(limit - age);
       await notifyCancel(task.tabId);
       await handleFailure(task, REASON.NOT_CONFIRMED, { possiblySent: true });
     }
@@ -1046,6 +1069,7 @@ export function onContentChecked(tabId, { recordId, ok, found, text, reason, fat
       return {};
     }
     if (found) {
+      if (task.images?.length && String(task.text ?? '').trim()) log.step('文字已在聊天记录里（核对确认），话术的图片不再补发，需要的话请手动发', { phone: task.phone, level: 'warn' });
       await markSent(task, text, 'checked');
       await scheduleAfter('checked');
       return {};
@@ -1058,19 +1082,21 @@ export function onContentChecked(tabId, { recordId, ok, found, text, reason, fat
       return {};
     }
     let sendText = task.text;
+    let images = task.images || [];
     let templateId = task.templateId || '';
-    if (!sendText) {
+    if (!sendText && !images.length) {
       const settings = await getSettings();
-      const choice = chooseOpener(record, settings, await getLibrary(settings));
-      if (choice.error || !choice.text) {
+      const choice = chooseOpener(record, settings, await getLibrary(settings), Math.random, sendCaps(settings));
+      if (choice.error || !(choice.text || choice.images?.length)) {
         await stopInner(`${choice.error || '开场白替换变量后是空的'}。`);
         return {};
       }
       sendText = choice.text;
+      images = choice.images || [];
       templateId = choice.id || '';
     }
     await patchRunState((s) => ({ pendingChecks: withoutKey(s.pendingChecks, recordId) }));
-    await beginTask({ ...task, stage: STAGE.OPENING, text: sendText, templateId, attempts: 1, tabId });
+    await beginTask({ ...task, stage: STAGE.OPENING, text: sendText, images, sendingAt: 0, templateId, attempts: 1, tabId });
     return {};
   });
 }
@@ -1106,7 +1132,7 @@ export function onContentFollowupChecked(tabId, { recordId, ok, replied, replies
       await scheduleAfter('checked');
       return {};
     }
-    const choice = chooseFollowUp(task.round, followUpCandidates(await getLibrary(settings), record, settings), await usedTexts(task.phone));
+    const choice = chooseFollowUp(task.round, followUpCandidates(await getLibrary(settings), record, settings, sendCaps(settings)), await usedTexts(task.phone));
     if (choice.error && choice.error.includes('品牌')) {
       // 品牌没配置：不发，推迟 1 小时（配置好以后自动继续）
       await postponeFollowUp(task, choice.error, '跟进话术不能用');
@@ -1123,7 +1149,7 @@ export function onContentFollowupChecked(tabId, { recordId, ok, replied, replies
       return {};
     }
     await ds.updateRecord(recordId, { 状态: STATUS.SENDING });
-    await beginTask({ ...task, stage: STAGE.OPENING, text: choice.text, templateId: choice.id || '', attempts: 1, tabId });
+    await beginTask({ ...task, stage: STAGE.OPENING, text: choice.text, images: choice.images || [], sendingAt: 0, templateId: choice.id || '', attempts: 1, tabId });
     return {};
   });
 }
@@ -1160,6 +1186,23 @@ export function onContentOpened(tabId, { recordId, ok, reason, fatal, usedFallba
     if (!task) return { action: 'none' };
     await noteDriver(task, { type: 'content:opened', ok, reason, ...extra });
     log.step('对话打开结果', { phone: task.phone, result: ok ? '已填好内容' : `${reason || '失败'}${extra.dialogText ? `（弹窗原文：${extra.dialogText}）` : ''}` });
+    if (ok && imageOnly(task)) {
+      // 只有图片的话术（v0.18.1）：页面不填文字，由后台按顺序发图片。先把「发送中」和核对信息写进 storage，之后任何中断都先核对。
+      if (task.driver !== DRIVER.WAJS) {
+        await handleFailure(task, '只有图片的话术需要 wa-js 驱动');
+        return { action: 'none' };
+      }
+      // 每张图片最多 3 分钟（页面回报超时），加上间隔
+      const sending = { ...task, stage: STAGE.SENDING, stageSince: Date.now(), sendingAt: Date.now(), watchdogMs: WATCHDOG.sending + task.images.length * 200_000 };
+      await patchRunState((s) => ({
+        current: sending,
+        pendingChecks: { ...s.pendingChecks, [task.recordId]: checkInfo(sending) },
+        message: `正在给 ${label(task)} 发图片（${task.images.length} 张）……`,
+      }));
+      await scheduler.setWatchdog(sending.watchdogMs);
+      queueMicrotask(() => sendImageOnlyTask(sending).catch((err) => log.error('发送图片出错', err)));
+      return { action: 'none' };
+    }
     if (ok) {
       const settings = await getSettings();
       const fill = usedFallback ? '（备用方式写入）' : '';
@@ -1197,8 +1240,40 @@ export function onContentSent(tabId, { recordId, text, detectedBy }) {
     await noteDriver(task, { type: 'content:sent' });
     if (detectedBy === 'text') log.step('按消息文字确认已发出（消息元素的选择器没找到，请做一次页面自检）', { phone: task.phone, level: 'warn' });
     await markSent(task, text, 'sent');
+    if (task.images?.length) await sendFollowingImages(task);
     await scheduleAfter('sent');
     return {};
+  });
+}
+
+/** 文字发出后接着发话术的图片（v0.18.1）。记录已经算发出了，图片没发出只记日志，不重发。 */
+async function sendFollowingImages(task) {
+  const settings = await getSettings();
+  const res = await sendImageList(task, settings);
+  log.step(res.note ? '话术的图片没全部发出' : '话术的图片已发出', { phone: task.phone, level: res.note ? 'warn' : 'info', result: res.note || `${res.sent} 张` });
+}
+
+/**
+ * 只有图片的话术（v0.18.1）：按顺序发图片。至少一张发出就算已发送；第一张就可能没发出 → 先核对（找这之后我发出的图片），
+ * 确定没发出 → 按失败处理（可恢复的重试 1 次）。期间被停止或换了任务就不再处理结果。
+ */
+async function sendImageOnlyTask(task) {
+  const settings = await getSettings();
+  const res = await sendImageList(task, settings, { firstGap: false });
+  await serial(async () => {
+    const state = await getRunState();
+    if (!currentFor(state, task.recordId, [STAGE.SENDING])) {
+      if (res.sent) log.step('图片发出时这条任务已经结束（停止或超时），状态按核对结果处理', { phone: task.phone, level: 'warn' });
+      return;
+    }
+    if (res.sent > 0) {
+      if (res.note) log.step('话术的图片没全部发出', { phone: task.phone, level: 'warn', result: res.note });
+      await markSent(task, '', 'sent');
+      await scheduleAfter('sent');
+      return;
+    }
+    const reason = res.error ? `图片没发出：${res.error}` : '图片没发出：话术里的图片都找不到了（可能被删了）';
+    await handleFailure(task, reason, { possiblySent: Boolean(res.possiblySent) });
   });
 }
 

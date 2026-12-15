@@ -206,7 +206,7 @@ export function onIncomingMessage(callback) {
  * 断点续发核对：这个对话里自己发出的最近 50 条消息中是否有 texts 之一。
  * 返回 { ok: true, found, text } 或 { ok: false, reason, driverError }。
  */
-export async function findSentMessage(phone, texts) {
+export async function findSentMessage(phone, texts, { imageSince = 0 } = {}) {
   let res;
   try {
     res = await call('recentOutgoing', { phone, count: 50 });
@@ -215,7 +215,10 @@ export async function findSentMessage(phone, texts) {
   }
   if (!res.registered) return { ok: false, reason: REASON.NOT_REGISTERED };
   const hit = res.bodies.slice().reverse().find((body) => matchesAnyText(body, texts));
-  return hit ? { ok: true, found: true, text: hit } : { ok: true, found: false };
+  if (hit) return { ok: true, found: true, text: hit };
+  // 只有图片的话术（v0.18.1）：开始发送之后我发出过图片，就算已经发出（宁可少发，不重复发）
+  if (imageSince && (res.images || []).some((at) => at >= imageSince - 5000)) return { ok: true, found: true, text: '', image: true };
+  return { ok: true, found: false };
 }
 
 /** 人工模式：打开对话并把开场白填进输入框。 */

@@ -68,6 +68,22 @@
           <span id="contactTakeoverText"></span>
           <button id="btnResumeContact" type="button">结束人工跟进</button>
         </div>
+        <div id="contactAiAsk" class="contact-ai-ask" hidden>
+          <label>给 AI 的指令 <span class="muted">（只用这一次；人工跟进中、人工讲解也能用）</span>
+            <textarea id="aiInstruction" rows="2" maxlength="500" placeholder="例如：问她视频大概什么时候能拍好，语气轻松一点"></textarea>
+          </label>
+          <div class="row-actions">
+            <button id="btnAiInstruct" type="button" title="AI 结合最近的聊天写一条，生成草稿给你确认（计入每日调用上限）">让 AI 写一条</button>
+          </div>
+          <label>给 AI 的备注 <span class="muted">（存在本机；这位达人之后的所有 AI 调用都会带上）</span>
+            <textarea id="aiNote" rows="2" maxlength="500" placeholder="例如：她只看西班牙语；对价格比较敏感"></textarea>
+          </label>
+          <div class="row-actions">
+            <button id="btnAiNoteSave" type="button">保存备注</button>
+            <button id="btnAiNoteClear" type="button">清空</button>
+            <span id="aiNoteState" class="muted"></span>
+          </div>
+        </div>
         <div id="contactMissing" class="row-actions" hidden>
           <span class="muted">不在数据表中</span>
           <button id="btnAddContact" type="button">添加到数据表</button>
