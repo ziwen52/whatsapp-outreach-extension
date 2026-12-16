@@ -1,7 +1,7 @@
 // 数据表页面：导入（粘贴 / CSV）、导出、筛选、搜索、单元格编辑、批量删除和改回未建联。
 // 所有数据读写都通过 datasource/index.js。
 import * as ds from '../datasource/index.js';
-import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted, normalizeStage, STAGE_LIST, STOP_STAGES, DEAL_STAGE, COOP, BY, VIDEO_REVIEW_OPTIONS, intentOptions, normalizeIntent, INTENT_UNKNOWN, REVIEW, REVIEW_KEYS, REVIEW_COLUMNS, REVIEW_VALUES, reviewOf, mapOldStage } from '../datasource/index.js';
+import { COLUMNS, STATUS, STATUS_LIST, normalizeStatus, isContacted, normalizeStage, STAGE_LIST, STOP_STAGES, DEAL_STAGE, COOP, BY, VIDEO_REVIEW_OPTIONS, REVIEW, REVIEW_KEYS, REVIEW_COLUMNS, REVIEW_VALUES, reviewOf, mapOldStage, WANTED_COL } from '../datasource/index.js';
 import { reviewsReady, COLLECTING_STAGES } from '../shared/flow.js';
 import { ADDRESS_FIELDS, saveAddress, getAddress, deleteAddress, formatAddress } from '../shared/address.js';
 import { normalizePhone } from '../shared/phone.js';
@@ -18,12 +18,10 @@ const $ = (id) => document.getElementById(id);
 const NO_STAGE = '__none__'; // 阶段筛选 / 批量修改里的「空」
 const tags = { stages: STAGE_LIST, stopStages: STOP_STAGES, dealStage: DEAL_STAGE }; // 阶段的选项（固定）
 let brandNames = []; // 设置里配置的品牌（「合作品牌」下拉框）
-let intents = intentOptions({}); // 意向选项（设置里可自定义，最后一个是「未判断」）
 const coop = COOP; // 合作阶段（固定流程，改阶段一律经过 ds.changeStage）
 /** 用下拉框修改的列。 */
-const SELECT_COLUMNS = ['意向', '阶段', '合作阶段', '合作品牌', '视频审核结果', ...REVIEW_COLUMNS];
+const SELECT_COLUMNS = ['阶段', '合作阶段', '合作品牌', '视频审核结果', ...REVIEW_COLUMNS];
 function selectOptions(col) {
-  if (col === '意向') return ['', ...intents.filter((v) => v !== INTENT_UNKNOWN)];
   if (col === '阶段') return ['', ...tags.stages];
   if (col === '合作阶段') return ['', ...coop.all];
   if (col === '合作品牌') return ['', ...brandNames];
@@ -37,11 +35,17 @@ const state = {
   filterStatus: '',
   filterStage: '', // '' 全部 / NO_STAGE 空 / 阶段名
   filterCoop: '', // 合作阶段：'' 全部 / NO_STAGE 空 / 阶段名
-  filterIntent: '', // 意向：'' 全部 / 意向名（「未判断」包括空的）
+  filterWanted: '', // 想要的产品（v0.18.2）：'' 全部 / ANY 有 / NO_STAGE 空 / 具体的值
   filterReview: '', // 三项资料（v0.18.0）：'' 全部 / pending 有待审核 / back 有退回 / ready 资料齐了 / missing 还缺资料
   sortBy: '',
   search: '',
   dirty: false, // 编辑单元格期间收到数据变化，等编辑结束再刷新
+};
+
+// 表头的提示（鼠标停在列名上显示）。要放在 init() 之前：buildHeader 同步执行，放在后面会报「初始化前不能访问」（v0.18.1 的 bug）
+const COLUMN_TIPS = {
+  话术模板: '只写文字（多条之间用单独一行 --- 分隔，随机选一条）；要带图片或只发图片的开场白，请在「话术管理」里新建',
+  已发内容: '发出的开场白 / 跟进；带图片时写成「文字 [图片×N]」，只有图片时是「[图片×N]」',
 };
 
 init().catch((err) => {
@@ -54,14 +58,12 @@ async function init() {
   buildStatusFilter();
   const settings0 = await getSettings();
   brandNames = (settings0.brands || []).map((b) => b.name).filter(Boolean);
-  intents = intentOptions(settings0);
   bindEvents();
   ds.onChange(scheduleReload);
   // 设置里改了品牌：重新生成下拉框
   onKeyChanged(KEYS.SETTINGS, async () => {
     const s = await getSettings();
     brandNames = (s.brands || []).map((b) => b.name).filter(Boolean);
-    intents = intentOptions(s);
     if (!isEditing()) render();
   });
   await reload();
@@ -74,7 +76,11 @@ async function init() {
 function checkReviewColumns() {
   ds.missingReviewColumns()
     .then((cols) => {
-      if (cols.length) toast(`飞书表格缺少列：${cols.join('、')}。审核状态只存在这台电脑上，请在飞书表格里加上这几列（列名一字不差）。`, 'error');
+      const review = cols.filter((c) => c !== WANTED_COL);
+      const parts = [];
+      if (review.length) parts.push(`${review.join('、')}（审核状态只存在这台电脑上）`);
+      if (cols.includes(WANTED_COL)) parts.push(`${WANTED_COL}（没有这一列时，AI 建议的想要的产品写不进去）`);
+      if (parts.length) toast(`飞书表格缺少列：${parts.join('；')}。请在飞书表格里加上（列名一字不差）。`, 'error');
     })
     .catch((err) => log.warn('检查审核列失败', err.message));
 }
@@ -181,12 +187,6 @@ function buildHeader() {
   }
 }
 
-// 表头的提示（鼠标停在列名上显示）
-const COLUMN_TIPS = {
-  话术模板: '只写文字（多条之间用单独一行 --- 分隔，随机选一条）；要带图片或只发图片的开场白，请在「话术管理」里新建',
-  已发内容: '发出的开场白 / 跟进；带图片时写成「文字 [图片×N]」，只有图片时是「[图片×N]」',
-};
-
 const CUSTOM_STATUS = '__custom__';
 
 /** 内置状态 + 表格里出现过的自定义状态。 */
@@ -222,17 +222,13 @@ function buildStageControls() {
   const coopExtra = [...new Set(state.records.map((r) => normalizeStage(r.合作阶段)).filter((v) => v && !coop.all.includes(v)))];
   state.filterCoop = refill($('filterCoop'), [['全部', ''], ['（空）', NO_STAGE], ...[...coop.all, ...coopExtra].map((v) => [v, v])]);
   refill($('bulkCoop'), [['批量改合作阶段…', ''], ...coop.all.map((v) => [v, v]), ['（清空）', NO_STAGE]]);
-  const intentExtra = [...new Set(state.records.map((r) => normalizeIntent(r.意向)).filter((v) => !intents.includes(v)))];
-  state.filterIntent = refill($('filterIntent'), [['全部', ''], ...[...intents, ...intentExtra].map((v) => [v, v])]);
-  refill($('bulkIntent'), [['批量改意向…', ''], ...intents.filter((v) => v !== INTENT_UNKNOWN).map((v) => [v, v]), ['（清空）', NO_STAGE]]);
+  // 想要的产品（v0.18.2）：全部 / 有 / 空，加上表里出现过的值（最多 30 个）
+  const wanted = [...new Set(state.records.map(wantedOf).filter(Boolean))].sort().slice(0, 30);
+  state.filterWanted = refill($('filterWanted'), [['全部', ''], ['（有）', ANY], ['（空）', NO_STAGE], ...wanted.map((v) => [v.length > 24 ? `${v.slice(0, 24)}…` : v, v])]);
 }
 
-/** 意向排序：按设置里的顺序（从高到低），不认识的在「未判断」前面。 */
-const intentRank = (r) => {
-  const v = normalizeIntent(r.意向);
-  const i = intents.indexOf(v);
-  return i < 0 ? intents.length - 1.5 : i;
-};
+const ANY = '__any__'; // 「想要的产品」筛选里的「有」
+const wantedOf = (r) => String(r[WANTED_COL] ?? '').trim();
 
 const isStopStage = (value) => tags.stopStages.includes(normalizeStage(value));
 
@@ -256,14 +252,14 @@ function visibleRecords() {
     if (state.filterStatus && r.状态 !== state.filterStatus) return false;
     if (state.filterStage === NO_STAGE ? normalizeStage(r.阶段) !== '' : state.filterStage && normalizeStage(r.阶段) !== state.filterStage) return false;
     if (state.filterCoop === NO_STAGE ? normalizeStage(r.合作阶段) !== '' : state.filterCoop && normalizeStage(r.合作阶段) !== state.filterCoop) return false;
-    if (state.filterIntent && normalizeIntent(r.意向) !== state.filterIntent) return false;
+    if (state.filterWanted && !(state.filterWanted === ANY ? wantedOf(r) : state.filterWanted === NO_STAGE ? !wantedOf(r) : wantedOf(r) === state.filterWanted)) return false;
     if (state.filterReview && !REVIEW_FILTERS[state.filterReview](r)) return false;
     if (query && !(digits && String(r.手机号).includes(digits))) return false;
     return true;
   });
   const [key, dir] = state.sortBy.split('-');
   if (key) {
-    const rank = key === 'intent' ? intentRank : stageRank;
+    const rank = stageRank;
     const sign = dir === 'desc' ? -1 : 1;
     // 稳定排序：同一档保持原顺序
     return list.map((r, i) => ({ r, i })).sort((a, b) => sign * (rank(a.r) - rank(b.r)) || a.i - b.i).map((x) => x.r);
@@ -412,7 +408,6 @@ function renderSelection() {
   $('btnResetPending').disabled = n === 0;
   $('bulkStage').disabled = n === 0;
   $('bulkCoop').disabled = n === 0;
-  $('bulkIntent').disabled = n === 0;
   const visible = visibleRecords();
   const checkAll = $('checkAll');
   const selectedVisible = visible.filter((r) => state.selected.has(r.id)).length;
@@ -433,7 +428,7 @@ function bindEvents() {
   for (const [id, key] of [
     ['filterStage', 'filterStage'],
     ['filterCoop', 'filterCoop'],
-    ['filterIntent', 'filterIntent'],
+    ['filterWanted', 'filterWanted'],
     ['filterReview', 'filterReview'],
     ['sortBy', 'sortBy'],
   ]) {
@@ -450,7 +445,6 @@ function bindEvents() {
   get(KEYS.BATCH_JOB, null).then(renderBatch);
   $('bulkStage').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('阶段', e.target)));
   $('bulkCoop').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('合作阶段', e.target)));
-  $('bulkIntent').addEventListener('change', (e) => withBusy(e.target, () => bulkSet('意向', e.target)));
   $('addrSave').addEventListener('click', () => saveAddressDialog().catch((err) => toast(`保存地址失败：${err.message}`, 'error')));
   $('addrCopy').addEventListener('click', copyAddress);
   $('addrClear').addEventListener('click', () => clearAddressDialog().catch((err) => toast(`清除失败：${err.message}`, 'error')));

@@ -2,7 +2,7 @@
 // AI 永远不直接发消息、不直接改表格：影子模式只写 AI 日志；草稿确认模式把写好的回复放进侧边栏，
 // 我确认后才经过 autoreply.queueReply(manual) 发送，勾选的建议经过 changeStage(by: ai) / updateRecord 写表。
 //
-// 分工：插件收发消息、读写数据、调用前把关、准备材料、校验 AI 输出、执行和记录；MiniMax 只判断意向和下一步、写回复文字。
+// 分工：插件收发消息、读写数据、调用前把关、准备材料、校验 AI 输出、执行和记录；MiniMax 只判断下一步、写回复文字。
 //
 // 真实消息（wa-js 收到达人消息，background/autoreply.js 调 onIncoming）：
 //   调用前把关（aiEligibility：AI 开着且同意过、在数据表里、不在黑名单、不在人工跟进、账号没被封、合作阶段 talker 是 ai）
@@ -15,7 +15,7 @@
 //   不再符合条件（不在表、黑名单、人工跟进、阶段不由 AI 负责：侧边栏读取、发送前、30 分钟复查时 sweepDrafts）。
 // 调试日志（logs）仍然不记消息内容；AI 日志为了复盘回复质量单独保存消息摘要和回复文字，只存在本机。
 import * as ds from '../datasource/index.js';
-import { mapOldStage, intentOptions, normalizeIntent } from '../datasource/index.js';
+import { mapOldStage, WANTED_COL } from '../datasource/index.js';
 import { KEYS, get, update, withLock, getSettings } from '../shared/storage.js';
 import { BY, canChangeStage, normalizeStatus, REVIEW, REVIEW_COLUMNS, AI_INIT_TARGETS } from '../datasource/index.js';
 import { draftFromResult, draftInvalidReason, isEdited, planApply, makeRevisit, outcomeOf, DRAFT_KIND, DRAFT_STATUS, DRAFT_EVENT, OUTCOME } from '../shared/ai-drafts.js';
@@ -110,22 +110,20 @@ async function context(record, settings) {
 }
 
 /** 跑一次：拼材料 → 调 AI → 校验。不写任何东西（调用方决定写日志）。 */
-async function runOnce({ record, stage, intent, messages, settings, signals = {}, now = new Date(), init = false, instruction = '', note }) {
+async function runOnce({ record, stage, messages, settings, signals = {}, now = new Date(), init = false, instruction = '', note }) {
   const rules = await getRules();
   const { brand, assets, values } = await context(record, settings);
-  const options = intentOptions(settings);
   // 给 AI 的备注（v0.18.1）：这位达人的所有调用都带上（测试对话框没有号码，不带）
   if (note === undefined) note = record?.手机号 ? (await get(KEYS.AUTOREPLY_STATE, {}))?.contacts?.[record.手机号]?.aiNote || '' : '';
   const system = buildSystem({ judgeRules: rules.judge, replyRules: rules.reply, stage, init, instruction });
   const chatLimit = init ? AI_INIT_CHAT : aiChatLimit(settings);
-  const material = buildMaterial({ stage, intent, intentOptions: options, record, signals, brand, assets, messages, now, chatLimit, init, instruction, note });
+  const material = buildMaterial({ stage, record, signals, brand, assets, messages, now, chatLimit, init, instruction, note });
   const input = JSON.stringify(material, null, 1);
   const base = { rulesVersion: rules.version, material: { system, user: input }, assets, instruction: String(instruction ?? '').trim(), note: String(note ?? '').trim() };
   try {
     const out = await callAi({ purpose: init ? 'AI 补判' : instruction ? 'AI 指令' : 'AI 判断', system, input, json: true, maxTokens: REPLY_MAX_TOKENS, retries: 1 }, settings);
     const v = validateOutput(out.json, {
       init,
-      intentOptions: options,
       allowedStages: init ? [...AI_INIT_TARGETS] : aiTargets(stage),
       assetIds: assets.map((a) => a.id),
       values,
@@ -135,7 +133,7 @@ async function runOnce({ record, stage, intent, messages, settings, signals = {}
     });
     return { ...base, ok: v.ok, errors: v.errors, out: v.out, final: v.final, text: out.text, reasoning: out.reasoning || '', ms: out.ms, usage: out.usage, model: out.model, attempts: out.attempts };
   } catch (err) {
-    return { ...base, ok: false, errors: [`AI 请求失败：${err.message}`], out: null, final: { action: 'handoff', reply: '', images: [], intent: '', stage: '', receivedDate: '', revisitDays: null, signupClaimed: false, reviews: {} }, text: '', reasoning: '', ms: err.ms || 0, usage: err.usage || { input: 0, output: 0 }, model: '', failed: true };
+    return { ...base, ok: false, errors: [`AI 请求失败：${err.message}`], out: null, final: { action: 'handoff', reply: '', images: [], wantedProduct: '', stage: '', receivedDate: '', revisitDays: null, signupClaimed: false, reviews: {} }, text: '', reasoning: '', ms: err.ms || 0, usage: err.usage || { input: 0, output: 0 }, model: '', failed: true };
   }
 }
 
@@ -149,7 +147,7 @@ function logEntry({ source, phone, record, stage, messages, res }) {
     name: String(record?.客户名 ?? '').trim(),
     stage,
     lastMsg: String(lastMsg?.text || (lastMsg ? `[${lastMsg.type}]` : '')).slice(0, 200),
-    intent: res.out?.intent ?? '',
+    wantedProduct: res.final.wantedProduct || '', // v0.18.2（以前的记录有 intent，保留原值）
     stageOut: res.out?.stage ?? '',
     action: res.out?.action ?? '',
     finalAction: res.final.action,
@@ -174,7 +172,7 @@ function logEntry({ source, phone, record, stage, messages, res }) {
 
 /**
  * 设置页「运行」：用粘贴的对话或载入的当前对话跑一次。计入每日上限和 token 统计，写 AI 日志（来源「测试」），不写数据表、不发消息。
- * p：{ stage, intent, brand（品牌名，可空）, messages, name }
+ * p：{ stage, brand（品牌名，可空）, messages, name }
  */
 export async function runTest(p) {
   const settings = await getSettings();
@@ -184,8 +182,8 @@ export async function runTest(p) {
   if (!stage) throw new Error('请选择合作阶段');
   const messages = Array.isArray(p?.messages) ? p.messages.slice(-20) : [];
   if (!messages.length) throw new Error('没有对话内容');
-  const record = { 客户名: String(p?.name ?? '').trim(), 合作品牌: String(p?.brand ?? '').trim(), 合作阶段: stage, 意向: p?.intent || '', 下单时间: String(p?.orderedAt ?? '') };
-  const res = await runOnce({ record, stage, intent: normalizeIntent(p?.intent), messages, settings });
+  const record = { 客户名: String(p?.name ?? '').trim(), 合作品牌: String(p?.brand ?? '').trim(), 合作阶段: stage, 下单时间: String(p?.orderedAt ?? '') };
+  const res = await runOnce({ record, stage, messages, settings });
   const entry = logEntry({ source: SOURCE.TEST, phone: '', record, stage, messages, res });
   await appendLog(entry);
   log.step('AI 测试', { result: `${stage}：${res.final.action}${res.ok ? '' : `（校验没通过 ${res.errors.length} 条）`}` });
@@ -197,7 +195,7 @@ export async function runTest(p) {
   };
 }
 
-/** 「载入当前 WhatsApp 对话」：只读，返回客户名、合作阶段、意向、合作品牌、下单时间和最近 20 条消息。 */
+/** 「载入当前 WhatsApp 对话」：只读，返回客户名、合作阶段、合作品牌、下单时间和最近 20 条消息。 */
 export async function loadCurrentChat() {
   const tab = await whatsappTab();
   if (!tab) throw new Error('没有打开 WhatsApp 网页版');
@@ -209,7 +207,6 @@ export async function loadCurrentChat() {
   return {
     name: record?.客户名 || cur?.name || '',
     stage: mapOldStage(record?.合作阶段 || ''),
-    intent: record?.意向 || '',
     brand: record?.合作品牌 || '',
     orderedAt: record?.下单时间 || '',
     messages: messages.map((m) => ({ fromMe: Boolean(m.fromMe), at: m.at, type: m.type || 'chat', text: String(m.text ?? '') })),
@@ -387,10 +384,10 @@ async function runShadow(phone, chatId = '') {
     return log.step('影子模式读不到聊天记录，跳过', { phone, result: err.message, level: 'warn' });
   }
   const signals = (await get(KEYS.AUTOREPLY_STATE, {}))?.contacts?.[phone]?.signals || {};
-  const res = await runOnce({ record, stage, intent: normalizeIntent(record.意向), messages, settings, signals });
+  const res = await runOnce({ record, stage, messages, settings, signals });
   const entry = logEntry({ source: SOURCE.SHADOW, phone, record, stage, messages, res });
   await appendLog(entry);
-  await saveLatest(phone, { at: entry.at, stage, intent: entry.intent, stageOut: entry.stageOut, action: entry.finalAction, aiAction: entry.action, reason: entry.reason, reply: entry.reply || entry.aiReply, ok: entry.ok, errors: entry.errors.slice(0, 3), ...(e.takeover ? { takeover: true } : {}) });
+  await saveLatest(phone, { at: entry.at, stage, wantedProduct: entry.wantedProduct, stageOut: entry.stageOut, action: entry.finalAction, aiAction: entry.action, reason: entry.reason, reply: entry.reply || entry.aiReply, ok: entry.ok, errors: entry.errors.slice(0, 3), ...(e.takeover ? { takeover: true } : {}) });
   log.step('影子模式 AI 判断', { phone, result: `${stage}：${res.final.action}${res.ok ? '' : `（校验没通过：${res.errors.length} 条）`}，只写 AI 日志，不发送` });
 }
 
@@ -493,7 +490,7 @@ async function runDraft(phone, chatId = '', { regenerate = false } = {}) {
     return;
   }
   const signals = (await get(KEYS.AUTOREPLY_STATE, {}))?.contacts?.[phone]?.signals || {};
-  const res = await runOnce({ record, stage, intent: normalizeIntent(record.意向), messages, settings, signals });
+  const res = await runOnce({ record, stage, messages, settings, signals });
   const entry = logEntry({ source: SOURCE.DRAFT, phone, record, stage, messages, res });
   if (regenerate && res.failed) {
     await appendLog({ ...entry, outcome: '重新生成失败' });
@@ -503,7 +500,7 @@ async function runDraft(phone, chatId = '', { regenerate = false } = {}) {
   if (notify && e.takeover) notify.title = `${notify.title}（你正在跟进）`;
   await appendLog({ ...entry, outcome });
   await putDraft(phone, draft, { regenerate });
-  await saveLatest(phone, { at: entry.at, stage, intent: entry.intent, stageOut: entry.stageOut, action: entry.finalAction, aiAction: entry.action, reason: entry.reason, reply: entry.reply || entry.aiReply, ok: entry.ok, errors: entry.errors.slice(0, 3), draft: true });
+  await saveLatest(phone, { at: entry.at, stage, wantedProduct: entry.wantedProduct, stageOut: entry.stageOut, action: entry.finalAction, aiAction: entry.action, reason: entry.reason, reply: entry.reply || entry.aiReply, ok: entry.ok, errors: entry.errors.slice(0, 3), draft: true });
   if (notify) await coop.notify(`draft:${phone}:${entry.at}`, notify.title, notify.message, { group: phone, important: true });
   await draftEvent(phone, event);
   log.step('AI 草稿', { phone, result: `${stage}：${res.final.action}${res.ok ? '' : `（校验没通过：${res.errors.length} 条）`}${draft?.kind === DRAFT_KIND.REPLY ? '，草稿等我确认' : ''}` });
@@ -550,7 +547,7 @@ async function freshDraft(phone, id) {
 }
 
 /**
- * 应用勾选的建议：意向 / 收货时间写表，合作阶段经过 changeStage(by: ai)（不允许的直接拒绝，什么都不改），回访记进 coop_state.revisit。
+ * 应用勾选的建议：想要的产品 / 收货时间写表，合作阶段经过 changeStage(by: ai)（不允许的直接拒绝，什么都不改），回访记进 coop_state.revisit。
  * 记一条「最近动作」（可撤销）。返回 { labels, notes }。
  */
 async function applySuggestions(phone, d, chosen = []) {
@@ -559,16 +556,22 @@ async function applySuggestions(phone, d, chosen = []) {
   const plan = planApply(record, d.suggestions, chosen);
   if (!plan.stage && !Object.keys(plan.fields).length && !plan.revisitDays) return { labels: [], notes: plan.notes };
   const reason = `AI 草稿：${d.reason || ''}`.slice(0, 200);
+  let written = null;
   if (plan.stage) {
     // 收货时间用 AI 给的日期：先放进记录里，stageEffects 就不会再填「现在」
     const base = plan.fields.收货时间 ? { ...record, 收货时间: plan.fields.收货时间 } : record;
     try {
-      await ds.changeStage(base, plan.stage, { by: BY.AI, reason, fields: plan.fields });
+      written = await ds.changeStage(base, plan.stage, { by: BY.AI, reason, fields: plan.fields });
     } catch (err) {
       throw new Error(`合作阶段没改（其他建议也没应用）：${err.message}`);
     }
   } else if (Object.keys(plan.fields).length) {
-    await ds.updateRecord(record.id, plan.fields, { by: BY.AI });
+    written = await ds.updateRecord(record.id, plan.fields, { by: BY.AI });
+  }
+  // 飞书表格没有「想要的产品」列（v0.18.2）：写不进去，提示我加列
+  if (plan.fields[WANTED_COL] && (written?.skippedColumns || []).includes(WANTED_COL)) {
+    plan.notes.push(`飞书表格没有「${WANTED_COL}」列，没写进去：请在飞书表格里加上这一列`);
+    plan.labels = plan.labels.filter((l) => !l.startsWith(WANTED_COL));
   }
   let revisitAt = 0;
   if (plan.revisitDays) {
@@ -727,7 +730,7 @@ async function instructionDraft(phone, instruction, chatId = '', { regenerate = 
   }
   const signals = (await get(KEYS.AUTOREPLY_STATE, {}))?.contacts?.[phone]?.signals || {};
   const takeover = (await coop.takeoverStatus(phone, record)).active;
-  const res = await runOnce({ record, stage, intent: normalizeIntent(record.意向), messages, settings, signals, instruction: text });
+  const res = await runOnce({ record, stage, messages, settings, signals, instruction: text });
   const entry = logEntry({ source: SOURCE.INSTRUCTION, phone, record, stage, messages, res });
   if (res.failed) {
     await appendLog({ ...entry, outcome: regenerate ? '重新生成失败' : '请求失败' });
@@ -874,7 +877,7 @@ export async function runInit(phone, { chatId = '', notify = false, manual = fal
     return { ok: false, reason: `读不到聊天记录：${err.message}` };
   }
   const signals = (await get(KEYS.AUTOREPLY_STATE, {}))?.contacts?.[phone]?.signals || {};
-  const res = await runOnce({ record: fresh, stage: '', intent: normalizeIntent(fresh.意向), messages, settings, signals, init: true });
+  const res = await runOnce({ record: fresh, stage: '', messages, settings, signals, init: true });
   const entry = logEntry({ source: SOURCE.INIT, phone, record: fresh, stage: '', messages, res });
   await appendLog({ ...entry, outcome: res.ok ? '等我确认' : '校验没通过' });
   if (res.failed) return { ok: false, reason: res.errors[0] || 'AI 请求失败' };
@@ -891,7 +894,7 @@ export async function runInit(phone, { chatId = '', notify = false, manual = fal
     errors: res.errors.slice(0, 5),
     stage: res.final.stage,
     reviews: res.final.reviews || {},
-    intent: res.final.intent,
+    wantedProduct: res.final.wantedProduct || '',
     action: res.final.action,
     reply: res.final.action === 'reply' ? res.final.reply : '',
     images: res.final.action === 'reply' ? draftImages(res.final.images, res.assets) : [],
@@ -921,9 +924,9 @@ export async function listInits() {
 }
 
 /**
- * 确认补判：合作阶段经过 changeStage(by: ai-init)（只能从空阶段出发），勾选的审核列（只写待审核）和意向一起写；
+ * 确认补判：合作阶段经过 changeStage(by: ai-init)（只能从空阶段出发），勾选的审核列（只写待审核）和想要的产品一起写；
  * send：同时发送回复（编辑过的文字 + 留下的图片，走 queueReply(manual)）。记一条「最近动作」（可撤销）。
- * chosen：['stage', 'reviews', 'intent']，stage 必须勾。
+ * chosen：['stage', 'reviews', 'wantedProduct']，stage 必须勾。
  */
 export async function confirmInit({ phone, id, chosen = [], send = false, text = '', imageIds = [] }) {
   const item = (await getInits())[phone];
@@ -934,7 +937,7 @@ export async function confirmInit({ phone, id, chosen = [], send = false, text =
   if (!record) throw new Error('数据表里找不到这位达人了');
   const fields = {};
   if (chosen.includes('reviews')) for (const [col, v] of Object.entries(item.reviews || {})) if (REVIEW_COLUMNS.includes(col) && v === REVIEW.PENDING) fields[col] = REVIEW.PENDING;
-  if (chosen.includes('intent') && item.intent && item.intent !== String(record.意向 ?? '').trim()) fields.意向 = item.intent;
+  if (chosen.includes('wantedProduct') && item.wantedProduct && item.wantedProduct !== String(record[WANTED_COL] ?? '').trim()) fields[WANTED_COL] = item.wantedProduct;
   const body = String(text ?? '').trim();
   if (send && !body) throw new Error('回复是空的');
   await ds.changeStage(record, item.stage, { by: BY.AI_INIT, reason: `AI 补判：${item.reason}`.slice(0, 200), fields });
@@ -988,18 +991,22 @@ export async function initCandidates() {
 
 export async function getTests() {
   const list = await get(KEYS.AI_TESTS, []);
-  return Array.isArray(list) ? list : [];
+  return Array.isArray(list) ? list.map(withoutIntent) : [];
+}
+
+/** v0.18.2 删掉了意向：旧用例里的 intent / expectIntent 读取时去掉（migrateV0182 也会写回）。 */
+export function withoutIntent(t) {
+  const { intent, expectIntent, ...rest } = t || {};
+  return rest;
 }
 export function saveTest(t) {
   const item = {
     id: String(t?.id || `t_${Date.now().toString(36)}`),
     name: String(t?.name ?? '').trim().slice(0, 60) || '未命名用例',
     stage: String(t?.stage ?? ''),
-    intent: String(t?.intent ?? ''),
     brand: String(t?.brand ?? ''),
     conversation: String(t?.conversation ?? '').slice(0, 10000),
     expectAction: String(t?.expectAction ?? ''),
-    expectIntent: String(t?.expectIntent ?? ''),
   };
   return update(KEYS.AI_TESTS, [], (list) => {
     const arr = Array.isArray(list) ? list.filter((x) => x.id !== item.id) : [];

@@ -1,6 +1,6 @@
 // 设置页：数据源、发送驱动、品牌、默认称呼、收到达人消息（人工接管、自动推进）、自动跟进、AI 助手（options/ai-settings.js）、日志、发送节奏。
 // 开场白、跟进话术和参考素材在「话术管理」页（scripts/）。
-import { DATA_SOURCE_OPTIONS, getStageBackup, getStageBackupV018, intentOptions, INTENT_UNKNOWN } from '../datasource/index.js';
+import { DATA_SOURCE_OPTIONS, getStageBackup, getStageBackupV018 } from '../datasource/index.js';
 import * as feishu from '../datasource/feishu-sheet.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
 import { getLibrary, PURPOSE, MAX_BRAND_IMAGES, normalizeBrand, usedImageIds } from '../shared/scripts.js';
@@ -334,14 +334,6 @@ function readReceiptDays() {
   return { values: { receiptAskDays: [...new Set(days)].sort((a, b) => a - b) } };
 }
 
-/** 意向选项：每行一个，去重，「未判断」去掉（固定在最后）。 */
-function readIntentOptions() {
-  const list = [...new Set($('intentOptions').value.split(/[\n,，]/).map((s) => s.trim()).filter((s) => s && s !== INTENT_UNKNOWN))];
-  if (!list.length) return { error: '意向选项至少要有一个。' };
-  if (list.some((s) => s.length > 20)) return { error: '意向选项每个最多 20 个字。' };
-  return { values: { intentOptions: list } };
-}
-
 function readTakeover() {
   const n = Math.floor(Number($('takeoverHours').value));
   if (!(n >= 1)) return { error: '人工跟进的小时数要填大于 0 的整数。' };
@@ -407,7 +399,6 @@ async function init() {
   $('autoCreateInbound').checked = settings.autoCreateInbound !== false;
   const days = Array.isArray(settings.receiptAskDays) ? settings.receiptAskDays : [];
   ['receiptDay1', 'receiptDay2', 'receiptDay3'].forEach((id, i) => ($(id).value = days[i] ?? ''));
-  $('intentOptions').value = intentOptions(settings).filter((v) => v !== INTENT_UNKNOWN).join('\n');
   const backup = await getStageBackup();
   $('stageBackupInfo').textContent = backup?.records?.length ? `共 ${backup.records.length} 条。` : '（这台电脑上没有需要迁移的旧阶段。）';
   $('btnStageBackup').disabled = !backup?.records?.length;
@@ -425,7 +416,6 @@ $('btnSave').addEventListener('click', async () => {
   scriptLib = await getLibrary(await getSettings()); // 话术管理页可能刚改过
   const takeover = readTakeover();
   const receipt = readReceiptDays();
-  const intent = readIntentOptions();
   const followUp = readFollowUp();
   const usingFeishu = checked?.value === 'feishu-sheet';
   let feishuError = '';
@@ -449,8 +439,7 @@ $('btnSave').addEventListener('click', async () => {
     feishuError ||
     pacing.error ||
     takeover.error ||
-    receipt.error ||
-    intent.error;
+    receipt.error;
   $('pacingError').hidden = !error;
   $('pacingError').textContent = error || '';
   if (error) return;
@@ -470,7 +459,6 @@ $('btnSave').addEventListener('click', async () => {
     takeoverForever: $('takeoverForever').checked,
     autoCreateInbound: $('autoCreateInbound').checked,
     ...receipt.values,
-    ...intent.values,
   });
   buildRoundRows(saved);
   // 删掉的品牌或示意图：不再被任何话术、品牌用到的图片一并删除

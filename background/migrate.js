@@ -206,6 +206,31 @@ export async function migrateV018() {
   return notes;
 }
 
+/**
+ * v0.18.2 删掉了「意向」：AI 测试用例里的 intent（当前意向）和 expectIntent（期望意向）去掉。
+ * 设置里的 intentOptions 在 REMOVED_SETTINGS 里，由 migrateV014 清掉；数据表里的意向列和值不动。可重复运行。
+ */
+export function stripTestIntents(list) {
+  if (!Array.isArray(list)) return { value: list, changed: 0 };
+  let changed = 0;
+  const value = list.map((t) => {
+    if (!t || (!('intent' in t) && !('expectIntent' in t))) return t;
+    changed += 1;
+    const { intent, expectIntent, ...rest } = t;
+    return rest;
+  });
+  return { value, changed };
+}
+
+export async function migrateV0182() {
+  const n = await update(KEYS.AI_TESTS, [], (list) => {
+    const m = stripTestIntents(list);
+    return m.changed ? { value: m.value, result: m.changed } : { value: list, result: 0 };
+  });
+  if (n) log.info(`升级到 v0.18.2：${n} 个 AI 测试用例去掉了意向`);
+  return n;
+}
+
 // ---- 自测 ----
 // 运行方式（在项目根目录）：node -e "import('./background/migrate.js').then(m => m.runSelfTests())"
 export function runSelfTests() {
@@ -228,7 +253,9 @@ export function runSelfTests() {
   const s3 = migrateSettings({ aiShadowMode: true, aiEnabled: true });
   const s4 = migrateSettings({ aiShadowMode: false });
   check('v0.17 设置：开着影子模式 → aiMode shadow，删掉旧开关；关着的不设', s3.value.aiMode === 'shadow' && !('aiShadowMode' in s3.value) && s3.value.aiEnabled === true && !('aiMode' in s4.value) && !('aiShadowMode' in s4.value) && migrateSettings(s3.value).notes.length === 0, [s3, s4]);
-  check('设置：意向选项 v0.15.0 恢复，不再清掉', s1.value.intentOptions?.[0] === '高', s1.value);
+  check('设置：意向选项 v0.18.2 删掉', !('intentOptions' in s1.value), s1.value);
+  const st = stripTestIntents([{ id: 't1', stage: '收集资料', intent: '高', expectIntent: '高', expectAction: 'reply' }, { id: 't2', expectAction: 'wait' }]);
+  check('测试用例：去掉意向，其他不动', st.changed === 1 && JSON.stringify(st.value) === JSON.stringify([{ id: 't1', stage: '收集资料', expectAction: 'reply' }, { id: 't2', expectAction: 'wait' }]) && stripTestIntents(st.value).changed === 0, st);
   const lib = {
     version: 1,
     seq: 30,

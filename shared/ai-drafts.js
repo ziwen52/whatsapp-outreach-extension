@@ -6,7 +6,7 @@
 //   kind 'handoff' —— AI 判断要我处理（或校验没通过），只显示一条「需要你处理」，可以关掉。
 // status：ready 等我处理 / stale 对方又发来消息，等重新生成 / sending 发送中 / failed 发送失败（可以重试）
 //         / unconfirmed 页面没回报结果、可能已发出（不自动重发，等我核对）。
-import { COOP, stageInfo, REVIEW, REVIEW_COL } from '../datasource/schema.js';
+import { COOP, stageInfo, REVIEW, REVIEW_COL, WANTED_COL } from '../datasource/schema.js';
 
 export const DRAFT_KIND = Object.freeze({ REPLY: 'reply', HANDOFF: 'handoff' });
 export const DRAFT_STATUS = Object.freeze({ READY: 'ready', STALE: 'stale', SENDING: 'sending', FAILED: 'failed', UNCONFIRMED: 'unconfirmed' });
@@ -34,13 +34,13 @@ const str = (v) => String(v ?? '').trim();
 const normText = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
 
 /**
- * AI 的建议（每项一个勾选框）：意向、合作阶段、收货时间、回访。和表里现在一样的不列。
+ * AI 的建议（每项一个勾选框，默认都勾上）：想要的产品（v0.18.2）、合作阶段、收货时间、回访、报名待审核。和表里现在一样的不列。
  * final 是 validateOutput 的 final；record 是生成时的记录。
  */
 export function suggestionsOf(final, record) {
   const out = [];
-  const intent = str(final?.intent);
-  if (intent && intent !== str(record?.意向)) out.push({ key: 'intent', label: `意向 → ${intent}`, value: intent });
+  const wanted = str(final?.wantedProduct);
+  if (wanted && wanted !== str(record?.[WANTED_COL])) out.push({ key: 'wantedProduct', label: `${WANTED_COL} → ${wanted}`, value: wanted });
   const stage = str(final?.stage);
   if (stage && stage !== str(record?.合作阶段)) out.push({ key: 'stage', label: `合作阶段 → ${stage}`, value: stage });
   const date = str(final?.receivedDate);
@@ -94,7 +94,8 @@ export function draftFromResult({ phone, chatId = '', record, stage, res, images
   const reason = res.ok ? str(res.out?.reason) || 'AI 判断需要你处理' : `校验没通过：${(res.errors || []).join('；') || '未知原因'}`;
   return {
     draft: { ...base, id: `h_${at.toString(36)}_${Math.random().toString(36).slice(2, 6)}`, kind: DRAFT_KIND.HANDOFF, status: DRAFT_STATUS.READY, reply: '', images: [], reason, suggestions: res.ok ? suggestionsOf(res.final, record) : [] },
-    notify: { title: `${name} 需要你处理`, message: reason.slice(0, 200) },
+    // 想要别的产品（v0.18.2）：通知里直接写出来
+    notify: res.ok && res.final.wantedProduct ? { title: `${name} 想要别的产品`, message: `${res.final.wantedProduct}`.slice(0, 200) } : { title: `${name} 需要你处理`, message: reason.slice(0, 200) },
     outcome: OUTCOME.HANDOFF,
     event: DRAFT_EVENT.HANDOFF,
   };
@@ -141,9 +142,9 @@ export function planApply(record, suggestions, chosen = []) {
   const curStage = str(record?.合作阶段);
   let stage = '';
   if (pick.has('stage') && str(pick.get('stage')) !== curStage) stage = str(pick.get('stage'));
-  if (pick.has('intent') && str(pick.get('intent')) !== str(record?.意向)) {
-    fields.意向 = str(pick.get('intent'));
-    labels.push(`意向 → ${fields.意向}`);
+  if (pick.has('wantedProduct') && str(pick.get('wantedProduct')) !== str(record?.[WANTED_COL])) {
+    fields[WANTED_COL] = str(pick.get('wantedProduct'));
+    labels.push(`${WANTED_COL} → ${fields[WANTED_COL]}`);
   }
   const after = stage || curStage;
   if (pick.has('receivedDate')) {
@@ -222,14 +223,17 @@ export function runSelfTests() {
     results.push({ name, ok });
     if (!ok) console.error('✘', name, '\n  实际：', JSON.stringify(actual), '\n  期望：', JSON.stringify(expected));
   };
-  const rec = { 客户名: 'Amy', 意向: '中', 合作阶段: COOP.first, 收货时间: '' };
-  const okRes = (final, extra = {}) => ({ ok: true, errors: [], out: { reason: '对方愿意合作', ...extra }, final: { action: 'reply', reply: 'Hi!', images: [], intent: '', stage: '', receivedDate: '', revisitDays: null, ...final }, rulesVersion: 3 });
+  const rec = { 客户名: 'Amy', 想要的产品: '', 合作阶段: COOP.first, 收货时间: '' };
+  const okRes = (final, extra = {}) => ({ ok: true, errors: [], out: { reason: '对方愿意合作', ...extra }, final: { action: 'reply', reply: 'Hi!', images: [], wantedProduct: '', stage: '', receivedDate: '', revisitDays: null, ...final }, rulesVersion: 3 });
 
   // 草稿生成
-  const r1 = draftFromResult({ phone: '15550001111', record: rec, stage: COOP.first, res: okRes({ intent: '高', stage: COOP.collect }), at: 1000, logId: 'l1' });
+  const r1 = draftFromResult({ phone: '15550001111', record: rec, stage: COOP.first, res: okRes({ stage: COOP.collect }), at: 1000, logId: 'l1' });
   check('reply → 草稿 + 通知', [r1.draft.kind, r1.draft.status, r1.draft.reply, r1.draft.logId, r1.notify.title, r1.event], ['reply', 'ready', 'Hi!', 'l1', 'Amy 的回复草稿好了', '生成']);
-  check('建议：意向、阶段', r1.draft.suggestions.map((s) => s.label), ['意向 → 高', `合作阶段 → ${COOP.collect}`]);
-  check('建议：和表里一样的不列', suggestionsOf({ intent: '中', stage: COOP.first }, rec), []);
+  check('建议：阶段（没有意向了）', r1.draft.suggestions.map((s) => s.label), [`合作阶段 → ${COOP.collect}`]);
+  check('建议：和表里一样的不列', [suggestionsOf({ stage: COOP.first }, rec), suggestionsOf({ wantedProduct: 'bob wig' }, { ...rec, 想要的产品: 'bob wig' })], [[], []]);
+  const rw = draftFromResult({ phone: '15550001111', record: rec, stage: COOP.first, res: { ...okRes({ action: 'handoff', reply: '', wantedProduct: 'short bob wig' }), out: { reason: '想要短发款' } } });
+  check('想要别的产品：需要你处理 + 「想要的产品 → X」建议 + 通知写产品', [rw.draft.kind, rw.draft.suggestions.map((s) => s.label), rw.notify.title, rw.notify.message], ['handoff', ['想要的产品 → short bob wig'], 'Amy 想要别的产品', 'short bob wig']);
+  check('应用：写进想要的产品', planApply(rec, rw.draft.suggestions, ['wantedProduct']).fields, { 想要的产品: 'short bob wig' });
   check('建议：收货时间、回访', suggestionsOf({ receivedDate: '2026-12-01', revisitDays: 30 }, rec).map((s) => s.key), ['receivedDate', 'revisitDays']);
   check('建议：回访 0 天不列', suggestionsOf({ revisitDays: 0 }, rec), []);
   const r2 = draftFromResult({ phone: '15550001111', record: rec, stage: COOP.first, res: { ...okRes({ action: 'handoff', reply: '' }), out: { reason: '问报酬' } } });
@@ -257,11 +261,11 @@ export function runSelfTests() {
   check('去掉一张图算改过', isEdited(d, 'Hi there', ['img1']), true);
 
   // 应用建议
-  const sugg = suggestionsOf({ intent: '高', stage: COOP.collect, revisitDays: 7 }, rec);
-  const p1 = planApply(rec, sugg, ['intent', 'stage', 'revisitDays']);
-  check('应用：意向 + 阶段 + 回访', [p1.stage, p1.fields, p1.revisitDays, p1.prev, p1.next], [COOP.collect, { 意向: '高' }, 7, { 意向: '中', 合作阶段: COOP.first }, { 意向: '高', 合作阶段: COOP.collect }]);
-  const p2 = planApply(rec, sugg, ['intent']);
-  check('只勾意向', [p2.stage, p2.fields, p2.revisitDays], ['', { 意向: '高' }, 0]);
+  const sugg = suggestionsOf({ wantedProduct: 'curly wig', stage: COOP.collect, revisitDays: 7 }, rec);
+  const p1 = planApply(rec, sugg, ['wantedProduct', 'stage', 'revisitDays']);
+  check('应用：想要的产品 + 阶段 + 回访', [p1.stage, p1.fields, p1.revisitDays, p1.prev, p1.next], [COOP.collect, { 想要的产品: 'curly wig' }, 7, { 想要的产品: '', 合作阶段: COOP.first }, { 想要的产品: 'curly wig', 合作阶段: COOP.collect }]);
+  const p2 = planApply(rec, sugg, ['wantedProduct']);
+  check('只勾想要的产品', [p2.stage, p2.fields, p2.revisitDays], ['', { 想要的产品: 'curly wig' }, 0]);
   const ordered = { ...rec, 合作阶段: COOP.ordered };
   const s3 = suggestionsOf({ stage: COOP.received, receivedDate: '2026-12-10' }, ordered);
   check('收货时间：一起改成已收货时写', planApply(ordered, s3, ['stage', 'receivedDate']).fields, { 收货时间: '2026-12-10' });

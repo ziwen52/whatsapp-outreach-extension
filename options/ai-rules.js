@@ -2,8 +2,7 @@
 // 真正调用 AI 在后台（ai:runTest）；这里不联网。测试计入每日上限和 token，不写数据表、不发消息。
 import { KEYS, getSettings, saveSettings, onKeyChanged } from '../shared/storage.js';
 import { getRules, saveRules, restoreRules } from '../shared/ai-rules.js';
-import { FIXED_RULES, AI_STAGES, sectionCoverage, parseConversation, intentsUnset, fmtTime } from '../shared/ai-reply.js';
-import { intentOptions, INTENT_UNKNOWN } from '../datasource/index.js';
+import { FIXED_RULES, AI_STAGES, sectionCoverage, parseConversation, mentionsIntent, fmtTime } from '../shared/ai-reply.js';
 import { normalizeBrand } from '../shared/scripts.js';
 import { getImage } from '../shared/images.js';
 import { toCSV } from '../shared/csv.js';
@@ -27,6 +26,11 @@ const RUN_TIMEOUT = 150_000; // 两次尝试 × 超时 + 读聊天
 const caseResults = new Map(); // 用例 id → 上次结果（只在这个页面里）
 
 // ---------- 规则 ----------
+
+/** 判断规则里还在讲意向（v0.18.2）：提示我改。 */
+function renderIntentWarn() {
+  $('aiIntentWarn').hidden = !mentionsIntent($('aiJudgeRules').value);
+}
 
 function renderCoverage() {
   const cov = sectionCoverage($('aiReplyRules').value);
@@ -55,6 +59,7 @@ async function loadRules() {
   $('aiReplyRules').value = rules.reply;
   renderVersion(rules);
   renderCoverage();
+  renderIntentWarn();
 }
 
 async function loadChecks() {
@@ -75,6 +80,7 @@ function rulesResult(text, ok) {
 }
 
 $('aiReplyRules').addEventListener('input', renderCoverage);
+$('aiJudgeRules').addEventListener('input', renderIntentWarn);
 $('btnRulesSave').addEventListener('click', async () => {
   try {
     const max = Math.floor(Number($('aiMaxReplyChars').value));
@@ -119,13 +125,9 @@ async function fillSelects() {
     sel.replaceChildren(...list.map(([v, t]) => el('option', { value: v, textContent: t })));
     if (list.some(([v]) => v === value)) sel.value = value;
   };
-  const intents = intentOptions(s);
   opts('aiTestStage', AI_STAGES.map((x) => [x, x]), keep('aiTestStage'));
-  opts('aiTestIntent', intents.map((x) => [x, x]), keep('aiTestIntent') || INTENT_UNKNOWN);
   opts('aiTestBrand', [['', '（不选品牌）'], ...(s.brands || []).map(normalizeBrand).filter((b) => b.name).map((b) => [b.name, `${b.name}${b.signupLink ? '' : '（没填报名链接）'}`])], keep('aiTestBrand'));
-  opts('aiCaseIntent', [['', '意向不限'], ...intents.map((x) => [x, x])], keep('aiCaseIntent'));
   opts('aiLogStage', [['', '全部阶段'], ...AI_STAGES.map((x) => [x, x])], keep('aiLogStage'));
-  $('aiIntentWarn').hidden = !intentsUnset(s);
 }
 
 function line(label, value, cls = '') {
@@ -154,7 +156,7 @@ async function renderResult(r) {
       line('结果', `${r.final.action}${r.ok ? '' : '（校验没通过，按转人工处理）'}`, r.ok ? 'good' : 'bad'),
       line('耗时 / token', `${(r.ms / 1000).toFixed(1)} 秒 · 输入 ${r.usage?.input ?? 0} / 输出 ${r.usage?.output ?? 0}${r.attempts > 1 ? ` · 重试了 ${r.attempts - 1} 次` : ''} · 规则版本 ${r.rulesVersion}${r.model ? ` · ${r.model}` : ''}`),
       r.errors.length ? el('div', { className: 'bad' }, el('b', { textContent: '校验没通过：' }), el('ul', {}, ...r.errors.map((e) => el('li', { textContent: e })))) : line('校验', '全部通过', 'good'),
-      r.out ? line('AI 判断', `意向 ${out.intent || '空'} · 阶段 ${out.stage || '不变'} · action ${out.action || '空'}${out.received_date ? ` · 收货日期 ${out.received_date}` : ''}${out.revisit_days != null ? ` · ${out.revisit_days} 天后再看` : ''}`) : null,
+      r.out ? line('AI 判断', `阶段 ${out.stage || '不变'}${out.wanted_product ? ` · 想要的产品 ${out.wanted_product}` : ''} · action ${out.action || '空'}${out.received_date ? ` · 收货日期 ${out.received_date}` : ''}${out.revisit_days != null ? ` · ${out.revisit_days} 天后再看` : ''}`) : null,
       r.out?.reason ? line('理由', out.reason) : null,
       r.final.reply ? el('div', {}, el('b', { textContent: '最终回复（已替换占位符）：' }), el('div', { className: 'final', textContent: r.final.reply })) : out.reply ? el('div', {}, el('b', { textContent: 'AI 写的回复（没通过，不会用）：' }), el('pre', { textContent: out.reply })) : null,
       r.imagesDetail?.length ? el('div', {}, el('b', { textContent: `选中的图片：${r.imagesDetail.map((d) => `${d.id} ${d.name}`).join('、')}` }), await thumbs(r.imagesDetail)) : null,
@@ -167,7 +169,7 @@ async function renderResult(r) {
 function testInput() {
   const parsed = parseConversation($('aiTestConv').value);
   if (parsed.error) throw new Error(parsed.error);
-  return { stage: $('aiTestStage').value, intent: $('aiTestIntent').value, brand: $('aiTestBrand').value, messages: parsed.messages };
+  return { stage: $('aiTestStage').value, brand: $('aiTestBrand').value, messages: parsed.messages };
 }
 
 async function runOne(input) {
@@ -199,7 +201,6 @@ $('btnAiLoadChat').addEventListener('click', async () => {
     const label = (m) => (m.type === 'chat' ? '' : `${MEDIA[m.type] || `[${m.type}]`} `);
     $('aiTestConv').value = msgs.map((m) => `${m.fromMe ? '我' : '达人'}: ${label(m)}${String(m.text || '').replace(/\n/g, ' ')}`).join('\n');
     if (AI_STAGES.includes(chat.stage)) $('aiTestStage').value = chat.stage;
-    if (chat.intent && [...$('aiTestIntent').options].some((o) => o.value === chat.intent)) $('aiTestIntent').value = chat.intent;
     if ([...$('aiTestBrand').options].some((o) => o.value === chat.brand)) $('aiTestBrand').value = chat.brand;
     const notes = [!chat.inTable && '这个号码不在数据表里', chat.stage && !AI_STAGES.includes(chat.stage) && `合作阶段是「${chat.stage}」，真实消息不会交给 AI`, msgs.length && msgs.at(-1).fromMe && '最后一条是你发的'].filter(Boolean);
     $('aiRunStatus').textContent = `已载入 ${chat.name || '对话'} 的最近 ${msgs.length} 条消息。${notes.join('；')}`;
@@ -216,8 +217,8 @@ async function renderCases() {
   body.replaceChildren(
     ...items.map((t) => {
       const r = caseResults.get(t.id);
-      const expect = [t.expectAction && `action ${t.expectAction}`, t.expectIntent && `意向 ${t.expectIntent}`].filter(Boolean).join(' · ') || '（不限）';
-      const result = !r ? '' : r.error ? `出错：${r.error}` : `${r.final.action} · ${r.out?.intent || '空'}${r.match ? ' ✔' : ' ✘ 和期望不一致'}`;
+      const expect = t.expectAction ? `action ${t.expectAction}` : '（不限）';
+      const result = !r ? '' : r.error ? `出错：${r.error}` : `${r.final.action}${r.final.wantedProduct ? ` · 想要 ${r.final.wantedProduct}` : ''}${r.match ? ' ✔' : ' ✘ 和期望不一致'}`;
       return el(
         'tr',
         {},
@@ -246,12 +247,10 @@ async function renderCases() {
 
 function loadCase(t) {
   if (AI_STAGES.includes(t.stage)) $('aiTestStage').value = t.stage;
-  if (t.intent) $('aiTestIntent').value = t.intent;
   $('aiTestBrand').value = [...$('aiTestBrand').options].some((o) => o.value === t.brand) ? t.brand : '';
   $('aiTestConv').value = t.conversation;
   $('aiCaseName').value = t.name;
   $('aiCaseAction').value = t.expectAction;
-  $('aiCaseIntent').value = t.expectIntent;
 }
 
 $('btnCaseSave').addEventListener('click', async () => {
@@ -263,7 +262,7 @@ $('btnCaseSave').addEventListener('click', async () => {
     const { items } = await call('ai:getTests');
     const same = items.find((x) => x.name === name);
     if (same && !confirm(`已有同名用例「${name}」，覆盖它？`)) return;
-    await call('ai:saveTest', { test: { id: same?.id, name, stage: $('aiTestStage').value, intent: $('aiTestIntent').value, brand: $('aiTestBrand').value, conversation: $('aiTestConv').value, expectAction: $('aiCaseAction').value, expectIntent: $('aiCaseIntent').value } });
+    await call('ai:saveTest', { test: { id: same?.id, name, stage: $('aiTestStage').value, brand: $('aiTestBrand').value, conversation: $('aiTestConv').value, expectAction: $('aiCaseAction').value } });
     $('aiCaseStatus').textContent = `已保存用例「${name}」。`;
     renderCases();
   } catch (err) {
@@ -283,8 +282,8 @@ $('btnCaseRunAll').addEventListener('click', async () => {
     try {
       const parsed = parseConversation(t.conversation);
       if (parsed.error) throw new Error(parsed.error);
-      const r = await runOne({ stage: t.stage, intent: t.intent, brand: t.brand, messages: parsed.messages });
-      const match = (!t.expectAction || r.final.action === t.expectAction) && (!t.expectIntent || r.out?.intent === t.expectIntent);
+      const r = await runOne({ stage: t.stage, brand: t.brand, messages: parsed.messages });
+      const match = !t.expectAction || r.final.action === t.expectAction;
       caseResults.set(t.id, { ...r, match });
       if (!match) bad++;
     } catch (err) {
@@ -327,7 +326,7 @@ function renderLog() {
             { className: 'meta' },
             `${fmtTime(e.at)} · ${e.source}${e.phone4 ? ` · 尾号 ${e.phone4}` : ''}${e.name ? ` · ${e.name}` : ''} · ${e.stage} · 规则 v${e.rulesVersion} · ${(Number(e.ms || 0) / 1000).toFixed(1)} 秒 · ${e.tokens?.input ?? 0}/${e.tokens?.output ?? 0} tokens`,
           ),
-          el('div', {}, el('span', { className: `tag${e.ok ? '' : ' bad'}`, textContent: e.finalAction }), `意向 ${e.intent || '空'} · 阶段 ${e.stageOut || '不变'}${e.receivedDate ? ` · 收货 ${e.receivedDate}` : ''}${e.reason ? ` · ${e.reason}` : ''}`),
+          el('div', {}, el('span', { className: `tag${e.ok ? '' : ' bad'}`, textContent: e.finalAction }), `阶段 ${e.stageOut || '不变'}${e.wantedProduct ? ` · 想要的产品 ${e.wantedProduct}` : ''}${e.receivedDate ? ` · 收货 ${e.receivedDate}` : ''}${e.reason ? ` · ${e.reason}` : ''}`),
           e.instruction ? el('div', { className: 'meta', textContent: `我的指令：${e.instruction}` }) : null,
           e.note ? el('div', { className: 'meta', textContent: `备注：${e.note}` }) : null,
           e.lastMsg ? el('div', { className: 'meta', textContent: `达人：${e.lastMsg}` }) : null,
@@ -354,8 +353,8 @@ const cell = (v) => {
 $('btnAiLogExport').addEventListener('click', () => {
   const list = filtered();
   if (!list.length) return alert('没有可以导出的记录。');
-  const head = ['时间', '来源', '尾号', '客户名', '阶段', '达人最新消息', 'AI 意向', 'AI 建议阶段', 'AI action', '最终 action', '理由', 'AI 原文（最终回复）', '我实际发出的', '我改过', '结果', '结果说明', '应用的建议', 'AI 写的回复（未处理）', '图片', '收货日期', '回访天数', '校验通过', '校验问题', '规则版本', '耗时(秒)', '输入 tokens', '输出 tokens', '模型', '我的指令', '备注'];
-  const rows = list.map((e) => [fmtTime(e.at), e.source, e.phone4, e.name, e.stage, e.lastMsg, e.intent, e.stageOut, e.action, e.finalAction, e.reason, e.reply, e.sentText || '', e.edited ? '是' : '', e.outcome || '', e.outcomeReason || '', (e.applied || []).join('，'), e.aiReply, (e.images || []).join(' '), e.receivedDate, e.revisitDays ?? '', e.ok ? '是' : '否', (e.errors || []).join('；'), e.rulesVersion, (Number(e.ms || 0) / 1000).toFixed(1), e.tokens?.input ?? '', e.tokens?.output ?? '', e.model, e.instruction || '', e.note || ''].map(cell));
+  const head = ['时间', '来源', '尾号', '客户名', '阶段', '达人最新消息', 'AI 建议阶段', 'AI action', '最终 action', '理由', 'AI 原文（最终回复）', '我实际发出的', '我改过', '结果', '结果说明', '应用的建议', 'AI 写的回复（未处理）', '图片', '收货日期', '回访天数', '校验通过', '校验问题', '规则版本', '耗时(秒)', '输入 tokens', '输出 tokens', '模型', '我的指令', '备注', '想要的产品'];
+  const rows = list.map((e) => [fmtTime(e.at), e.source, e.phone4, e.name, e.stage, e.lastMsg, e.stageOut, e.action, e.finalAction, e.reason, e.reply, e.sentText || '', e.edited ? '是' : '', e.outcome || '', e.outcomeReason || '', (e.applied || []).join('，'), e.aiReply, (e.images || []).join(' '), e.receivedDate, e.revisitDays ?? '', e.ok ? '是' : '否', (e.errors || []).join('；'), e.rulesVersion, (Number(e.ms || 0) / 1000).toFixed(1), e.tokens?.input ?? '', e.tokens?.output ?? '', e.model, e.instruction || '', e.note || '', e.wantedProduct || ''].map(cell));
   const blob = new Blob(['﻿' + toCSV([head, ...rows])], { type: 'text/csv;charset=utf-8' });
   const a = el('a', { href: URL.createObjectURL(blob), download: `AI日志-${fmtTime(Date.now()).replace(/[: ]/g, '-')}.csv` });
   a.click();

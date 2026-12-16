@@ -27,7 +27,7 @@ export const KEYS = Object.freeze({
   UI_COLLAPSED: 'ui_collapsed', // 侧边栏各分组的展开 / 收起（分组名 → true 展开 / false 收起）
   UI_FOCUS: 'ui_focus', // 点桌面通知时让侧边栏切到「对话」：{ tab, at }
   AI_DRAFTS: 'ai_drafts', // v0.17.0 草稿确认：号码 → 一份草稿或「需要你处理」（shared/ai-drafts.js，background/ai-reply.js）
-  AI_INIT: 'ai_init', // v0.18.0 AI 补判的结果，等我确认：号码 → { id, at, stage, reviews, intent, action, reply, images, reason, ok, errors }（background/ai-reply.js）
+  AI_INIT: 'ai_init', // v0.18.0 AI 补判的结果，等我确认：号码 → { id, at, stage, reviews, wantedProduct, action, reply, images, reason, ok, errors }（background/ai-reply.js）
   AI_INIT_IGNORED: 'ai_init_ignored', // 我点了「忽略」的补判：号码 → 时间（收到消息时不再自动补判；批量补判照样包括）
   HISTORY_SCAN: 'history_scan', // v0.18.0 扫描聊天历史的时间：号码 → 时间（同一号码 24 小时一次，background/history-scan.js）
   BATCH_JOB: 'batch_job', // v0.18.0 批量扫描 / 批量补判的进度：{ id, kind, phones, done, found, errors, stop, startedAt, finishedAt }
@@ -93,7 +93,6 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // 达人合作流程（v0.15.0）
   autoCreateInbound: true, // 不在数据表里的号码主动发来消息：自动建档（来源「主动联系」，合作阶段「收集资料」）
   receiptAskDays: [3, 6, 10], // 下单后第几天提醒我问收货（最多 3 次；空 = 不提醒）
-  intentOptions: ['高', '中', '低'], // 「意向」列的选项（从高到低），「未判断」固定在最后
   replyRules: [], // 旧版自动回复规则（v0.10.0 起迁移到话术库，只用于迁移）
   greetingId: '', // 侧边栏选定的打招呼语（话术 ID），空 = 每次随机
   brands: [], // 品牌配置（shared/scripts.js 的 normalizeBrand）
@@ -118,7 +117,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 
 /**
  * v0.14.0 删掉的设置：升级时从 storage 里清掉（background/migrate.js），避免残留。
- * 合作阶段、阶段的选项改成固定的（datasource/schema.js；意向选项 v0.15.0 恢复自定义），关键词自动回复、兜底话术、AI 意图识别、
+ * 合作阶段、阶段的选项改成固定的（datasource/schema.js；意向选项 v0.15.0 恢复自定义，v0.18.2 删掉），关键词自动回复、兜底话术、AI 意图识别、
  * 回复后跟进、停留提醒、自定义用途都删除了。
  */
 export const REMOVED_SETTINGS = Object.freeze([
@@ -152,6 +151,8 @@ export const REMOVED_SETTINGS = Object.freeze([
   // v0.15.0：按消息自动推进改成固定流程里的识别规则
   'autoAdvanceEnabled',
   'receivedKeywords',
+  // v0.18.2：删掉「意向」（不再读写意向列）
+  'intentOptions',
 ]);
 
 /** v0.14 及以前的默认拒绝词。升级时只有没改过的才换成新的默认值（background/migrate.js）。 */

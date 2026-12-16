@@ -6,7 +6,7 @@ import * as local from './local.js';
 import * as feishuSheet from './feishu-sheet.js';
 
 import { logEvent, EVENT } from '../shared/events.js';
-import { STATUS, normalizeStatus, normalizeStage, isFollowUpStopped, STOP_STAGES, COOP, canChangeStage, mapOldStage, OLD_STAGE_MAP, V015_STAGE_MAP, REMOVED_STAGES_V018, REVIEW_COLUMNS, v018ReviewFields, stageInfo } from './schema.js';
+import { STATUS, normalizeStatus, normalizeStage, isFollowUpStopped, STOP_STAGES, COOP, canChangeStage, mapOldStage, OLD_STAGE_MAP, V015_STAGE_MAP, REMOVED_STAGES_V018, REVIEW_COLUMNS, v018ReviewFields, stageInfo, WANTED_COL } from './schema.js';
 import { addToBlacklist } from '../shared/blacklist.js';
 import { stageEffects, planReceipt } from '../shared/flow.js';
 import { noteStageEntered, noteReviewChange, setReceipt } from '../shared/coop-state.js';
@@ -43,10 +43,8 @@ export {
   canChangeStage,
   stageInfo,
   mapOldStage,
-  INTENT_UNKNOWN,
-  INTENT_LIST,
-  normalizeIntent,
-  intentOptions,
+  WANTED_COL,
+  WANTED_MAX,
   VIDEO_REVIEW_OPTIONS,
   REVIEW,
   REVIEW_COL,
@@ -155,7 +153,7 @@ export async function addRecords(rows) {
 }
 
 /**
- * 状态 / 意向 / 阶段 / 合作阶段有变化时写一条日志（shared/events.js）。表格里没有这一列（没写进去）的不记。
+ * 状态 / 阶段 / 合作阶段有变化时写一条日志（shared/events.js）。表格里没有这一列（没写进去）的不记。
  * meta：合作阶段变化的 by（me / ai / rule）、reason（原因，最多 100 字）、waitMs（离开关卡时在关卡里等了多久）。
  */
 async function logChanges(updated, fields, meta = {}) {
@@ -166,9 +164,6 @@ async function logChanges(updated, fields, meta = {}) {
   const phone = updated.手机号;
   if (wrote('状态') && normalizeStatus(prev.状态) !== normalizeStatus(updated.状态)) {
     await logEvent({ type: EVENT.STATUS, phone, from: normalizeStatus(prev.状态), to: normalizeStatus(updated.状态) });
-  }
-  if (wrote('意向') && normalizeStage(prev.意向) !== normalizeStage(updated.意向)) {
-    await logEvent({ type: EVENT.STAGE, phone, field: '意向', from: normalizeStage(prev.意向), to: normalizeStage(updated.意向) });
   }
   if (wrote('阶段') && normalizeStage(prev.阶段) !== normalizeStage(updated.阶段)) {
     await logEvent({ type: EVENT.STAGE, phone, field: '阶段', from: normalizeStage(prev.阶段), to: normalizeStage(updated.阶段) });
@@ -207,7 +202,7 @@ async function stopFollowUpIfNeeded(impl, updated) {
 
 /**
  * 更新一条记录的部分字段，返回更新后的记录。
- * - 状态、意向、阶段有变化时自动写日志（所有地方的修改都经过这里）。
+ * - 状态、阶段有变化时自动写日志（所有地方的修改都经过这里）。
  * - 阶段改成已成交 / 已流失：清空「下次跟进时间」；状态是「待跟进」的改成「已建联·等待回复」，不再跟进。
  * - 合作阶段不能在这里改，一律用 changeStage（v0.15.0 起）。
  */
@@ -387,13 +382,13 @@ export function getStageBackupV018() {
   return get(KEYS.STAGE_BACKUP_V018, null);
 }
 
-/** 飞书表格缺少的审核列（本地数据表返回空数组）；界面上提示我加列。 */
+/** 飞书表格缺少的审核列和「想要的产品」列（v0.18.2）（本地数据表返回空数组）；界面上提示我加列。 */
 export async function missingReviewColumns() {
   const impl = await current();
   if (typeof impl.missingColumns !== 'function') return [];
   try {
     const missing = await impl.missingColumns();
-    return REVIEW_COLUMNS.filter((c) => missing.includes(c));
+    return [...REVIEW_COLUMNS, WANTED_COL].filter((c) => missing.includes(c));
   } catch {
     return [];
   }

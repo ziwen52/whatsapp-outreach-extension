@@ -240,9 +240,6 @@
     </div>
     <p class="hint">合作阶段改成「已下单」后，到这几天弹通知「该问 XX 是否收到了」并列在「待我审核」里（插件不会替你发消息）。改成「已收货」或结束状态时取消。</p>
 
-    <h3>意向选项</h3>
-    <textarea id="intentOptions" rows="3" spellcheck="false" placeholder="高&#10;中&#10;低"></textarea>
-    <p class="hint">「意向」列的下拉选项，每行一个，从高到低（数据表按这个顺序排序）。「未判断」固定在最后，不用写。改名不会改动表格里已经填的值。</p>
     <p class="hint">收到客户消息后都会把数据表里这个号码的状态改为「主动联系·等待Amazon主页」，并写入「最后回复时间」（你手动填的自定义状态不会被改）。</p>
   </fieldset>
 
@@ -298,7 +295,7 @@
 
   <fieldset id="aiSection">
     <legend>AI 助手</legend>
-    <p class="hint">AI 根据下面「AI 规则」判断达人的意向和下一步、写回复文字。<b>AI 永远不直接发消息、不直接改表格、不拉黑</b>：影子模式只写 AI 日志；草稿确认模式把回复放进侧边栏「AI 草稿」，你确认后才发送，AI 建议的意向、阶段等也由你勾选后才写表。v0.17 没有自动发送。</p>
+    <p class="hint">AI 根据下面「AI 规则」判断达人的下一步、写回复文字。<b>AI 永远不直接发消息、不直接改表格、不拉黑</b>：影子模式只写 AI 日志；草稿确认模式把回复放进侧边栏「AI 草稿」，你确认后才发送，AI 建议的阶段、想要的产品等也由你勾选后才写表。v0.17 没有自动发送。</p>
     <label><input id="aiEnabled" type="checkbox"> 开启 AI 助手</label>
     <p id="aiConsentNeeded" class="error" hidden>这一版会把达人的消息发给 AI 服务商，需要重新同意：取消勾选再勾选「开启 AI 助手」，看完说明后同意。</p>
     <div id="aiFields">
@@ -336,8 +333,8 @@
       <div class="ai-mode" role="radiogroup" aria-label="AI 工作模式">
         <span>AI 工作模式（真实收到的达人消息，对方停 2 分钟后）</span>
         <label><input type="radio" name="aiMode" value="off"> 关闭：不调用 AI（测试对话框照常能用）</label>
-        <label><input type="radio" name="aiMode" value="shadow"> 影子模式：结果只写进下面的「AI 日志」，<b>不发送、不改阶段和意向</b></label>
-        <label><input type="radio" name="aiMode" value="draft"> 草稿确认：AI 写好的回复放进侧边栏「AI 草稿」并通知你，<b>你确认后才发送</b>；建议的意向、阶段、收货时间、回访由你勾选后才写表</label>
+        <label><input type="radio" name="aiMode" value="shadow"> 影子模式：结果只写进下面的「AI 日志」，<b>不发送、不改表</b></label>
+        <label><input type="radio" name="aiMode" value="draft"> 草稿确认：AI 写好的回复放进侧边栏「AI 草稿」并通知你，<b>你确认后才发送</b>；建议的阶段、收货时间、回访、想要的产品由你勾选后才写表</label>
       </div>
       <div class="ai-row">
         <button id="btnAiSave" type="button">保存 AI 设置</button>
@@ -352,7 +349,7 @@
   <dialog id="aiConsentDialog" class="consent">
     <h3>开启 AI 助手</h3>
     <p>开启后，<b>达人的消息会发给你选择的 AI 服务商</b>（默认 MiniMax）：测试对话框里你粘贴或载入的对话；AI 工作模式选影子模式或草稿确认后，真实收到的消息和最近 20 条聊天。</p>
-    <p>同时发送：你写的 AI 规则、合作阶段、意向、客户名、有没有 TK 账号 / 亚马逊链接、合作品牌、下单时间、品牌信息、素材的名称和说明。<b>不发送</b>手机号（聊天里 8 位以上的数字会换成「[号码]」）、收件地址、API Key、报名链接等占位符的值。</p>
+    <p>同时发送：你写的 AI 规则、合作阶段、客户名、有没有 TK 账号 / 亚马逊链接、合作品牌、下单时间、品牌信息、素材的名称和说明。<b>不发送</b>手机号（聊天里 8 位以上的数字会换成「[号码]」）、收件地址、API Key、报名链接等占位符的值。</p>
     <p class="hint">这一版只测试和影子运行，不会给达人发消息。请确认服务商的数据政策符合你和达人的要求。</p>
     <div class="actions">
       <button id="btnAiConsentCancel" type="button" class="secondary">取消</button>
@@ -364,6 +361,7 @@
     <legend>AI 规则</legend>
     <p class="hint">两份规则随时可以改，每次保存记版本号和时间（保留最近 10 个版本，可以回退）。回复规则用 <code>## 通用</code> 和 <code>## 合作阶段名</code> 分节，调用时只把「通用」和达人当前阶段那一节发给 AI。回复内容由你在规则里约束。</p>
     <h3>判断规则</h3>
+    <p id="aiIntentWarn" class="banner-warn" hidden>判断规则里还在讲「意向」：v0.18.2 起不再判断意向（AI 输出里也没有了）。请改成什么时候改成不感兴趣、什么时候转人工；对方想要别的产品时 AI 会填「想要的产品」并转人工。可以参考示例规则。</p>
     <textarea id="aiJudgeRules" spellcheck="false" class="ai-rules-text"></textarea>
     <h3>回复规则</h3>
     <div class="ai-reply-wrap">
@@ -376,7 +374,7 @@
     </div>
     <details class="ai-checks">
       <summary>回复内容校验（默认只开「拦截网址」）</summary>
-      <p class="hint">下面任何一项不通过，这次结果就改成「转人工」。结构校验（JSON、字段、意向选项、允许的阶段、素材编号、未知占位符、缺少配置）一直开着。</p>
+      <p class="hint">下面任何一项不通过，这次结果就改成「转人工」。结构校验（JSON、字段、允许的阶段、素材编号、未知占位符、缺少配置）一直开着。</p>
       <label><input id="aiBlockUrls" type="checkbox"> 拦截 AI 自己写的网址（只允许 <code>{报名链接}</code> <code>{品牌链接}</code> 替换出来的链接）</label>
       <label><input id="aiCheckBanned" type="checkbox"> 禁用词（一行一个，忽略大小写）</label>
       <textarea id="aiBannedWords" spellcheck="false" class="small-text" placeholder="一行一个"></textarea>
@@ -392,10 +390,8 @@
     <div id="aiRulesResult" class="result" hidden></div>
 
     <h3>测试对话框</h3>
-    <p id="aiIntentWarn" class="banner-warn" hidden>意向可选项还是默认的「高 / 中 / 低」：先到上面「收到达人消息」里定好意向选项（例如加上「想要其他产品」），AI 只能从里面选。</p>
     <div class="grid">
       <span>合作阶段</span><span><select id="aiTestStage"></select></span>
-      <span>当前意向</span><span><select id="aiTestIntent"></select></span>
       <span>合作品牌</span><span><select id="aiTestBrand"></select></span>
     </div>
     <p class="hint">粘贴对话：每行以「我:」或「达人:」开头，最后一条是达人发的；或者载入 WhatsApp 里正在打开的对话（wa-js，只读）。测试计入每日上限和 token，不写数据表、不发消息。</p>
@@ -412,7 +408,6 @@
       <input id="aiCaseName" type="text" placeholder="用例名称">
       <span>期望</span>
       <select id="aiCaseAction"><option value="">action 不限</option><option value="reply">reply</option><option value="handoff">handoff</option><option value="wait">wait</option></select>
-      <select id="aiCaseIntent"></select>
       <button id="btnCaseSave" type="button" class="secondary small">把上面的对话存成用例</button>
     </div>
     <div class="ai-row">

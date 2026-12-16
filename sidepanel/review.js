@@ -450,7 +450,8 @@ function initCard(it, r) {
     .filter(([, v]) => v === REVIEW.PENDING)
     .map(([c]) => c);
   if (pending.length) checks.append(option('reviews', `${pending.join('、')} → 待审核（进「待我审核」）`));
-  if (it.intent && it.intent !== String(r.意向 ?? '').trim()) checks.append(option('intent', `意向 → ${it.intent}`));
+  // 想要别的产品（v0.18.2）：默认勾上，确认后写进「想要的产品」
+  if (it.wantedProduct && it.wantedProduct !== String(r.想要的产品 ?? '').trim()) checks.append(option('wantedProduct', `想要的产品 → ${it.wantedProduct}`));
   extra.push(checks);
   let text = null;
   if (it.reply) {

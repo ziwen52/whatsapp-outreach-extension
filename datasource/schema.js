@@ -9,7 +9,6 @@ export const COLUMNS = Object.freeze([
   '国家',
   '话术模板',
   '状态',
-  '意向', // 高 / 中 / 低 / 未判断（空也算未判断），选项可在设置里自定义（intentOptions）
   '阶段', // 已回复 / 已报价 / 已寄样 / 已成交 / 已流失，可为空
   '发送时间',
   '已发内容',
@@ -31,6 +30,7 @@ export const COLUMNS = Object.freeze([
   '主页审核', // 亚马逊主页 / TK 账号：未提供 / 待审核 / 已通过 / 退回（v0.18.0，三项资料不分先后）
   '视频审核', // 验证视频：同上
   '报名审核', // 报名表：同上
+  '想要的产品', // 对方明确想要别的产品时 AI 建议填写（v0.18.2，我确认后写入）；可选列
   '下单时间', // 改成「已下单」时自动填（v0.15.0）
   '收货时间', // 改成「已收货」时自动填（v0.15.0）
   '款式/颜色',
@@ -230,21 +230,13 @@ export function canChangeStage(from, to, by) {
   return { ok: false, reason: `不认识的修改来源：${by}` };
 }
 
-/** 客户意向（「意向」列）。空也算「未判断」。选项可在设置里自定义（intentOptions）。 */
-export const INTENT_UNKNOWN = '未判断';
-export const INTENT_LIST = Object.freeze(['高', '中', '低']);
+// v0.18.2 删掉了「意向」列：插件不再读写（目标是把所有达人都往合作推进，意向不改变任何动作）。
+// 飞书表格里已有的意向列和数据不删、不改；本地记录里的旧值留着，只是不显示。
+// 「暂时不感兴趣」用合作阶段「不感兴趣」+ 回访表达，「想要其他产品」用「想要的产品」列 + 转人工表达。
 
-/** 意向：空 → 未判断；其他原样（去掉首尾空白）。 */
-export function normalizeIntent(value) {
-  return String(value ?? '').trim() || INTENT_UNKNOWN;
-}
-
-/** 意向选项（从高到低，排序用），最后固定加「未判断」。settings.intentOptions 没设过就用默认的高 / 中 / 低。 */
-export function intentOptions(settings) {
-  const list = Array.isArray(settings?.intentOptions) ? settings.intentOptions : INTENT_LIST;
-  const clean = [...new Set(list.map((x) => String(x ?? '').trim()).filter((x) => x && x !== INTENT_UNKNOWN))];
-  return [...clean, INTENT_UNKNOWN];
-}
+/** 「想要的产品」列（v0.18.2）。 */
+export const WANTED_COL = '想要的产品';
+export const WANTED_MAX = 200;
 
 /** 视频审核结果的常用选项（也可以写别的）。v0.15.0 起不在流程里使用。 */
 export const VIDEO_REVIEW_OPTIONS = Object.freeze(['通过', '需修改', '不通过']);

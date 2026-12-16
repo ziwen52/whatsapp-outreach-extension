@@ -11,7 +11,7 @@ import * as aiReply from './ai-reply.js';
 import * as historyScan from './history-scan.js';
 import * as repair from './repair.js';
 import { stageInfo } from '../datasource/schema.js';
-import { migrateV014, migrateV015, migrateV018 } from './migrate.js';
+import { migrateV014, migrateV015, migrateV018, migrateV0182 } from './migrate.js';
 import { handleRpc as feishuRpc } from '../datasource/feishu-sheet.js';
 import { KEYS, update, getSettings, saveSettings, DEFAULT_SETTINGS, onKeyChanged } from '../shared/storage.js';
 import { asPhone } from '../shared/phone.js';
@@ -67,7 +67,10 @@ ensureTemplateIds()
   .catch((err) => log.error('v0.15.0 升级迁移失败', err))
   // v0.18.0：删掉的审核阶段写回收集资料 + 三项资料的审核状态（先备份）
   .then(() => migrateV018())
-  .catch((err) => log.error('v0.18.0 升级迁移失败', err));
+  .catch((err) => log.error('v0.18.0 升级迁移失败', err))
+  // v0.18.2：AI 测试用例去掉意向（设置里的意向选项已由 migrateV014 按 REMOVED_SETTINGS 清掉）
+  .then(() => migrateV0182())
+  .catch((err) => log.error('v0.18.2 升级迁移失败', err));
 
 // v0.18.0：接着做没做完的批量任务
 historyScan.resumeBatch().catch((err) => log.error('继续批量任务失败', err));

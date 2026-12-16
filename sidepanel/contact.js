@@ -1,8 +1,8 @@
-// 侧边栏「对话」页：WhatsApp 里正在看的这位达人的合作阶段和意向，一键修改（合作阶段经过 ds.changeStage，算我改的）；
+// 侧边栏「对话」页：WhatsApp 里正在看的这位达人的合作阶段，一键修改（合作阶段经过 ds.changeStage，算我改的）；
 // 有 AI 草稿时放在最显眼的位置；AI 状态、人工跟进、不在数据表时一键添加；收起区里是 AI 最近一次判断和这位达人的最近动作。
 // 按号码匹配数据表；DOM 驱动认不出号码时（对话标题是联系人名字），按「客户名」唯一匹配。
 import * as ds from '../datasource/index.js';
-import { STATUS, normalizeStage, COOP, BY, intentOptions, INTENT_UNKNOWN, REVIEW, REVIEW_KEYS, REVIEW_LABEL, reviewOf, mapOldStage } from '../datasource/index.js';
+import { STATUS, normalizeStage, COOP, BY, REVIEW, REVIEW_KEYS, REVIEW_LABEL, reviewOf, mapOldStage } from '../datasource/index.js';
 import { KEYS, get, getSettings } from '../shared/storage.js';
 import { getCoopState, takeoverText } from '../shared/coop-state.js';
 import { normalizePhone, asPhone } from '../shared/phone.js';
@@ -77,8 +77,6 @@ async function render(match = {}) {
   $('contactName').textContent = record?.客户名 || chat.name || chat.phone;
   if (record) {
     tags.hidden = false;
-    const intents = intentOptions(await getSettings()).filter((v) => v !== INTENT_UNKNOWN);
-    fillSelect($('contactIntent'), ['', ...intents], normalizeStage(record.意向));
     fillSelect($('contactCoop'), ['', ...coop.all], normalizeStage(record.合作阶段));
     hint.textContent = `状态：${record.状态}${match.by === 'name' ? '（按名字匹配）' : ''}`;
     // 三项资料（v0.18.0）和「开始讲解产品」「标记已填报名」「让 AI 现在看一下」
@@ -180,7 +178,6 @@ async function addContact() {
   await refresh();
 }
 
-$('contactIntent').addEventListener('change', (e) => save('意向', e.target.value).then(() => e.target.blur()));
 $('contactCoop').addEventListener('change', (e) => {
   if (e.target.value === coop.scam && !confirm(`改为「${coop.scam}」：号码加入黑名单，永不再联系。确定吗？`)) {
     e.target.value = normalizeStage(record?.合作阶段);
@@ -234,7 +231,7 @@ async function renderAi() {
   head.className = 'ai-head';
   head.textContent = `AI 判断（${a.draft ? '草稿确认' : '影子模式'}，${when}${a.draft ? '' : '，没有发送'}）：${a.action}${a.ok ? '' : '（校验没通过）'}`;
   const detail = document.createElement('div');
-  detail.textContent = `意向 ${a.intent || '空'} · 阶段 ${a.stageOut || '不变'}${a.reason ? ` · ${a.reason}` : ''}`;
+  detail.textContent = `阶段 ${a.stageOut || '不变'}${a.wantedProduct ? ` · 想要的产品 ${a.wantedProduct}` : ''}${a.reason ? ` · ${a.reason}` : ''}`;
   const parts = [head, detail];
   if (!a.ok && a.errors?.length) parts.push(Object.assign(document.createElement('div'), { className: 'ai-bad', textContent: a.errors.join('；') }));
   if (a.reply) parts.push(Object.assign(document.createElement('div'), { className: 'ai-reply', textContent: `${a.ok ? '会回复' : 'AI 写的'}：${a.reply}` }));
