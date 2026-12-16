@@ -14,6 +14,8 @@ export const KEYS = Object.freeze({
   FEISHU_TOKEN: 'feishu_token', // 飞书 tenant_access_token 和过期时间（不写日志）
   FEISHU_REV: 'feishu_rev', // 飞书表格写入后更新，通知页面刷新
   FEISHU_WIKI: 'feishu_wiki', // 知识库节点 token → 表格真实 token 的缓存
+  FEISHU_COLUMNS: 'feishu_columns', // 最近一次检查飞书表头的结果（v0.18.2）：{ at, sheet, added, missing, error, aliases, disabled }
+  FEISHU_ALIAS_KEEP: 'feishu_alias_keep', // 名字相近的列我选了「保持原样」：['标准列名|表头原文']（v0.18.2）
   BLACKLIST: 'blacklist', // 黑名单：号码 → { at, reason }，永不再联系
   FOLLOWUP_HISTORY: 'followup_history', // 每个号码收到过的话术（防止同一客户收到重复话术）
   COOP_STATE: 'coop_state', // 人工接管、最近动作（可撤销）、插件刚发出的消息（background/coop.js）
@@ -45,6 +47,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   feishuAppId: '', // 飞书自建应用凭证（只存在本机 chrome.storage.local，不写日志）
   feishuAppSecret: '',
   feishuSheetUrl: '', // 电子表格链接：https://xxx.feishu.cn/sheets/<token>?sheet=<工作表ID>
+  feishuAutoColumns: true, // 自动补齐飞书表格缺少的列（v0.18.2）：只在表头最后追加，不动已有列和数据
   templates: '', // 开场白（打招呼语）模板，多条之间用单独一行 --- 分隔（由 openers 拼接而来，见 shared/template.js 的话术 ID）
   // openers: [{ id, text }]、followUpGroups: 第 2~5 轮各 [{ id, text }]、templateSeq: 下一个话术编号（只增不减）
   // 没有默认值：旧数据没有这几项时按顺序分配 ID，后台启动时写入

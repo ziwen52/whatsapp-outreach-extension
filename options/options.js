@@ -2,7 +2,7 @@
 // 开场白、跟进话术和参考素材在「话术管理」页（scripts/）。
 import { DATA_SOURCE_OPTIONS, getStageBackup, getStageBackupV018 } from '../datasource/index.js';
 import * as feishu from '../datasource/feishu-sheet.js';
-import { getSettings, saveSettings } from '../shared/storage.js';
+import { getSettings, saveSettings, KEYS, get, update, onKeyChanged } from '../shared/storage.js';
 import { getLibrary, PURPOSE, MAX_BRAND_IMAGES, normalizeBrand, usedImageIds } from '../shared/scripts.js';
 import { saveImage, getImage, deleteUnusedImages } from '../shared/images.js';
 import { createLogger, installGlobalErrorHandlers } from '../shared/logger.js';
@@ -25,8 +25,71 @@ function feishuForm() {
     feishuAppId: $('feishuAppId').value.trim(),
     feishuAppSecret: $('feishuAppSecret').value.trim(),
     feishuSheetUrl: $('feishuSheetUrl').value.trim(),
+    feishuAutoColumns: $('feishuAutoColumns').checked,
   };
 }
+
+// ---------- 飞书表格的列（v0.18.2：自动补列、名字相近的列） ----------
+
+const fmtAt = (t) => (t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '');
+
+function para(text, className = '') {
+  const p = document.createElement('p');
+  p.textContent = text;
+  if (className) p.className = className;
+  return p;
+}
+
+function smallButton(text, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'secondary small';
+  b.textContent = text;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+/** 显示最近一次检查表头的结果：没补成的列和原因、名字相近的列（改成标准名字 / 保持原样）。 */
+async function renderFeishuColumns() {
+  const box = $('feishuColumnsBox');
+  const state = await get(KEYS.FEISHU_COLUMNS, null);
+  const kept = new Set(await get(KEYS.FEISHU_ALIAS_KEEP, []));
+  const parts = [];
+  if (state?.missing?.length && state.error) {
+    parts.push(para(`飞书表格还缺 ${state.missing.length} 列：${state.missing.join('、')}。自动补列没成功：${state.error}`, 'bad'));
+    parts.push(para(feishu.COLUMNS_SCOPE_HINT, 'hint'));
+  } else if (state?.missing?.length && state.disabled) {
+    parts.push(para(`飞书表格缺少这些列（自动补齐已关闭，相应内容不会写入）：${state.missing.join('、')}`, 'hint'));
+  } else if (state?.added?.length) {
+    parts.push(para(`${fmtAt(state.at)} 已在飞书表格加了 ${state.added.length} 列：${state.added.join('、')}`, 'hint'));
+  }
+  for (const a of state?.aliases || []) {
+    if (kept.has(`${a.col}|${a.header}`)) continue;
+    const row = document.createElement('div');
+    row.className = 'alias';
+    const text = document.createElement('span');
+    text.textContent = `表格里的「${a.header}」被当作「${a.col}」使用`;
+    const rename = smallButton('改成标准名字', async () => {
+      rename.disabled = true;
+      try {
+        await feishu.renameHeader(a.col, a.header);
+        showFeishuResult(`已把表头「${a.header}」改成「${a.col}」。`, true);
+      } catch (err) {
+        showFeishuResult(`改名失败：${err.message}`, false);
+        rename.disabled = false;
+      }
+    });
+    const keep = smallButton('保持原样', async () => {
+      await update(KEYS.FEISHU_ALIAS_KEEP, [], (list) => ({ value: [...new Set([...(Array.isArray(list) ? list : []), `${a.col}|${a.header}`])].slice(-100), result: true }));
+      renderFeishuColumns();
+    });
+    row.append(text, rename, keep);
+    parts.push(row);
+  }
+  box.replaceChildren(...parts);
+  box.hidden = !parts.length;
+}
+onKeyChanged(KEYS.FEISHU_COLUMNS, renderFeishuColumns);
 
 function updateFeishuVisibility() {
   const checked = container.querySelector('input[name="dataSource"]:checked');
@@ -86,7 +149,10 @@ $('btnFeishuTest').addEventListener('click', () =>
     return (
       `连接成功${r.fromWiki ? '（知识库链接）' : ''}：工作表「${r.title}」（${r.sheetId}），共 ${r.total} 行数据，未建联 ${r.pending} 行。` +
       (r.firstPhones.length ? `\n前 ${r.firstPhones.length} 个未建联号码：${r.firstPhones.join('、')}` : '') +
-      (r.missingColumns?.length ? `\n表格里没有这些可选列（不影响使用，相应内容不会写入）：${r.missingColumns.join('、')}` : '')
+      (r.columns?.added?.length ? `\n已在飞书表格加了 ${r.columns.added.length} 列：${r.columns.added.join('、')}` : '') +
+      (r.columns?.error && r.columns.missing?.length ? `\n还缺 ${r.columns.missing.length} 列，自动补列没成功：${r.columns.error}\n${r.columns.scopeHint}` : '') +
+      (r.columns?.disabled && r.columns.missing?.length ? `\n表格里没有这些列（自动补齐已关闭，相应内容不会写入）：${r.columns.missing.join('、')}` : '') +
+      (r.columns?.aliases?.length ? `\n名字相近的列：${r.columns.aliases.map((a) => `「${a.header}」当作「${a.col}」`).join('、')}（可以在下面改成标准名字）` : '')
     );
   }),
 );
@@ -388,6 +454,8 @@ async function init() {
   $('feishuAppId').value = settings.feishuAppId || '';
   $('feishuAppSecret').value = settings.feishuAppSecret || '';
   $('feishuSheetUrl').value = settings.feishuSheetUrl || '';
+  $('feishuAutoColumns').checked = settings.feishuAutoColumns !== false;
+  renderFeishuColumns();
   showParsedUrl();
   updateFeishuVisibility();
   for (const radio of document.querySelectorAll('input[name="sendDriver"]')) radio.checked = radio.value === settings.sendDriver;

@@ -48,6 +48,14 @@ export const FOLLOW_UP_COLUMNS = Object.freeze(['跟进轮次', '上次发送时
 export const REQUIRED_COLUMNS = Object.freeze(['手机号', '状态']);
 
 /**
+ * 列名比较用的写法（v0.18.2）：全角转半角（NFKC）、去掉所有空白、字母转小写。
+ * 飞书表头和标准列名只差这些时（例如「TK账号」「tk 账号」「ＴＫ 账号」和「TK 账号」）当作同一列。
+ */
+export function colKey(name) {
+  return String(name ?? '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+}
+
+/**
  * 插件使用的状态。表格里也可以写其他自定义状态（例如根据聊天内容自己判断的进度），插件原样保留、不会改动。
  * 流程：未建联 → 发送中 → 已建联·等待回复 →（客户回复）主动联系·等待Amazon主页
  */

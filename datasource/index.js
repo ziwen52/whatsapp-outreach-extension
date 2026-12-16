@@ -6,7 +6,7 @@ import * as local from './local.js';
 import * as feishuSheet from './feishu-sheet.js';
 
 import { logEvent, EVENT } from '../shared/events.js';
-import { STATUS, normalizeStatus, normalizeStage, isFollowUpStopped, STOP_STAGES, COOP, canChangeStage, mapOldStage, OLD_STAGE_MAP, V015_STAGE_MAP, REMOVED_STAGES_V018, REVIEW_COLUMNS, v018ReviewFields, stageInfo, WANTED_COL } from './schema.js';
+import { STATUS, normalizeStatus, normalizeStage, isFollowUpStopped, STOP_STAGES, COOP, canChangeStage, mapOldStage, OLD_STAGE_MAP, V015_STAGE_MAP, REMOVED_STAGES_V018, REVIEW_COLUMNS, v018ReviewFields, stageInfo } from './schema.js';
 import { addToBlacklist } from '../shared/blacklist.js';
 import { stageEffects, planReceipt } from '../shared/flow.js';
 import { noteStageEntered, noteReviewChange, setReceipt } from '../shared/coop-state.js';
@@ -382,15 +382,18 @@ export function getStageBackupV018() {
   return get(KEYS.STAGE_BACKUP_V018, null);
 }
 
-/** 飞书表格缺少的审核列和「想要的产品」列（v0.18.2）（本地数据表返回空数组）；界面上提示我加列。 */
-export async function missingReviewColumns() {
+/**
+ * 飞书表格自动补齐缺少的列（v0.18.2，取代以前「缺列时提示我手动加」）。本地数据表返回 null。
+ * 失败不抛错：结果里带 error / missing / scopeHint，设置页和侧边栏状态条从 feishu_columns 读。
+ */
+export async function ensureColumns(reason = '') {
   const impl = await current();
-  if (typeof impl.missingColumns !== 'function') return [];
+  if (typeof impl.ensureColumns !== 'function') return null;
   try {
-    const missing = await impl.missingColumns();
-    return [...REVIEW_COLUMNS, WANTED_COL].filter((c) => missing.includes(c));
-  } catch {
-    return [];
+    return await impl.ensureColumns(reason);
+  } catch (err) {
+    log.warn('检查飞书表格的列失败', err?.message || String(err));
+    return null;
   }
 }
 

@@ -17,8 +17,17 @@
 //   追加   POST /open-apis/sheets/v2/spreadsheets/:spreadsheetToken/values_append?insertDataOption=INSERT_ROWS { valueRange }
 //   知识库 GET  /open-apis/wiki/v2/spaces/get_node?token=<节点token> → data.node.obj_token（表格真实 token）、obj_type
 //          知识库（/wiki/）链接里的 token 是节点 token，不是表格 token，要先用它换成 obj_token 再调用表格接口。
+//   加列   POST /open-apis/sheets/v2/spreadsheets/:spreadsheet_token/dimension_range
+//          { dimension: { sheetId, majorDimension: 'COLUMNS', length } } → data.addCount（「增加行列」：只能加在最后，单次最多 5000）
+//          权限（任选其一，都要以「应用身份」开通）：查看、评论、编辑和管理电子表格（sheets:spreadsheet）/
+//          查看、评论、编辑和管理云空间中所有文件（drive:drive）；表格里还要给应用「可编辑」。
+//          工作表现有列数来自 sheets/query 的 grid_properties.column_count。
+//
+// 自动补列（v0.18.2，ensureColumns）：连接时读表头，缺的可选列追加到「有内容的最后一列」之后
+// （列数不够先用「增加行列」加），只写第一行的表头文字；不移动、不改名、不删除已有列，不动数据行。
+// 和标准列名只差空格、大小写、全角半角的表头（colKey 相同）直接当作这一列读写，不再新增。
 import { KEYS, get, set, withLock, getSettings, onKeyChanged } from '../shared/storage.js';
-import { COLUMNS, REQUIRED_COLUMNS, STATUS, normalizeStatus } from './schema.js';
+import { COLUMNS, REQUIRED_COLUMNS, STATUS, normalizeStatus, colKey } from './schema.js';
 import { normalizePhone } from '../shared/phone.js';
 import { createLogger } from '../shared/logger.js';
 
@@ -99,19 +108,62 @@ export function cellText(v) {
   return String(v);
 }
 
-/** 表头 → { index: { 列名: 列位置（从 0 开始） }, missing: [缺少的列名] }。 */
+/**
+ * 表头 → { index: { 列名: 列位置（从 0 开始） }, missing: [缺少的必需列], optionalMissing: [缺少的可选列],
+ *          aliases: [{ col: 标准列名, header: 表头原文, index }] }。
+ * 先按列名精确匹配；没匹配上的标准列再找 colKey 相同的表头（名字相近的列，v0.18.2），一个表头只用一次。
+ */
 export function mapHeader(row) {
   const index = {};
-  (row || []).forEach((cell, i) => {
-    const name = cellText(cell).trim();
-    if (COLUMNS.includes(name) && !(name in index)) index[name] = i;
+  const used = new Set();
+  const cells = (row || []).map((cell) => cellText(cell).trim());
+  cells.forEach((name, i) => {
+    if (COLUMNS.includes(name) && !(name in index)) {
+      index[name] = i;
+      used.add(i);
+    }
   });
+  const aliases = [];
+  for (const col of COLUMNS) {
+    if (col in index) continue;
+    const i = cells.findIndex((name, j) => name && !used.has(j) && colKey(name) === colKey(col));
+    if (i < 0) continue;
+    index[col] = i;
+    used.add(i);
+    aliases.push({ col, header: cells[i], index: i });
+  }
   return {
     index,
+    aliases,
     missing: REQUIRED_COLUMNS.filter((c) => !(c in index)),
     optionalMissing: COLUMNS.filter((c) => !(c in index) && !REQUIRED_COLUMNS.includes(c)),
   };
 }
+
+/**
+ * 自动补列的计划（v0.18.2）：缺的可选列从「任何一行有内容的最后一列」后面开始放（右边有没表头的数据也不会被占用），
+ * 工作表列数不够时先加列。返回 { columns, start（从 0 开始）, addCols, error }。
+ */
+export function planColumns(values, header, colCount, maxColumns = MAX_COLUMNS) {
+  const columns = [...(header?.optionalMissing || [])];
+  let last = -1;
+  for (const row of values || []) {
+    for (let j = (row || []).length - 1; j > last; j -= 1) {
+      if (cellText(row[j]).trim()) {
+        last = j;
+        break;
+      }
+    }
+  }
+  const start = last + 1;
+  const end = start + columns.length;
+  if (columns.length && end > maxColumns) return { columns, start, addCols: 0, error: `加上之后表格会有 ${end} 列，插件最多读写 ${maxColumns} 列：请删掉表格右边用不到的列后再试` };
+  return { columns, start, addCols: Math.max(0, end - (Number(colCount) || 0)), error: '' };
+}
+
+/** 自动加列失败时附上的权限说明。 */
+export const COLUMNS_SCOPE_HINT =
+  '自动加列需要：在飞书开放平台给应用以「应用身份」开通「查看、评论、编辑和管理电子表格」（sheets:spreadsheet）或「查看、评论、编辑和管理云空间中所有文件」（drive:drive），创建版本并发布；并在表格右上角「…」→「添加文档应用」里给应用「可编辑」权限。'
 
 export function makeId(row, phone) {
   return `${row}:${phone}`;
@@ -383,6 +435,21 @@ function pickFields(fields) {
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
 
+// 自动补列后通知我（后台启动时由 service-worker 设成 coop.notify，避免这里引用 coop 造成循环依赖）
+let columnsNotifier = null;
+export function setColumnsNotifier(fn) {
+  columnsNotifier = typeof fn === 'function' ? fn : null;
+}
+
+/** 只写第一行的表头文字（一格一个 range，和写数据一样）。 */
+async function writeHeaderCells(cfg, sheetId, cells) {
+  const valueRanges = cells.map(({ index, text }) => {
+    const letter = colLetter(index + 1);
+    return { range: `${sheetId}!${letter}1:${letter}1`, values: [[text]] };
+  });
+  if (valueRanges.length) await api(cfg, 'POST', `/sheets/v2/spreadsheets/${encodeURIComponent(cfg.spreadsheet)}/values_batch_update`, { body: { valueRanges } });
+}
+
 // ---------- 实现（只在后台执行） ----------
 
 const impl = {
@@ -391,7 +458,67 @@ const impl = {
     return clone((await readTableCached(cfg)).records);
   },
 
-  /** 表格缺少的可选列（v0.18.0：提示我加「主页审核」等列）。 */
+  /**
+   * 自动补齐缺少的列（v0.18.2）。reason：启动 / 测试连接 / 数据表 等，只写日志。override：设置页表单里的配置。
+   * 开关关着时只检查不加。失败不抛错，结果（加了哪些、还缺哪些、原因、名字相近的列）存进 feishu_columns 并返回。
+   */
+  async ensureColumns(reason = '', override) {
+    const s = override ? { ...(await getSettings()), ...override } : await getSettings();
+    const cfg = await loadConfig(override);
+    const sheetKey = `${cfg.spreadsheet}|${cfg.sheetId}`;
+    const result = await withLock(WRITE_LOCK, async () => {
+      const out = { at: Date.now(), sheet: sheetKey, added: [], missing: [], error: '', aliases: [], disabled: s.feishuAutoColumns === false };
+      try {
+        await withRetry('补齐飞书表格的列', async () => {
+          const table = await readTable(cfg);
+          out.aliases = table.header.aliases.map(({ col, header }) => ({ col, header }));
+          const plan = planColumns(table.values, table.header, table.info.colCount);
+          out.missing = plan.columns;
+          if (!plan.columns.length || out.disabled) return;
+          if (plan.error) throw new FeishuError(plan.error);
+          if (plan.addCols) {
+            await api(cfg, 'POST', `/sheets/v2/spreadsheets/${encodeURIComponent(cfg.spreadsheet)}/dimension_range`, {
+              body: { dimension: { sheetId: table.info.sheetId, majorDimension: 'COLUMNS', length: plan.addCols } },
+            });
+            cache = null;
+          }
+          await writeHeaderCells(cfg, table.info.sheetId, plan.columns.map((text, i) => ({ index: plan.start + i, text })));
+          out.added = plan.columns;
+          out.missing = [];
+          await afterWrite();
+        });
+      } catch (err) {
+        out.error = err?.message || String(err);
+      }
+      return out;
+    });
+    await set(KEYS.FEISHU_COLUMNS, result);
+    if (result.added.length) {
+      const text = `已在飞书表格加了 ${result.added.length} 列：${result.added.join('、')}`;
+      log.step('自动补齐飞书表格的列', { result: `${reason ? `${reason}：` : ''}${text}` });
+      await columnsNotifier?.('feishu:columns', '飞书表格已补齐缺少的列', text);
+    } else if (result.error && result.missing.length) {
+      log.step('自动补齐飞书表格的列失败', { level: 'warn', result: `${reason ? `${reason}：` : ''}缺 ${result.missing.join('、')}；${result.error}` });
+    }
+    return { ...result, scopeHint: result.error ? COLUMNS_SCOPE_HINT : '' };
+  },
+
+  /** 名字相近的列改成标准名字（只改这一格表头文字；表头已经变了就不改）。 */
+  async renameHeader(col, header) {
+    if (!COLUMNS.includes(col)) throw new FeishuError(`不认识的列名：${col}`);
+    const cfg = await loadConfig();
+    await withLock(WRITE_LOCK, async () => {
+      const table = await readTable(cfg);
+      const a = table.header.aliases.find((x) => x.col === col && x.header === header);
+      if (!a) throw new FeishuError(`表格里的「${header}」已经变了（可能有人改过表头），请刷新后再看`);
+      await writeHeaderCells(cfg, table.info.sheetId, [{ index: a.index, text: col }]);
+      await afterWrite();
+    });
+    log.step('飞书表头改成标准名字', { result: `「${header}」→「${col}」` });
+    return impl.ensureColumns('改成标准名字');
+  },
+
+  /** 表格缺少的可选列（只读，不加）。 */
   async missingColumns() {
     const cfg = await loadConfig();
     return [...(await readTableCached(cfg)).header.optionalMissing];
@@ -497,7 +624,10 @@ const impl = {
     const cfg = await loadConfig(override);
     await getToken(cfg, { force: true });
     if (cfg.wikiNode) cfg.spreadsheet = await resolveSpreadsheet(cfg, cfg.wikiNode, { force: true });
-    const table = await readTable(cfg);
+    let table = await readTable(cfg);
+    // 连上了就顺便补列（v0.18.2；开关关着时只检查）
+    const columns = await withConfig(cfg, () => impl.ensureColumns('测试连接', override));
+    if (columns.added.length) table = await readTable(cfg);
     const pending = table.records.filter((r) => r.状态 === STATUS.PENDING);
     log.step('测试飞书连接', { result: `共 ${table.records.length} 行，未建联 ${pending.length} 行` });
     return {
@@ -508,6 +638,7 @@ const impl = {
       pending: pending.length,
       firstPhones: pending.slice(0, 3).map((r) => r.手机号),
       missingColumns: table.header.optionalMissing,
+      columns,
     };
   },
 
@@ -541,7 +672,7 @@ const impl = {
 
 // ---------- 对外接口 ----------
 
-const RPC_METHODS = new Set(['listAll', 'listPending', 'addRecords', 'updateRecord', 'deleteRecords', 'testConnection', 'testWrite', 'migrateFromLocal', 'missingColumns']);
+const RPC_METHODS = new Set(['listAll', 'listPending', 'addRecords', 'updateRecord', 'deleteRecords', 'testConnection', 'testWrite', 'migrateFromLocal', 'missingColumns', 'ensureColumns', 'renameHeader']);
 
 /** 后台收到 ds:feishu 消息时调用。 */
 export function handleRpc(method, args) {
@@ -563,6 +694,8 @@ async function rpc(method, args) {
 export const listAll = () => rpc('listAll', []);
 export const listPending = () => rpc('listPending', []);
 export const missingColumns = () => rpc('missingColumns', []);
+export const ensureColumns = (reason, override) => rpc('ensureColumns', [reason, override]);
+export const renameHeader = (col, header) => rpc('renameHeader', [col, header]);
 export const addRecords = (rows) => rpc('addRecords', [rows]);
 export const updateRecord = (id, fields) => rpc('updateRecord', [id, fields]);
 export const deleteRecords = (ids) => rpc('deleteRecords', [ids]);
@@ -629,7 +762,17 @@ export function runSelfTests() {
   check('错误码：令牌无效', describeApiError(99991663, '', 400).tokenInvalid);
   check('错误码：限流可重试', describeApiError(90217, '', 400).retryable);
   check('错误码：App Secret', describeTokenError(10015, '').message.includes('App Secret'));
-  const total = 16;
+  // v0.18.2：名字相近的列、自动补列的计划
+  check('列名比较：空格、大小写、全角半角', colKey('TK账号') === colKey('TK 账号') && colKey('ｔｋ　账号') === colKey('TK 账号') && colKey('款式／颜色') === colKey('款式/颜色') && colKey('TK 账号') !== colKey('粉丝数'));
+  const near = mapHeader(['手机号', '状态', 'TK账号', 'tk 账号', '粉丝数']);
+  check('名字相近的列当作标准列，只用一次，精确匹配优先', near.index['TK 账号'] === 2 && near.aliases.length === 1 && near.aliases[0].header === 'TK账号' && !near.optionalMissing.includes('TK 账号') && near.index.粉丝数 === 4, near);
+  check('精确匹配的列不算相近', mapHeader(['手机号', '状态', 'TK 账号', 'TK账号']).aliases.length === 0 && mapHeader(['手机号', '状态', 'TK 账号', 'TK账号']).index['TK 账号'] === 2);
+  const h2 = mapHeader(['手机号', '状态', '客户名']);
+  const plan = planColumns([['手机号', '状态', '客户名'], ['1555', '', 'A', '', '没表头的数据']], h2, 6);
+  check('补列：从有内容的最后一列之后开始，列数不够先加', plan.start === 5 && plan.columns.length === h2.optionalMissing.length && plan.addCols === 5 + plan.columns.length - 6 && !plan.error, plan);
+  check('补列：不缺就不加', planColumns([COLUMNS], mapHeader(COLUMNS), COLUMNS.length).columns.length === 0 && planColumns([COLUMNS], mapHeader(COLUMNS), COLUMNS.length).addCols === 0);
+  check('补列：超过最多列数时报错不加', Boolean(planColumns([['手机号', '状态']], mapHeader(['手机号', '状态']), 2, 10).error));
+  const total = 22;
   console.log(`feishu-sheet.js 自测：通过 ${total - failures.length}/${total}`);
   for (const f of failures) console.error('  失败：', JSON.stringify(f));
   return { passed: total - failures.length, failed: failures.length, failures };

@@ -32,6 +32,10 @@
     button.small { padding: 4px 10px; margin: 0; }
     .feishu .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
     .feishu .actions button { margin: 0; }
+    .feishu-columns { margin: 8px 0; padding: 8px 10px; border: 1px solid #e3e6ea; border-radius: 6px; background: #fafbfc; }
+    .feishu-columns p { margin: 4px 0; }
+    .feishu-columns .alias { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; }
+    .feishu-columns .bad { color: #c0392b; }
     .result { white-space: pre-wrap; background: #f6f8fa; border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
     .result.ok { color: #0f766a; }
     .result.bad { color: #c0392b; background: #fdecea; }
@@ -163,13 +167,16 @@
         <button id="btnFeishuMigrate" type="button" class="secondary">把本地数据表迁移到飞书</button>
       </div>
       <p id="feishuResult" class="result" hidden></p>
+      <label><input id="feishuAutoColumns" type="checkbox"> 自动补齐飞书表格缺少的列</label>
+      <p class="hint">连接飞书时（扩展启动、测试连接、打开数据表）对照插件用到的列，缺的追加到表头最后一列之后；不移动、不改名、不删除已有列，不动任何数据行。和标准列名只差空格、大小写、全角半角的列（例如「TK账号」）直接当作这一列使用，不会重复添加。</p>
+      <div id="feishuColumnsBox" class="feishu-columns" hidden></div>
       <details>
         <summary>第一次使用怎么配置？</summary>
         <ol class="hint">
           <li>在飞书开放平台（open.feishu.cn）创建「企业自建应用」，在「凭证与基础信息」里复制 App ID 和 App Secret。</li>
           <li>在「权限管理」里开通「查看、评论、编辑和管理电子表格」（sheets:spreadsheet），然后「创建版本」并发布（需要管理员审核时等审核通过）。</li>
           <li>打开要用的飞书电子表格，点右上角「…」→「…更多」→「添加文档应用」，搜索并添加你的应用，给「可编辑」权限。</li>
-          <li>表格第一行写表头，必须有「手机号」「状态」两列；其他列可选：客户名、公司、国家、话术模板、发送时间、已发内容、失败原因、最后回复时间、备注（顺序随意）。状态为空的行视为「未建联」。</li>
+          <li>表格第一行写表头，必须有「手机号」「状态」两列；其他列插件会自动补在最后（上面的开关开着时），也可以自己加（顺序随意）。状态为空的行视为「未建联」。</li>
           <li>从浏览器地址栏复制表格链接：普通表格是 <code>/sheets/</code> 开头，知识库里的表格是 <code>/wiki/</code> 开头，都可以直接用。要用的工作表在链接里有 <code>sheet=</code>，没有就用第一个工作表。</li>
           <li>如果用的是知识库（<code>/wiki/</code>）链接，应用还要多开通一项权限：「查看知识空间节点信息」（wiki:node:read）或「查看知识库」（wiki:wiki:readonly），然后重新发布版本。</li>
           <li><strong>所有权限都要以「应用身份」开通</strong>（权限列表的「权限类型」一栏显示「应用身份」）。插件用的是应用身份的令牌，只开通「用户身份」的权限不起作用。</li>

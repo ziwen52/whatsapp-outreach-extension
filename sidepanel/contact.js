@@ -147,7 +147,7 @@ async function save(col, value) {
     log.step(`侧边栏修改${col}`, { phone: record.手机号, result: value || '空' });
     const extra = col === '合作阶段' && value === coop.scam ? '，号码已加入黑名单' : col === '合作阶段' && coop.stop.includes(value) ? '，已停止对他的跟进' : '';
     $('contactHint').textContent = `${col}已改为「${value || '空'}」${extra}`;
-    if (updated.skippedColumns?.includes(col)) $('contactHint').textContent = `表格里没有「${col}」列，没有保存。请先在飞书表格里加上这一列。`;
+    if (updated.skippedColumns?.includes(col)) $('contactHint').textContent = `表格里没有「${col}」列，没有保存（自动补列没成功，原因见设置页「飞书电子表格」）。`;
   } catch (err) {
     $('contactHint').textContent = `保存失败：${err.message}`;
   } finally {

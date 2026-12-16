@@ -67,22 +67,19 @@ async function init() {
     if (!isEditing()) render();
   });
   await reload();
-  checkReviewColumns(); // v0.18.0
+  checkFeishuColumns(); // v0.18.2：飞书表格自动补列
 }
 
 // ---------- v0.18.0：审核列提示、开始讲解产品、批量扫描聊天历史 / AI 补判 ----------
 
-/** 飞书表格缺三项资料的审核列：审核状态只存在这台电脑，提示我加列。 */
-function checkReviewColumns() {
-  ds.missingReviewColumns()
-    .then((cols) => {
-      const review = cols.filter((c) => c !== WANTED_COL);
-      const parts = [];
-      if (review.length) parts.push(`${review.join('、')}（审核状态只存在这台电脑上）`);
-      if (cols.includes(WANTED_COL)) parts.push(`${WANTED_COL}（没有这一列时，AI 建议的想要的产品写不进去）`);
-      if (parts.length) toast(`飞书表格缺少列：${parts.join('；')}。请在飞书表格里加上（列名一字不差）。`, 'error');
+/** 打开数据表时检查飞书表头并自动补齐缺少的列（v0.18.2）。加了列后台会通知；没加成只简短提示去设置页看。 */
+function checkFeishuColumns() {
+  ds.ensureColumns('数据表')
+    .then((r) => {
+      if (r?.added?.length) reload();
+      if (r?.error && r.missing?.length) toast(`飞书表格缺少 ${r.missing.length} 列，自动补列没成功：${r.error}（详见设置页「飞书电子表格」）`, 'error');
     })
-    .catch((err) => log.warn('检查审核列失败', err.message));
+    .catch((err) => log.warn('检查飞书表格的列失败', err.message));
 }
 
 async function bg(type, data = {}) {

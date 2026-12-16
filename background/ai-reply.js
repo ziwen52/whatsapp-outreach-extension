@@ -568,9 +568,9 @@ async function applySuggestions(phone, d, chosen = []) {
   } else if (Object.keys(plan.fields).length) {
     written = await ds.updateRecord(record.id, plan.fields, { by: BY.AI });
   }
-  // 飞书表格没有「想要的产品」列（v0.18.2）：写不进去，提示我加列
+  // 飞书表格没有「想要的产品」列（自动补列没成功，v0.18.2）：说明没写进去
   if (plan.fields[WANTED_COL] && (written?.skippedColumns || []).includes(WANTED_COL)) {
-    plan.notes.push(`飞书表格没有「${WANTED_COL}」列，没写进去：请在飞书表格里加上这一列`);
+    plan.notes.push(`飞书表格没有「${WANTED_COL}」列，没写进去（自动补列没成功，原因见设置页「飞书电子表格」）`);
     plan.labels = plan.labels.filter((l) => !l.startsWith(WANTED_COL));
   }
   let revisitAt = 0;

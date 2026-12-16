@@ -84,6 +84,7 @@
     - 同一客户不收重复话术（`followup_history` 记录发过的内容）。会话上限只限新建联；每日上限、时间段、间隔对跟进同样生效。
     - 驱动新增 `getRecentMessages(phone, limit)`、`hasReplySince(phone, since, { lastSentTexts })`；系统消息（加密提示等）不算回复。DOM 驱动读不到准确日期，按「上次发出的消息之后有没有对方消息」判断，判断不了就报错。
     - 飞书表格缺少跟进列时，`updateRecord` 返回 `skippedColumns`，队列据此不安排跟进。
+    - v0.18.2 起飞书缺列由 `ensureColumns` 自动补（`datasource/feishu-sheet.js`，`ds.ensureColumns(reason)`）：触发点是后台启动（迁移链最后）、`testConnection`、数据表页面打开；`planColumns` 从任何一行有内容的最后一列之后开始放，列数不够先 `POST …/dimension_range`（majorDimension COLUMNS），只写第一行表头；结果存 `feishu_columns`（设置页 `#feishuColumnsBox`、侧边栏 `#feishuColumnsNotice` 读它），失败不抛错。`mapHeader` 精确匹配后再按 `colKey`（NFKC + 去空白 + 小写）认名字相近的列（`aliases`），`renameHeader` 改成标准名字，「保持原样」记在 `feishu_alias_keep`。开关 `feishuAutoColumns`（默认开）。**不要再加「缺列时提示我手动加」的提示**，必需列「手机号」「状态」不自动补。
 17. **发送日志、报表**（`shared/events.js`）：
     - 事件按天存在 `events:YYYY-MM-DD`（另有 `events_days` 索引、`contacted_phones` 首次联系时间），保留天数是设置 `eventRetentionDays`（默认 180），后台每天清理。`logEvent` 不抛错，绝不影响发送；**不记录消息正文**。
     - 发送事件由 `queue.js` 的 `markSent` 写（含轮次、话术 ID、驱动）；收到回复由 `autoreply.js` 和跟进前确认写（同号码同一天只记一次，带 `contacted`：插件是否联系过）。
@@ -147,7 +148,7 @@
 | TK 账号 | |
 | 粉丝数 | 手填 |
 | 合作阶段 | 已建联 → 收集资料 → 人工讲解 → 已下单 → 已收货；结束：不感兴趣、不符合要求、骗子（固定流程，只能用 changeStage 改） |
-| 主页审核、视频审核、报名审核 | v0.18.0：未提供（空）/ 待审核 / 已通过 / 退回。可选列；飞书缺列时存在本机 `review_local`（`withLocalReview` 读取时合进记录，`keepReviewLocally` 写入时记下，返回 `reviewLocal`） |
+| 主页审核、视频审核、报名审核 | v0.18.0：未提供（空）/ 待审核 / 已通过 / 退回。可选列；飞书缺列时自动补（v0.18.2），补上之前存在本机 `review_local`（`withLocalReview` 读取时合进记录，`keepReviewLocally` 写入时记下，返回 `reviewLocal`） |
 | 来源 | 开场白 / 主动联系 |
 | 亚马逊主页 | 识别规则自动填（只填空列） |
 | 合作政策 | 资料审核通过时填 |

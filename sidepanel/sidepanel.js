@@ -4,7 +4,7 @@
 import * as ds from '../datasource/index.js';
 import { STATUS, isFollowUpStopped } from '../datasource/index.js';
 import { withTimeout } from '../content/drivers/common.js';
-import { KEYS, onKeyChanged, getSettings, saveSettings } from '../shared/storage.js';
+import { KEYS, onKeyChanged, getSettings, saveSettings, get } from '../shared/storage.js';
 import { getLibrary, PURPOSE, hasContent, sentLabel } from '../shared/scripts.js';
 import { parseDateTime, sentRounds, totalRounds } from '../shared/followup.js';
 import { createLogger, installGlobalErrorHandlers, getLogs, formatLogs, clearLogs, getAlert, clearAlert, formatTime } from '../shared/logger.js';
@@ -471,6 +471,18 @@ onKeyChanged(KEYS.SETTINGS, refreshSettings);
 onKeyChanged(KEYS.SCRIPTS, refreshSettings);
 onKeyChanged(KEYS.AUTOREPLY_STATE, refreshAutoReply);
 onKeyChanged(KEYS.ALERT, refreshAlert);
+
+// v0.18.2：飞书表格自动补列没成功时在状态条下面提示（缺哪些列、原因；权限说明在设置页）
+async function refreshFeishuColumns() {
+  const [s, state] = await Promise.all([getSettings(), get(KEYS.FEISHU_COLUMNS, null)]);
+  const show = s.dataSource === 'feishu-sheet' && Boolean(state?.error) && state.missing?.length > 0;
+  $('feishuColumnsNotice').hidden = !show;
+  $('feishuColumnsText').textContent = show ? `飞书表格缺少 ${state.missing.length} 列（${state.missing.join('、')}），自动补列没成功：${state.error}` : '';
+}
+onKeyChanged(KEYS.FEISHU_COLUMNS, refreshFeishuColumns);
+onKeyChanged(KEYS.SETTINGS, refreshFeishuColumns);
+refreshFeishuColumns().catch((err) => log.warn('读取飞书补列结果失败', err.message));
+$('btnFeishuColumns').addEventListener('click', () => chrome.runtime.openOptionsPage());
 refreshAlert();
 refreshAutoReply();
 setInterval(renderNext, 1000);
